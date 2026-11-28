@@ -621,8 +621,11 @@ impl AudioCommandInbox {
             AudioCmd::StampedRestore { stamp, session, autoplay, reply } => {
                 let plan = self.core.commit_restore_with_autoplay(stamp, session, autoplay, load_gen);
                 let plan = self.reserve_plan(plan);
-                let receipt = plan.as_ref().and_then(|plan| plan.target.clone()
-                    .map(|target| (target, plan.snapshot.clone())));
+                let receipt = plan.as_ref().and_then(|plan| plan.target.clone().map(|target| {
+                    let mut snapshot = plan.snapshot.clone();
+                    snapshot.restored_queue_revision = Some(plan.queue.revision());
+                    (target, snapshot)
+                }));
                 let _ = reply.send(receipt);
                 Ok(plan.map(|plan| AudioDelivery::Playback(Box::new(plan)))
                     .unwrap_or(AudioDelivery::Rejected))
@@ -9198,7 +9201,9 @@ mod command_channel_tests {
         let mut load_gen = 0;
         let AudioDelivery::Playback(plan) = inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap()
             else { panic!("the real startup restoration must commit"); };
-        assert!(restoring.await.unwrap().unwrap().is_some());
+        let restored = restoring.await.unwrap().unwrap().unwrap();
+        assert_eq!(restored.restored_queue_revision, Some(plan.queue.revision()));
+        assert_eq!(engine.snapshot().restored_queue_revision, None);
         (engine, inbox, *plan, load_gen)
     }
 

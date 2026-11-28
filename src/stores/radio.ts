@@ -31,16 +31,6 @@ import { t as translate } from "@/lib/i18n";
  * 任意一首，页面上的「接下来」当场换成另一批（用户反馈「和之前的展示毫无关系」）。
  * 所以 FM 持有队列期间强制 `listLoop`，并把用户原来的模式记在 `restorePlayMode`，
  * 停止或让位时还回去。
- *
- * ## 为什么不缓存推荐结果（但记一份「上一轮排过的键」）
- * FM 的推荐结果是一次性的：缓存下来既没有"复现"价值（对齐网易云的无限电台），
- * 又会让下一次进入 FM 时听到同一批 —— 这也是每次开始都要换一个会话种子
- * （`sessionVariant()`，见 radio-queue）的原因。所以 `usedKeys` 只活在本会话内存里。
- *
- * 唯一落到 localStorage 的是**上一轮会话排过的键**（`LAST_SESSION_KEY`）：引擎的
- * 排序是确定性的，只换种子还不足以让两次会话真正不同（抖动权重 1.5 归一化后
- * 几乎不影响前排，见 radio-queue 文件头「会话轮换」），所以新会话额外**避开**上一轮
- * 那十来首 —— 用户才不会看到「每次重新打开 FM 播放的歌曲全都一模一样」（2026-11-02）。
  */
 
 import { create } from "zustand";
@@ -94,7 +84,6 @@ function queueBelongsToRadio(queue: Track[], usedKeys: Set<string>): boolean {
   return queue.every((track) => usedKeys.has(trackKey(track)));
 }
 
-/** 上一轮 FM 会话排过的键：只用来让下一轮避开它们（见文件头「为什么不缓存推荐结果」） */
 const LAST_SESSION_KEY = "quietmusic.fm.lastSessionKeys";
 
 function readLastSessionKeys(): string[] {
@@ -221,10 +210,6 @@ interface RadioStore {
   /** 曲库/收藏/歌单全被排空：不再自动补 */
   exhausted: boolean;
 
-  /**
-   * `options.resumeStash`：重启续播专用。此时播放器里是恢复出来的上一轮 FM 队列，
-   * 不能抄成原列表，改用进 FM 前记下的快照（无效则视为没有原列表）。
-   */
   start: (seed?: Track | null, options?: { resumeStash?: unknown }) => Promise<void>;
   /**
    * 退出 FM。`restoreOriginal` 为真（默认，用户点「停止 FM」）时把进入前抄下来的
@@ -315,28 +300,6 @@ export function beginFmRestore(controller = new AbortController()): () => void {
   controller.signal.addEventListener("abort", finish, { once: true });
   useRadioStore.setState({ restoring: true, error: null });
   return finish;
-}
-
-export async function restorePausedFmQueue(
-  savedStash: unknown, revision: number, stillMounted: () => boolean, signal: AbortSignal,
-): Promise<void> {
-  if (!stillMounted() || signal.aborted) return;
-  const session = ++radioSession;
-  const stash = parseResumeStash(savedStash) ?? { queue: [], index: 0, positionMs: 0, playing: false };
-  const controller = new AbortController();
-  pendingRestoreAbort?.abort();
-  pendingRestoreAbort = controller;
-  const abort = (): void => controller.abort();
-  signal.addEventListener("abort", abort, { once: true });
-  try {
-    await restoreStash(stash, useRadioStore.setState, {
-      revision, signal: controller.signal,
-      isCurrent: () => session === radioSession && stillMounted() && !controller.signal.aborted,
-    });
-  } finally {
-    signal.removeEventListener("abort", abort);
-    if (pendingRestoreAbort === controller) pendingRestoreAbort = null;
-  }
 }
 
 export const useRadioStore = create<RadioStore>((set, get) => ({
@@ -445,7 +408,6 @@ export const useRadioStore = create<RadioStore>((set, get) => ({
             receivedCount: batch.length, accountCursor: page.cursor, queueRevision: receipt.queueRevision,
             exhausted: page.exhausted, pool: [], disliked: [], profile: null, quality: undefined,
             savedKeys: new Set(), playedKeys: new Set() });
-          // FM 会话正式接管队列：置重启续播标记（进程被杀后下次启动自动重开 FM）
           writeResumeStash(stash);
           writeResumeFlag(true);
         } catch (error) {
@@ -543,7 +505,6 @@ export const useRadioStore = create<RadioStore>((set, get) => ({
         ...library,
         exhausted: false,
       });
-      // FM 会话正式接管队列：置重启续播标记（进程被杀后下次启动自动重开 FM）
       writeResumeStash(stash);
       writeResumeFlag(true);
     } catch (err) {
@@ -955,14 +916,15 @@ useRadioStore.subscribe((state, previous) => {
   });
 });
 
-export async function reconnectLiveFm(stillMounted: () => boolean): Promise<void> {
+export async function reconnectLiveFm(stillMounted: () => boolean, restoredQueueRevision?: number): Promise<void> {
   const saved = readLiveFmSession();
   const session = radioSession;
   const current = (): boolean => stillMounted() && session === radioSession && readResumeFlag()
     && !useRadioStore.getState().active && !useRadioStore.getState().loading;
   if (!current()) return;
-  if (!saved || saved.queueRevision === null) { writeResumeFlag(false); return; }
-  const usedKeys = new Set(saved.usedKeys);
+  const queueRevision = restoredQueueRevision ?? saved?.queueRevision;
+  if (queueRevision == null || !Number.isSafeInteger(queueRevision) || queueRevision < 1) { writeResumeFlag(false); return; }
+  const usedKeys = new Set(saved?.usedKeys ?? usePlayerStore.getState().queue.map(trackKey));
   const ownsMirror = (): boolean => queueBelongsToRadio(usePlayerStore.getState().queue, usedKeys);
   if (!ownsMirror()) { writeResumeFlag(false); return; }
   await useRecommendationSourceStore.getState().load();
@@ -971,28 +933,34 @@ export async function reconnectLiveFm(stillMounted: () => boolean): Promise<void
   const sameNativeQueue = async (): Promise<boolean> => {
     const queue = await ipc.getQueue();
     if (!current()) return false;
-    if (queue.queueRevision !== saved.queueRevision || !ownsMirror() || !queueBelongsToRadio(queue.tracks, usedKeys)) {
+    if (queue.queueRevision !== queueRevision || !ownsMirror() || !queueBelongsToRadio(queue.tracks, usedKeys)) {
       if (queue.queueRevision !== undefined) writeResumeFlag(false);
       return false;
     }
     return true;
   };
-  const shared = { active: true, queueClaimed: true, restoring: false, usedKeys, queueRevision: saved.queueRevision, stash: parseResumeStash(readResumeStash()),
-    restorePlayMode: saved.restorePlayMode, taste: saved.taste, exhausted: saved.exhausted };
-  if (saved.account) {
-    const owner = saved.account;
-    if (selection.origin !== "account" || selection.sourceId !== owner.sourceId) { writeResumeFlag(false); return; }
-    const account = await getAccountRecommendationContext("fm");
+  const shared = { active: true, queueClaimed: true, restoring: false, usedKeys, queueRevision, stash: parseResumeStash(readResumeStash()),
+    restorePlayMode: saved?.restorePlayMode ?? null, taste: saved?.taste ?? useRadioStore.getState().taste, exhausted: saved?.exhausted ?? false };
+  if (selection.origin === "account") {
+    const owner = saved?.account;
+    if (saved && (!owner || selection.sourceId !== owner.sourceId)) { writeResumeFlag(false); return; }
+    let account: AccountRecommendationContext;
+    try {
+      account = await getAccountRecommendationContext("fm");
+    } catch (error) {
+      if (current()) useRadioStore.setState({ error: safeAccountRecommendationError(error).message });
+      return;
+    }
     if (!current() || !accountRecommendationContextIsCurrent(account)) return;
-    if (account.accountId !== owner.accountId || account.accountSession !== owner.accountSession
-      || account.packVersion !== owner.packVersion) { writeResumeFlag(false); return; }
+    if (owner && (account.accountId !== owner.accountId || account.accountSession !== owner.accountSession
+      || account.packVersion !== owner.packVersion)) { writeResumeFlag(false); return; }
     if (!await sameNativeQueue() || !current() || !ownsMirror() || !accountRecommendationContextIsCurrent(account)) return;
     accountQueueActionTicket = capturePlayActionGeneration();
     useRadioStore.setState({ ...shared, origin: "account", account,
       accountSelection: readAccountFmSelection(account.sourceId, account.accountFmOptions),
-      accountCursor: owner.cursor, receivedCount: owner.receivedCount });
+      accountCursor: owner?.cursor, receivedCount: owner?.receivedCount ?? usedKeys.size });
   } else {
-    if (selection.origin !== "app") { writeResumeFlag(false); return; }
+    if (saved?.account) { writeResumeFlag(false); return; }
     const library = await loadRadioLibrary(current);
     if (!library || !current()) return;
     if (!await sameNativeQueue() || !current() || !ownsMirror() || useRecommendationSourceStore.getState().fm !== selection) return;

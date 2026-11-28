@@ -5,10 +5,6 @@ import type { PlaybackState } from "@/types";
  * FM 重启续播标记：跨模块共享的纯 localStorage 读写，不引任何 store，
  * 保证启动钩子可以静态引用而不拖进 radio 状态机（后者在模块加载期就注册
  * 音源账号推荐的环境监听，测试里 mock 的 ipc 常因此缺导出而炸）。
- *
- * FM 会话成功接管队列时置位；停止/让位/新一轮开始前清除。进程在 FM 中
- * 被杀时它仍存活——下次启动仅在用户开启启动自动播放时重新开始 FM，取全新
- * 批次继续播放；默认关闭时归还进入 FM 前的普通队列并保持暂停。
  */
 export const RESUME_ON_RESTART_KEY = "quietmusic.fm.resumeOnRestart";
 /**
@@ -18,6 +14,7 @@ export const RESUME_ON_RESTART_KEY = "quietmusic.fm.resumeOnRestart";
  */
 export const RESUME_STASH_KEY = "quietmusic.fm.resumeStash";
 const LIVE_SESSION_KEY = `${RESUME_ON_RESTART_KEY}.live`;
+const PERSISTED_SESSION_KEY = `${RESUME_ON_RESTART_KEY}.session.v1`;
 
 export interface LiveFmSession {
   usedKeys: string[];
@@ -37,16 +34,18 @@ export interface LiveFmSession {
 
 export function writeLiveFmSession(session: LiveFmSession | null): void {
   try {
-    if (session) window.sessionStorage.setItem(LIVE_SESSION_KEY, JSON.stringify(session));
-    else window.sessionStorage.removeItem(LIVE_SESSION_KEY);
+    if (session) window.localStorage.setItem(PERSISTED_SESSION_KEY, JSON.stringify(session));
+    else window.localStorage.removeItem(PERSISTED_SESSION_KEY);
   } catch {
-    try { window.sessionStorage.removeItem(LIVE_SESSION_KEY); } catch { /* Storage unavailable. */ }
+    try { window.localStorage.removeItem(PERSISTED_SESSION_KEY); } catch {}
   }
+  try { window.sessionStorage.removeItem(LIVE_SESSION_KEY); } catch {}
 }
 
 export function readLiveFmSession(): LiveFmSession | null {
   try {
-    const saved: LiveFmSession | null = JSON.parse(window.sessionStorage.getItem(LIVE_SESSION_KEY) ?? "null");
+    const saved: LiveFmSession | null = JSON.parse(window.localStorage.getItem(PERSISTED_SESSION_KEY)
+      ?? window.sessionStorage.getItem(LIVE_SESSION_KEY) ?? "null");
     if (!saved || !Array.isArray(saved.usedKeys) || !saved.usedKeys.every(key => typeof key === "string")
       || (saved.queueRevision !== null && (!Number.isSafeInteger(saved.queueRevision) || saved.queueRevision < 1))
       || !["heart", "familiar", "explore"].includes(saved.taste) || typeof saved.exhausted !== "boolean"
@@ -105,12 +104,4 @@ export function readResumeStash(): unknown {
   } catch {
     return null;
   }
-}
-
-/** 冷启动用：一次性消费续播标记；界面重载只读，不消费。 */
-export function consumeResumeOnRestart(): { stash: unknown } | null {
-  if (!readResumeFlag()) return null;
-  const stash = readResumeStash();
-  writeResumeFlag(false);
-  return { stash };
 }

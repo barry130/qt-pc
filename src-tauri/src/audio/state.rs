@@ -36,6 +36,8 @@ pub use crate::provider::types::Quality;
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlaybackStateSnapshot {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub restored_queue_revision: Option<u64>,
     /// Present only while the user has selected a DLNA renderer.
     pub cast: Option<crate::dlna::CastState>,
     pub track_id: Option<String>,
@@ -79,6 +81,7 @@ pub struct PlaybackStateSnapshot {
 impl Default for PlaybackStateSnapshot {
     fn default() -> Self {
         Self {
+            restored_queue_revision: None,
             cast: None,
             track_id: None,
             source_id: None,

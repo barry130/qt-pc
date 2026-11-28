@@ -412,6 +412,7 @@ export interface QueueCommitReply {
 
 /** 对齐 Rust `PlaybackState`（DESIGN §7.2 全量快照） */
 export interface PlaybackState {
+  restoredQueueRevision?: number;
   cast?: DlnaCastState | null;
   trackId: string | null;
   /** 实际已挂载且仍受当前原生代次授权的目标；Loading 不代表已挂载。

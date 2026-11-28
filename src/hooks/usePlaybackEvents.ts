@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import { capturePauseGeneration, capturePlayActionGeneration, currentLiveRevision, usePlayerStore } from "@/stores/player";
-import { consumeResumeOnRestart, readLiveFmSession, readResumeFlag, writeResumeFlag } from "@/lib/fm-resume-flag";
+import { readLiveFmSession, readResumeFlag, writeResumeFlag } from "@/lib/fm-resume-flag";
 import { STARTUP_AUTOPLAY_KEY } from "@/lib/storageKeys";
 import { trackKey } from "@/lib/text";
 import type { PlaybackState, Track } from "@/types";
@@ -35,11 +35,12 @@ export function usePlaybackEvents(
     const restoreCancelled = (): boolean => disposed || restoreAbort.signal.aborted;
     const canRestorePlayback = (): boolean => !restoreCancelled()
       && capturePlayActionGeneration() === playIntent && capturePauseGeneration() === pauseIntent;
-    const canRestoreFm = (): boolean => canRestorePlayback() && pendingFm && readResumeFlag();
+    const canRestoreFm = (): boolean => !restoreCancelled()
+      && capturePlayActionGeneration() === playIntent && pendingFm && readResumeFlag();
     const cancelObsoleteFmRestore = (tracks?: Track[]): void => {
       if (!watchRestoreIntent || restoreCancelled()) return;
       const replaced = savedFmKeys.size > 0 && tracks?.some(track => !savedFmKeys.has(trackKey(track)));
-      if (!replaced && canRestorePlayback()) return;
+      if (!replaced && capturePlayActionGeneration() === playIntent) return;
       watchRestoreIntent = false;
       writeResumeFlag(false);
       restoreAbort.abort();
@@ -95,9 +96,8 @@ export function usePlaybackEvents(
       cancelObsoleteFmRestore();
       if (restoreCancelled() || registered.some((ok) => !ok)) return;
       let autoPlay = false;
-      let fm: "reconnect" | "restart" | null = null;
-      let fmSnapshot: PlaybackState | null = null;
-      let queueRevision: number | undefined;
+      let fm: "reconnect" | "restored" | null = null;
+      let restoredQueueRevision: number | undefined;
       try {
         // 恢复只是 fallback：请求发出后只要收到过实时事件（快照 / tick / 队列），
         // 迟到的恢复响应就是旧值。纯原生路径（SMTC / 热键 / 自动切歌）不经过
@@ -115,16 +115,19 @@ export function usePlaybackEvents(
           if (restoreCancelled()) return;
         }
         const restored = restoreSession && !live
-          ? await ipc.restoreLastSession(autoPlay && !pendingFm && canRestorePlayback()) : null;
+          ? await ipc.restoreLastSession(autoPlay && canRestorePlayback()) : null;
         cancelObsoleteFmRestore();
         if (restoreCancelled()) return;
         const snap = live ?? (restored?.track ? restored : await ipc.getPlaybackState());
         cancelObsoleteFmRestore();
         if (restoreCancelled()) return;
         if (pendingFm) {
-          fmSnapshot = snap;
           if (live) fm = "reconnect";
-          else if (restored?.status === "paused" || emptyEngine(snap)) fm = "restart";
+          else if (restored?.track && typeof restored.restoredQueueRevision === "number"
+            && Number.isSafeInteger(restored.restoredQueueRevision) && restored.restoredQueueRevision > 0) {
+            fm = "restored";
+            restoredQueueRevision = restored.restoredQueueRevision;
+          } else if (emptyEngine(snap)) writeResumeFlag(false);
         }
         // 事件是真值，不能被请求发出后才返回的旧快照覆盖。
         if (
@@ -143,11 +146,8 @@ export function usePlaybackEvents(
           const queue = await ipc.getQueue();
           cancelObsoleteFmRestore();
           if (restoreCancelled()) return;
-          queueRevision = queue.queueRevision;
           if (!disposed && !queueEventApplied) applyQueue(queue);
           cancelObsoleteFmRestore(queue.tracks);
-        } else if (!disposed && pendingFm) {
-          queueRevision = (await ipc.getQueue()).queueRevision;
         }
       } catch (err) {
         log.warn("get_queue failed", err);
@@ -155,25 +155,11 @@ export function usePlaybackEvents(
       }
       cancelObsoleteFmRestore();
       if (fm && canRestoreFm()) {
-        const { useRadioStore, reconnectLiveFm, restorePausedFmQueue } = await import("@/stores/radio");
-        if (fm === "restart") {
-          const latest = await ipc.getPlaybackState();
-          if (latest.status !== fmSnapshot?.status || latest.trackId !== fmSnapshot.trackId
-            || latest.track?.platform !== fmSnapshot.track?.platform || latest.queueLen !== fmSnapshot.queueLen
-            || latest.positionMs !== fmSnapshot.positionMs) return;
-        }
+        const { useRadioStore, reconnectLiveFm } = await import("@/stores/radio");
         const radio = useRadioStore.getState();
         if (!canRestoreFm() || radio.active || radio.loading) return;
         if (fm === "reconnect") await reconnectLiveFm(canRestoreFm);
-        else {
-          if (!autoPlay && (queueRevision === undefined || !Number.isSafeInteger(queueRevision) || queueRevision < 0)) return;
-          const resume = consumeResumeOnRestart();
-          if (resume) {
-            watchRestoreIntent = false;
-            if (autoPlay) await radio.start(null, { resumeStash: resume.stash });
-            else await restorePausedFmQueue(resume.stash, queueRevision!, () => !restoreCancelled(), restoreAbort.signal);
-          }
-        }
+        else await reconnectLiveFm(canRestoreFm, restoredQueueRevision);
       }
     };
     void track().catch((err: unknown) => log.warn("playback event subscription failed", err)).finally(() => {

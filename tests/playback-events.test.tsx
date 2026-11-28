@@ -10,7 +10,7 @@ const mocks = vi.hoisted(() => ({
   onPlaybackStateChanged: vi.fn(), onPositionChanged: vi.fn(),
   onQueueChanged: vi.fn(), onAudioError: vi.fn(),
   restoreLastSession: vi.fn(), getPlaybackState: vi.fn(), getQueue: vi.fn(),
-  getSetting: vi.fn(), restorePaused: vi.fn(),
+  getSetting: vi.fn(),
   playGeneration: vi.fn(() => 0), pauseGeneration: vi.fn(() => 0),
   start: vi.fn(), reconnect: vi.fn(), beginRestore: vi.fn(), finishRestore: vi.fn(), radioActive: false,
 }));
@@ -25,7 +25,6 @@ vi.mock("@/stores/radio", () => ({
   useRadioStore: { getState: () => ({ active: mocks.radioActive, loading: false, start: mocks.start }) },
   reconnectLiveFm: mocks.reconnect,
   beginFmRestore: mocks.beginRestore,
-  restorePausedFmQueue: mocks.restorePaused,
 }));
 vi.mock("@/lib/logger", () => ({ log: { warn: vi.fn(), error: vi.fn() } }));
 import { usePlaybackEvents } from "@/hooks/usePlaybackEvents";
@@ -57,28 +56,28 @@ describe("FM 冷启动与主窗口重连", () => {
     mocks.getQueue.mockResolvedValue({ tracks: [playing.track], index: 0, queueRevision: 7 });
   });
 
-  it.each([null, "false", "invalid"])("启动自动播放为 %s 时，FM 只归还暂停的原队列", async (setting) => {
+  it.each([null, "false", "invalid"])("启动自动播放为 %s 时，保留暂停的 FM 队列", async (setting) => {
     mocks.getSetting.mockResolvedValue(setting);
-    const restored = { ...playing, status: "paused" };
+    const restored = { ...playing, status: "paused", restoredQueueRevision: 7 };
     mocks.getPlaybackState.mockResolvedValueOnce(empty).mockResolvedValue(restored);
     mocks.restoreLastSession.mockResolvedValue(restored);
     renderHook(() => usePlaybackEvents());
-    await waitFor(() => expect(mocks.restorePaused).toHaveBeenCalledWith(
-      stash, 7, expect.any(Function), expect.any(AbortSignal),
-    ));
+    await waitFor(() => expect(mocks.reconnect).toHaveBeenCalledWith(expect.any(Function), 7));
     expect(mocks.restoreLastSession).toHaveBeenCalledWith(false);
     expect(mocks.start).not.toHaveBeenCalled();
-    expect(readResumeFlag()).toBe(false);
+    expect(readResumeFlag()).toBe(true);
+    expect(mocks.applySnapshot).toHaveBeenCalledWith(restored);
     await waitFor(() => expect(mocks.finishRestore).toHaveBeenCalled());
   });
 
   it("读取开关失败时也不自动开始 FM", async () => {
     mocks.getSetting.mockRejectedValue(new Error("unavailable"));
-    const restored = { ...playing, status: "paused" };
+    const restored = { ...playing, status: "paused", restoredQueueRevision: 7 };
     mocks.getPlaybackState.mockResolvedValueOnce(empty).mockResolvedValue(restored);
     mocks.restoreLastSession.mockResolvedValue(restored);
     renderHook(() => usePlaybackEvents());
-    await waitFor(() => expect(mocks.restorePaused).toHaveBeenCalledOnce());
+    await waitFor(() => expect(mocks.reconnect).toHaveBeenCalledWith(expect.any(Function), 7));
+    expect(mocks.restoreLastSession).toHaveBeenCalledWith(false);
     expect(mocks.start).not.toHaveBeenCalled();
   });
 
@@ -96,19 +95,22 @@ describe("FM 冷启动与主窗口重连", () => {
     },
   );
 
-  it("原生冷启动：用 FM 前的列表重开一次；再次挂载不重复播放", async () => {
-    const restored = { ...playing, status: "paused" };
+  it("开启自动播放时从原歌曲与进度续播 FM，再次挂载不重复播放", async () => {
+    const restored = { ...playing, status: "loading", restoredQueueRevision: 7 };
     mocks.getPlaybackState.mockResolvedValueOnce(empty).mockResolvedValue(restored);
     mocks.restoreLastSession.mockResolvedValue(restored);
-    mocks.start.mockImplementation(() => { writeResumeFlag(true); mocks.radioActive = true; });
+    mocks.reconnect.mockImplementation(() => { mocks.radioActive = true; });
     const first = renderHook(() => usePlaybackEvents());
-    await waitFor(() => expect(mocks.start).toHaveBeenCalledWith(null, { resumeStash: stash }));
+    await waitFor(() => expect(mocks.reconnect).toHaveBeenCalledWith(expect.any(Function), 7));
+    expect(mocks.restoreLastSession).toHaveBeenCalledWith(true);
+    expect(mocks.applySnapshot).toHaveBeenCalledWith(restored);
     first.unmount();
     mocks.getPlaybackState.mockResolvedValue(playing);
     renderHook(() => usePlaybackEvents());
     await waitFor(() => expect(mocks.applyQueue).toHaveBeenCalledTimes(2));
-    expect(mocks.start).toHaveBeenCalledOnce();
-    expect(mocks.reconnect).not.toHaveBeenCalled();
+    expect(mocks.restoreLastSession).toHaveBeenCalledOnce();
+    expect(mocks.start).not.toHaveBeenCalled();
+    expect(mocks.reconnect).toHaveBeenCalledOnce();
     expect(readResumeFlag()).toBe(true);
   });
 
@@ -126,11 +128,16 @@ describe("FM 冷启动与主窗口重连", () => {
     expect(readResumeFlag()).toBe(false);
   });
 
-  it("冷启动恢复后的原生媒体键已经开始播放，不覆盖新的播放状态", async () => {
-    mocks.getPlaybackState.mockResolvedValueOnce(empty).mockResolvedValue(playing);
-    mocks.restoreLastSession.mockResolvedValue({ ...playing, status: "paused" });
+  it("冷启动恢复时已有媒体键播放事件，不覆盖实时状态且仍可接回 FM", async () => {
+    const request = deferred<PlaybackState>();
+    mocks.getPlaybackState.mockResolvedValue(empty);
+    mocks.restoreLastSession.mockReturnValue(request.promise);
     renderHook(() => usePlaybackEvents());
-    await waitFor(() => expect(mocks.getPlaybackState).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(mocks.restoreLastSession).toHaveBeenCalled());
+    act(() => { mocks.onPlaybackStateChanged.mock.calls[0][0](playing); });
+    await act(async () => request.resolve({ ...playing, status: "paused", restoredQueueRevision: 7 }));
+    await waitFor(() => expect(mocks.reconnect).toHaveBeenCalledWith(expect.any(Function), 7));
+    expect(mocks.applySnapshot.mock.calls).toEqual([[playing]]);
     expect(mocks.start).not.toHaveBeenCalled();
     expect(readResumeFlag()).toBe(true);
   });
@@ -179,7 +186,7 @@ describe("FM 冷启动与主窗口重连", () => {
     await act(async () => setting.resolve("true"));
     expect(mocks.restoreLastSession).not.toHaveBeenCalled();
     expect(mocks.start).not.toHaveBeenCalled();
-    expect(mocks.restorePaused).not.toHaveBeenCalled();
+    expect(mocks.reconnect).not.toHaveBeenCalled();
   });
 
   it.each(["用户切换播放", "原生队列切换"])("%s时取消未完成的恢复，播客状态继续同步", async (action) => {
@@ -209,7 +216,6 @@ describe("FM 冷启动与主窗口重连", () => {
     expect(mocks.applyQueue).toHaveBeenLastCalledWith({ tracks: [podcast.track], index: 0, queueRevision: 8 });
     await act(async () => reconnect.resolve());
     expect(mocks.start).not.toHaveBeenCalled();
-    expect(mocks.restorePaused).not.toHaveBeenCalled();
   });
 
   it("恢复途中卸载时解除恢复提示", async () => {
@@ -231,6 +237,40 @@ describe("FM 冷启动与主窗口重连", () => {
     expect(mocks.start).not.toHaveBeenCalled();
     expect(mocks.reconnect).not.toHaveBeenCalled();
   });
+
+  it.each([undefined, 0, -1, 1.5])("没有有效冷启动队列回执（%s）时不冒认当前队列", async revision => {
+    mocks.getPlaybackState.mockResolvedValueOnce(empty).mockResolvedValue(playing);
+    mocks.restoreLastSession.mockResolvedValue({ ...playing, restoredQueueRevision: revision });
+    renderHook(() => usePlaybackEvents());
+    await waitFor(() => expect(mocks.finishRestore).toHaveBeenCalled());
+    expect(mocks.reconnect).not.toHaveBeenCalled();
+    expect(mocks.start).not.toHaveBeenCalled();
+  });
+
+  it("暂停只阻止自动播放，不丢弃尚在恢复的 FM 模式", async () => {
+    const setting = deferred<string>();
+    mocks.getSetting.mockReturnValue(setting.promise);
+    mocks.getPlaybackState.mockResolvedValue(empty);
+    mocks.restoreLastSession.mockResolvedValue({ ...playing, status: "paused", restoredQueueRevision: 7 });
+    renderHook(() => usePlaybackEvents());
+    await waitFor(() => expect(mocks.getSetting).toHaveBeenCalled());
+    mocks.pauseGeneration.mockReturnValue(1);
+    await act(async () => setting.resolve("true"));
+    await waitFor(() => expect(mocks.reconnect).toHaveBeenCalledWith(expect.any(Function), 7));
+    expect(mocks.restoreLastSession).toHaveBeenCalledWith(false);
+    expect(readResumeFlag()).toBe(true);
+  });
+
+  it("原生没有保存的队列时清除旧 FM 标记，不自动生成新推荐", async () => {
+    mocks.getPlaybackState.mockResolvedValue(empty);
+    mocks.restoreLastSession.mockResolvedValue(null);
+    mocks.getQueue.mockResolvedValue({ tracks: [], index: null, queueRevision: 0 });
+    renderHook(() => usePlaybackEvents());
+    await waitFor(() => expect(mocks.finishRestore).toHaveBeenCalled());
+    expect(readResumeFlag()).toBe(false);
+    expect(mocks.reconnect).not.toHaveBeenCalled();
+    expect(mocks.start).not.toHaveBeenCalled();
+  });
 });
 
 describe("普通音乐启动自动播放", () => {
@@ -244,7 +284,7 @@ describe("普通音乐启动自动播放", () => {
     renderHook(() => usePlaybackEvents());
     await waitFor(() => expect(mocks.restoreLastSession).toHaveBeenCalledWith(expected));
     expect(mocks.start).not.toHaveBeenCalled();
-    expect(mocks.restorePaused).not.toHaveBeenCalled();
+    expect(mocks.reconnect).not.toHaveBeenCalled();
   });
 
   it("读取设置期间用户暂停，迟到的启动流程不得自动播放", async () => {

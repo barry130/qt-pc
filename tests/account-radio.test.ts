@@ -177,6 +177,7 @@ async function startOwnedRadio(ids = ["1"], extra: Record<string, unknown> = {})
 
 beforeEach(() => {
   vi.useFakeTimers(); vi.resetModules();
+  window.localStorage.clear(); window.sessionStorage.clear();
   boundary.settings.clear(); boundary.listeners.clear(); boundary.commands.length = 0; boundary.requests.length = 0;
   boundary.ticket = 0; boundary.committed.clear(); boundary.abandoned.clear(); boundary.appendFailure = ""; boundary.queueRevision = 7; boundary.queue = []; boundary.queueIndex = 0;
   boundary.appendApplied = true; boundary.appendWait = null; boundary.appendReceiptWait = null; boundary.playApplied = true; boundary.commitRevision = 7;
@@ -202,17 +203,18 @@ async function startAppRadio() {
   return { useRadioStore, usePlayerStore };
 }
 
-async function reloadFmWindow() {
+async function reloadFmWindow(restoredQueueRevision?: number) {
   boundary.listeners.clear();
   vi.resetModules();
   const { usePlayerStore } = await import("@/stores/player");
   const radio = await import("@/stores/radio");
   const index = boundary.queueIndex;
   const track = boundary.queue[index];
-  const snapshot = { track, trackId: track.id, status: "playing", positionMs: 89_986, playMode: "listLoop" } as PlaybackState;
+  const snapshot = { track, trackId: track.id, status: restoredQueueRevision === undefined ? "playing" : "paused",
+    positionMs: 89_986, playMode: "listLoop" } as PlaybackState;
   boundary.applyQueue = (tracks, index) => usePlayerStore.getState().applyQueue({ tracks, index });
   usePlayerStore.setState({ state: snapshot, positionMs: snapshot.positionMs, queueIndex: index, queue: boundary.queue });
-  await radio.reconnectLiveFm(() => true);
+  await radio.reconnectLiveFm(() => true, restoredQueueRevision);
   return { usePlayerStore, ...radio, snapshot };
 }
 
@@ -301,6 +303,7 @@ describe("reconnecting a reloaded FM window to the running engine", () => {
   it("does not reclaim a replaced queue or start fresh when the live checkpoint is missing", async () => {
     await startOwnedRadio();
     window.sessionStorage.clear();
+    localStorage.removeItem("quietmusic.fm.resumeOnRestart.session.v1");
     const reloaded = await reloadFmWindow();
     expect(reloaded.useRadioStore.getState().active).toBe(false);
     expect(localStorage.getItem("quietmusic.fm.resumeOnRestart")).toBeNull();
@@ -321,6 +324,105 @@ describe("reconnecting a reloaded FM window to the running engine", () => {
     expect(after.useRadioStore.getState().active).toBe(false);
     expect(boundary.commands.filter(call => call.command === "play_queue")).toHaveLength(1);
     expect(localStorage.getItem("quietmusic.fm.resumeOnRestart")).toBeNull();
+  });
+
+  it.each(["app", "account"])("restores %s FM after a process restart without replacing its track or queue", async origin => {
+    const original: Track = { platform: "local", id: "original", title: "Original", singer: "", album: "", picUrl: "", duration: 180 };
+    const { usePlayerStore } = await import("@/stores/player");
+    usePlayerStore.setState({ queue: [original], queueIndex: 0, positionMs: 12_000 });
+    const first = origin === "account" ? await startOwnedRadio(["1", "2"], { cursor: "accepted" }) : await startAppRadio();
+    if (origin === "app") first.useRadioStore.getState().setTaste("explore");
+    const queue = [...boundary.queue];
+    const usedKeys = new Set(first.useRadioStore.getState().usedKeys);
+    window.sessionStorage.clear();
+    boundary.ticket = 0; boundary.committed.clear(); boundary.abandoned.clear();
+    boundary.queueRevision = 1; boundary.queueIndex = 1;
+    const reloaded = await reloadFmWindow(1);
+    expect(reloaded.useRadioStore.getState()).toMatchObject({
+      active: true, queueClaimed: true, origin, queueRevision: 1, usedKeys,
+      stash: { queue: [original], positionMs: 12_000 },
+      ...(origin === "account" ? { accountCursor: "accepted", receivedCount: 2 } : { taste: "explore" }),
+    });
+    expect(reloaded.usePlayerStore.getState()).toMatchObject({
+      state: reloaded.snapshot, positionMs: 89_986, queueIndex: 1, queue,
+    });
+    expect(reloaded.snapshot.status).toBe("paused");
+    expect(boundary.commands.filter(call => call.command === "play_queue")).toHaveLength(1);
+    expect(boundary.commands.filter(call => call.command === "begin_play_intent")).toHaveLength(1);
+    const saved = JSON.parse(localStorage.getItem("quietmusic.fm.resumeOnRestart.session.v1")!);
+    expect(saved.queueRevision).toBe(1);
+    expect(localStorage.getItem("quietmusic.fm.resumeOnRestart")).toBe("1");
+    if (origin === "account") boundary.pages.push(page(["3"], { cursor: "after-restart", exhausted: false }));
+    await reloaded.useRadioStore.getState().refill();
+    expect(boundary.queue.length).toBeGreaterThan(queue.length);
+    expect(boundary.queue.slice(0, queue.length)).toEqual(queue);
+    expect(reloaded.useRadioStore.getState().queueRevision).toBe(2);
+    reloaded.useRadioStore.getState().stop();
+    await vi.waitFor(() => expect(boundary.queue).toEqual([original]));
+    expect(boundary.commands.filter(call => call.command === "play_queue").at(-1)?.args).toMatchObject({
+      tracks: [original], expectedRevision: 2, pausedPositionMs: 12_000,
+    });
+    expect(localStorage.getItem("quietmusic.fm.resumeOnRestart")).toBeNull();
+    expect(localStorage.getItem("quietmusic.fm.resumeOnRestart.session.v1")).toBeNull();
+  });
+
+  it.each(["app", "account"])("does not reclaim %s FM if the restored queue was replaced again", async origin => {
+    if (origin === "account") await startOwnedRadio();
+    else await startAppRadio();
+    window.sessionStorage.clear();
+    boundary.queueRevision = 2;
+    const reloaded = await reloadFmWindow(1);
+    expect(reloaded.useRadioStore.getState().active).toBe(false);
+    expect(localStorage.getItem("quietmusic.fm.resumeOnRestart")).toBeNull();
+    expect(boundary.commands.filter(call => call.command === "play_queue")).toHaveLength(1);
+  });
+
+  it.each(["app", "account"])("migrates a legacy %s FM restart flag only with a native restore receipt", async origin => {
+    if (origin === "account") await startOwnedRadio(["1", "2"]);
+    else await startAppRadio();
+    window.sessionStorage.clear();
+    localStorage.removeItem("quietmusic.fm.resumeOnRestart.session.v1");
+    boundary.queueRevision = 1;
+    const reloaded = await reloadFmWindow(1);
+    expect(reloaded.useRadioStore.getState()).toMatchObject({
+      active: true, queueClaimed: true, origin, queueRevision: 1,
+    });
+    expect(boundary.commands.filter(call => call.command === "play_queue")).toHaveLength(1);
+    expect(localStorage.getItem("quietmusic.fm.resumeOnRestart.session.v1")).not.toBeNull();
+  });
+
+  it.each(["account", "login"])("does not reconnect an account FM restart after its %s changes", async change => {
+    await startOwnedRadio(["1", "2"]);
+    const accounts = JSON.parse(boundary.settings.get(SOURCE_AUTH_ACCOUNTS_KEY)!);
+    if (change === "account") accounts.wyy.user.id = "another-account";
+    else accounts.wyy.savedAt = "2026-11-28T00:00:00.000Z";
+    boundary.settings.set(SOURCE_AUTH_ACCOUNTS_KEY, JSON.stringify(accounts));
+    window.sessionStorage.clear();
+    boundary.queueRevision = 1;
+    const reloaded = await reloadFmWindow(1);
+    expect(reloaded.useRadioStore.getState().active).toBe(false);
+    expect(localStorage.getItem("quietmusic.fm.resumeOnRestart")).toBeNull();
+    expect(boundary.requests.filter(request => request.entry === "accountFmNext")).toHaveLength(1);
+  });
+
+  it("ignores a cold restart reconnect after the user leaves FM during library loading", async () => {
+    await startAppRadio();
+    window.sessionStorage.clear();
+    boundary.queueRevision = 1;
+    let release!: () => void;
+    boundary.localsWait = new Promise<void>(resolve => { release = resolve; });
+    const reloading = reloadFmWindow(1);
+    try {
+      await vi.waitFor(() => expect(boundary.commands.filter(call => call.command === "get_local_tracks")).toHaveLength(2));
+      const { useRadioStore } = await import("@/stores/radio");
+      useRadioStore.getState().stop(false);
+    } finally {
+      release();
+    }
+    const reloaded = await reloading;
+    expect(reloaded.useRadioStore.getState()).toMatchObject({ active: false, queueClaimed: false });
+    expect(localStorage.getItem("quietmusic.fm.resumeOnRestart")).toBeNull();
+    expect(boundary.commands.filter(call => call.command === "play_queue")).toHaveLength(1);
   });
 });
 

@@ -103,6 +103,12 @@ describe("C03 播放 IPC 的 Native 目标契约", () => {
     expect(invoke).toHaveBeenCalledWith("restore_last_session", { autoPlay: true });
   });
 
+  it("传回冷启动实际提交的队列版本，供 FM 校验归属", async () => {
+    const restored = { ...snapshot(), restoredQueueRevision: 1 };
+    invoke.mockResolvedValueOnce(restored);
+    await expect(ipc.restoreLastSession()).resolves.toBe(restored);
+  });
+
   it("FM 归还队列在同一个命令内指定暂停与进度", async () => {
     await ipc.playQueue([track], 0, 8, 7, 32_000);
     expect(invoke).toHaveBeenCalledWith("play_queue", {

@@ -302,6 +302,12 @@ async fn restored_queue_keeps_runtime_revision_and_original_paused_seek_target()
     let restored = restore.await.unwrap().unwrap();
     assert_eq!(restored.track_id.as_deref(), Some("restore-B"));
     assert_eq!(restored.position_ms, 8_123);
+    assert_eq!(restored.restored_queue_revision, Some(2));
+    assert_eq!(engine.snapshot().restored_queue_revision, None);
+    let live = engine.restore_after_load(|| async {
+        panic!("an existing queue must not load a saved session")
+    }).await.unwrap().unwrap();
+    assert_eq!(live.restored_queue_revision, None);
     assert_eq!(engine.queue_snapshot().revision(), 2);
     assert_eq!(ids(&engine.queue_snapshot()), ["restore-A", "restore-B"]);
 }
