@@ -1,16 +1,4 @@
 // @vitest-environment jsdom
-/**
- * 退出 FM 恢复原会话的代次防护（C03）。
- *
- * 恢复流程是「整队换回原列表 → seek 回原位置 → 当时是暂停就再暂停」。但整队
- * 替换要先等取链预解析，这段时间里用户完全可能已经点了另一首歌。以前
- * `playQueue` 的代次校验直接 `return`（void），恢复流程看不出「这次动作根本没
- * 发出去」，接着把旧会话的 seek/pause 落到用户的新歌上 —— 表现为新歌刚播就被
- * 拖到 61 秒、甚至被暂停。
- *
- * 现在 `playQueue` 回执 `{ applied, ticket }`，`seekTo`/`pauseForAction` 也校验
- * 票据代次；被取代的恢复必须一步都不动当前播放器。
- */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const nativeBoundary = vi.hoisted(() => ({
@@ -74,7 +62,6 @@ function track(id: string, platform: Track["platform"] = "local"): Track {
   return { id, platform, title: `歌曲 ${id}`, singer: "歌手", album: "专辑", picUrl: "", duration: 240 };
 }
 
-/** FM 退出时正在恢复的那首在线歌：预解析要走异步取链，窗口足够长 */
 const oldOnline = track("old-online", "wyy");
 /** 用户在恢复期间自己点的新歌（本地曲目，不经过取链） */
 const newChoice = track("new-choice");
@@ -123,8 +110,10 @@ beforeEach(() => {
     pendingSeekAt: 0,
   });
   useRadioStore.setState({
+    origin: "app",
     active: false,
     queueClaimed: false,
+    queueRevision: null,
     restorePlayMode: null,
     stash: null,
     loading: false,
@@ -143,11 +132,14 @@ beforeEach(() => {
 });
 
 describe("退出 FM 恢复原会话的代次防护（C03）", () => {
-  it("恢复期间用户点了新歌：不再 seek/pause，旧会话一步都不碰新歌", async () => {
-    let release: (value: { url: string; quality: string }) => void = () => {};
-    qualityMocks.resolvePlayUrlWithFallback.mockImplementation(
-      () => new Promise((resolve) => (release = resolve)),
-    );
+  it("恢复预约期间用户点了新歌：不提交旧列表，也不 seek/pause 新歌", async () => {
+    let release!: () => void;
+    const reservation = new Promise<void>((resolve) => { release = resolve; });
+    ipcMocks.beginPlayIntent.mockImplementationOnce(async () => {
+      const ticket = ++nativeBoundary.ticket;
+      await reservation;
+      return ticket;
+    });
 
     useRadioStore.setState({
       active: true,
@@ -157,37 +149,38 @@ describe("退出 FM 恢复原会话的代次防护（C03）", () => {
     useRadioStore.getState().stop();
     await flush();
 
-    // 恢复动作还卡在取链上，用户自己点了另一首歌
     await usePlayerStore.getState().play(newChoice);
     expect(ipcMocks.playTrack).toHaveBeenCalledTimes(1);
 
-    // 旧会话的取链这时才回来
-    release({ url: "https://cdn.example/old.mp3", quality: "320" });
+    release();
     await flush();
     await flush();
 
-    // 整队替换从未发出，seek/pause 也没落到用户的新歌上
     expect(ipcMocks.playQueue).not.toHaveBeenCalled();
     expect(ipcMocks.seek).not.toHaveBeenCalled();
     expect(ipcMocks.pause).not.toHaveBeenCalled();
-    expect(usePlayerStore.getState().state?.trackId ?? null).not.toBe(newChoice.id);
+    expect(nativeBoundary.committed).toEqual(new Set([2]));
+    expect(qualityMocks.resolvePlayUrlWithFallback).not.toHaveBeenCalled();
   });
 
-  it("没被打断时照常换回原列表、seek 回原位置并保持暂停", async () => {
+  it.each([false, true])("退出时原列表与进度一次恢复为暂停，不取链或先播后停（原播放态：%s）", async (playing) => {
     const target = { generation: 11, platform: "wyy" as const, id: oldOnline.id };
     ipcMocks.playQueue.mockImplementationOnce((_tracks: Track[], _index: number, ticket: number) => nativePlayReceipt(ticket, target));
     useRadioStore.setState({
       active: true,
       queueClaimed: true,
-      stash: stashOf([oldOnline], 61_000, false),
+      stash: stashOf([oldOnline], 61_000, playing),
     });
     useRadioStore.getState().stop();
     await flush();
     await flush();
 
     expect(ipcMocks.playQueue).toHaveBeenCalledTimes(1);
-    expect(ipcMocks.seek).toHaveBeenCalledWith(61_000, target);
-    expect(ipcMocks.pause).toHaveBeenCalledWith(target);
+    expect(ipcMocks.playQueue).toHaveBeenCalledWith([oldOnline], 0, 1, undefined, 61_000);
+    expect(qualityMocks.resolvePlayUrlWithFallback).not.toHaveBeenCalled();
+    expect(ipcMocks.seek).not.toHaveBeenCalled();
+    expect(ipcMocks.pause).not.toHaveBeenCalled();
+    expect(nativeBoundary.committed).toEqual(new Set([1]));
   });
 
   it("票据代次过期后，带票据的 seek/pause 都是空操作", async () => {
@@ -221,9 +214,13 @@ describe("退出 FM 恢复原会话的代次防护（C03）", () => {
     expect(useRadioStore.getState().error).toBeNull();
   });
 
-  it("已接受队列的 Native 目标透传到恢复 seek/pause，而不是只使用 JS 代次", async () => {
-    const target = { generation: 73, platform: "wyy", id: "old-online" };
-    ipcMocks.playQueue.mockImplementationOnce((_tracks: Track[], _index: number, ticket: number) => nativePlayReceipt(ticket, target));
+  it("恢复已发送但未提交时用户点了新歌：原生拒绝旧队列，前端不追加 seek/pause", async () => {
+    let release!: () => void;
+    const pendingCommit = new Promise<void>((resolve) => { release = resolve; });
+    ipcMocks.playQueue.mockImplementationOnce(async (_tracks: Track[], _index: number, ticket: number) => {
+      await pendingCommit;
+      return nativePlayReceipt(ticket);
+    });
     useRadioStore.setState({
       active: true,
       queueClaimed: true,
@@ -232,10 +229,15 @@ describe("退出 FM 恢复原会话的代次防护（C03）", () => {
 
     useRadioStore.getState().stop();
     await flush();
+    expect(ipcMocks.playQueue).toHaveBeenCalledWith([oldOnline], 0, 1, undefined, 61_000);
+    await usePlayerStore.getState().play(newChoice);
+    release();
     await flush();
 
-    expect(ipcMocks.seek).toHaveBeenCalledWith(61_000, target);
-    expect(ipcMocks.pause).toHaveBeenCalledWith(target);
+    expect(ipcMocks.playQueue).toHaveBeenCalledTimes(1);
+    expect(nativeBoundary.committed).toEqual(new Set([2]));
+    expect(ipcMocks.seek).not.toHaveBeenCalled();
+    expect(ipcMocks.pause).not.toHaveBeenCalled();
   });
 
   it("没有票据的旧调用仍按原样 seek/pause", async () => {

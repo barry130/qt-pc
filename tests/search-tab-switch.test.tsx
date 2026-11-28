@@ -237,14 +237,14 @@ describe("搜索页页签切换（URL 驱动的真实路由）", () => {
     await act(settle);
 
     // 用 role 而不是文本：「歌手」既是页签名，也是 TrackRow 里的歌手列文本
-    fireEvent.click(getByRole("button", { name: "歌手" }));
+    fireEvent.click(getByRole("radio", { name: "歌手" }));
     await act(settle);
     expect(router.state.location.search).toEqual({ q: "稻香", type: "artist" });
     expect(api.searchArtists).toHaveBeenCalledWith("qq", "稻香", 1, 2);
     expect(container.textContent).toContain("歌手a1");
     expect(container.textContent).not.toContain("曲目s1");
 
-    fireEvent.click(getByRole("button", { name: "专辑" }));
+    fireEvent.click(getByRole("radio", { name: "专辑" }));
     await act(settle);
     expect(router.state.location.search).toEqual({ q: "稻香", type: "album" });
     expect(api.searchAlbums).toHaveBeenCalledWith("qq", "稻香", 1, 2);
@@ -349,7 +349,7 @@ describe("搜索页页签切换（URL 驱动的真实路由）", () => {
     await act(settle);
 
     fireEvent.click(getByRole("radio", { name: "歌单" }));
-    fireEvent.click(getByRole("button", { name: "歌手" }));
+    fireEvent.click(getByRole("radio", { name: "歌手" }));
     await act(settle);
 
     expect(router.state.location.search).toEqual({ q: "稻香", type: "artist" });

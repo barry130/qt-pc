@@ -892,7 +892,7 @@ describe("SourceAccountsPage：卡片折叠与开关行", () => {
     const syncBtn = await screen.findByText("同步歌单");
     expect(syncBtn.getAttribute("title")).toContain("未开启");
     fireEvent.click(syncBtn);
-    expect(await screen.findByText(/「数据请求使用登录态」是关闭的/)).toBeTruthy();
+    expect(await screen.findByText("同步歌单需要开启「数据请求使用登录态」。")).toBeTruthy();
 
     fireEvent.click(screen.getByText("开启并使用登录态同步"));
     expect(await screen.findByText("平台歌单")).toBeTruthy();

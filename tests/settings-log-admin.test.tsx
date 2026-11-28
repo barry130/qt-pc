@@ -114,7 +114,7 @@ describe("设置页 · 通用 · 日志区", () => {
     expect(c.textContent).toContain("1–512 MB");
     expect(c.textContent).toContain("1–50 个");
     // 当前级别 warn → 「警告」高亮
-    expect(buttonByText(c, "警告").className).toContain("bg-primary");
+    expect(buttonByText(c, "警告").getAttribute("aria-checked")).toBe("true");
   });
 
   it("非 qt_admin：三行日志配置一个都不渲染，目录行仍在", async () => {
@@ -182,7 +182,8 @@ describe("设置页 · 通用 · 日志区", () => {
     const c = await renderGeneral(ADMIN);
     fireEvent.click(buttonByText(c, "调试"));
     await waitFor(() => expect(mocks.setLogConfig).toHaveBeenCalledWith({ level: "debug" }));
-    await waitFor(() => expect(buttonByText(c, "调试").className).toContain("bg-primary"));
+    await waitFor(() => expect(buttonByText(c, "调试").getAttribute("aria-checked")).toBe("true"));
+    expect(buttonByText(c, "警告").getAttribute("aria-checked")).toBe("false");
   });
 
   it("听歌统计是「清理缓存」里的可选项：默认不勾，勾上后两次「清理」才真删", async () => {

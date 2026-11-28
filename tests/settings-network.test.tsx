@@ -55,9 +55,10 @@ describe("网络设置", () => {
     expect(mocks.setNetConfig).toHaveBeenCalledTimes(1);
     await act(async () => first.resolve({ ...initial, proxyMode: "none" }));
     await waitFor(() => expect(mocks.setNetConfig).toHaveBeenNthCalledWith(2, "none", "", 30000));
-    expect(button(container, "30 秒").className).toContain("bg-primary");
+    expect(button(container, "30 秒").getAttribute("aria-checked")).toBe("true");
     await act(async () => second.resolve({ ...initial, proxyMode: "none", sourceTimeoutMs: 30000 }));
-    expect(button(container, "直连").className).toContain("bg-primary");
-    expect(button(container, "30 秒").className).toContain("bg-primary");
+    expect(button(container, "直连").getAttribute("aria-checked")).toBe("true");
+    expect(button(container, "30 秒").getAttribute("aria-checked")).toBe("true");
+    expect(button(container, "跟随系统").getAttribute("aria-checked")).toBe("false");
   });
 });

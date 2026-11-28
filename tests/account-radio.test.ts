@@ -476,7 +476,10 @@ describe("account FM uses the real shared account provider and native receipts",
     release(); await refill;
     expect(boundary.queue.map(track => track.id)).toEqual(["wyy_1"]);
     expect(useRadioStore.getState()).toMatchObject({ active: false, queueClaimed: false, receivedCount: 0, queueRevision: null });
-    expect(boundary.commands.filter(call => call.command === "begin_play_intent")).toHaveLength(1);
+    const reservations = boundary.commands.filter(call => call.command === "begin_play_intent");
+    expect(reservations).toHaveLength(change === "stop" ? 2 : 1);
+    if (change === "stop") expect(reservations.at(-1)?.args).toEqual({ expectedRevision: 7 });
+    expect(boundary.commands.filter(call => call.command === "play_queue")).toHaveLength(1);
   });
   it.each(["stop", "logout", "metadata-off"])("abandons only the original uncommitted Native ticket on %s during pending play IPC", async (change) => {
     setOwnedAccount(); boundary.pages.push(page(["1"], { exhausted: false }));

@@ -551,7 +551,12 @@ describe("remaining FM at actual desktop account/save/control/store boundary", (
       await act(async () => { release(page(source, ["SyntheticLate"])); });
       await vi.waitFor(() => expect(useRadioStore.getState().loading).toBe(false));
       expect(useRadioStore.getState()).toMatchObject({ active: false, queueClaimed: false, receivedCount: 0, queueRevision: null });
-      expect(usePlayerStore.getState().queue.map(track => track.id)).toEqual(["SyntheticB", "SyntheticA"]);
+      await vi.waitFor(() => expect(usePlayerStore.getState().queue).toEqual([]));
+      expect(boundary.queue).toEqual([]);
+      expect(boundary.commands.filter(call => call.command === "play_queue")).toHaveLength(2);
+      expect(boundary.commands.filter(call => call.command === "play_queue").at(-1)?.args).toMatchObject({
+        tracks: [], startIndex: 0, expectedRevision: 7, pausedPositionMs: 0,
+      });
       expect(boundary.commands.filter(call => call.command === "queue_append_if_current")).toEqual([]);
       expect(forbiddenFallbackCommands()).toEqual([]);
     });
