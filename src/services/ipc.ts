@@ -62,6 +62,11 @@ export const discoverDlna = (): Promise<DlnaDevice[]> => invoke("dlna_discover",
 export const connectDlna = (deviceId: string): Promise<DlnaCastState> => invoke("dlna_connect", { deviceId });
 export const disconnectDlna = (returnToLocal = false): Promise<void> => invoke("dlna_disconnect", { returnToLocal });
 
+/** Local ASR model root shared by podcast Whisper and live SenseVoice installers. */
+export const subtitleModelDirectory = (): Promise<string> => invoke("subtitle_model_directory");
+export const chooseSubtitleModelDirectory = (reset = false): Promise<string | null> =>
+  invoke("choose_subtitle_model_directory", { reset });
+
 /**
  * M0-M2 IPC 契约。命令名与 Rust 侧 `#[tauri::command]` 一一对应；
  * 全部走 invoke，前端不直接发任何外部网络请求（CSP 不放开外部域名）。
@@ -1818,15 +1823,20 @@ export async function playQueue(
   startIndex: number,
   playIntent?: number,
   expectedRevision?: number,
+  pausedPositionMs?: number,
 ): Promise<QueueCommitReply> {
+  if (pausedPositionMs !== undefined && (!Number.isSafeInteger(pausedPositionMs) || pausedPositionMs < 0)) {
+    throw new Error("恢复播放进度无效");
+  }
+  const paused = pausedPositionMs === undefined ? {} : { pausedPositionMs };
   if (expectedRevision !== undefined) {
     if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0) throw new Error("队列归属版本无效");
     if (!Number.isSafeInteger(playIntent) || playIntent === undefined || playIntent < 1) throw new Error("播放意图票无效");
-    return invoke("play_queue", { tracks, startIndex, playIntent, expectedRevision });
+    return invoke("play_queue", { tracks, startIndex, playIntent, expectedRevision, ...paused });
   }
   return playIntent === undefined
-    ? invoke("play_queue", { tracks, startIndex })
-    : invoke("play_queue", { tracks, startIndex, playIntent });
+    ? invoke("play_queue", { tracks, startIndex, ...paused })
+    : invoke("play_queue", { tracks, startIndex, playIntent, ...paused });
 }
 
 /**
@@ -1865,7 +1875,7 @@ export async function setPlayMode(
   return invoke("set_play_mode", { mode });
 }
 
-export async function getQueue(): Promise<QueueChanged> {
+export async function getQueue(): Promise<QueueChanged & { queueRevision?: number }> {
   return invoke("get_queue");
 }
 
@@ -1934,6 +1944,11 @@ export async function queueRemoveIndices(indices: number[]): Promise<void> {
   return invoke("queue_remove_indices", { indices });
 }
 
+/** Deduplication runs on the engine's current queue, preserving its playing occurrence. */
+export async function queueDeduplicate(): Promise<void> {
+  return invoke("queue_deduplicate");
+}
+
 export async function pause(target?: PlayTarget): Promise<void> {
   return target === undefined ? invoke("pause") : invoke("pause", { target });
 }
@@ -1959,8 +1974,8 @@ export async function getPlaybackState(): Promise<PlaybackState> {
 }
 
 /// 恢复上次播放现场：无存档返回 null（引擎侧置队列 + 暂停加载 + 定位进度）
-export async function restoreLastSession(): Promise<PlaybackState | null> {
-  return invoke("restore_last_session");
+export async function restoreLastSession(autoPlay = false): Promise<PlaybackState | null> {
+  return autoPlay ? invoke("restore_last_session", { autoPlay: true }) : invoke("restore_last_session");
 }
 
 // ---------- 外观偏好（DESIGN §9.2，存 SQLite settings 表） ----------
@@ -2755,5 +2770,135 @@ export function savePodcastProgress(
 /** 单集音频直链（播放入口用；订阅已删则报错） */
 export function podcastEpisodeAudio(episodeId: string): Promise<string> {
   return invoke<string>("podcast_episode_audio", { episodeId });
+}
+
+// ---------- 网络广播电台（LX-FM 模式，broadcast.rs；独立音路，不经音乐队列） ----------
+
+/** 云听内容分类 */
+export interface BroadcastCategory {
+  id: number;
+  name: string;
+}
+
+/** 云听省份（code 0 = 全国） */
+export interface BroadcastProvince {
+  code: number;
+  name: string;
+}
+
+/** 一条可播线路；isHls 只是 URL 级初判，播放时后端还会按 Content-Type 复核 */
+export interface BroadcastLine {
+  lineId: string;
+  name: string;
+  url: string;
+  isHls: boolean;
+}
+
+/** 统一电台模型（云听官方 / radio-browser 公网 / 央视预置） */
+export interface BroadcastStation {
+  id: string;
+  name: string;
+  cover: string | null;
+  region: string;
+  tags: string;
+  /** 云听由节目单 subtitle 派生的当前节目（可能为空串，展示层自行判断） */
+  currentProgram: string | null;
+  source: "cloud" | "browser" | "cctv";
+  lines: BroadcastLine[];
+  bitrate: number | null;
+  votes: number;
+}
+
+/** 直播音路状态（事件 `broadcast://status` 与命令同构） */
+export interface BroadcastStatus {
+  state: "idle" | "buffering" | "playing" | "paused" | "error";
+  stationId: string | null;
+  stationName: string | null;
+  lineName: string | null;
+  error: string | null;
+}
+
+/** 云听分类列表（后端缓存 1 小时） */
+export function broadcastCategories(): Promise<BroadcastCategory[]> {
+  return invoke<BroadcastCategory[]>("broadcast_categories");
+}
+
+/** 云听省份列表（后端缓存 1 小时） */
+export function broadcastProvinces(): Promise<BroadcastProvince[]> {
+  return invoke<BroadcastProvince[]>("broadcast_provinces");
+}
+
+/** 云听电台列表（categoryId/provinceCode 0 = 全部/全国；forceRefresh 走过期刷新路径） */
+export function broadcastStations(
+  categoryId: number,
+  provinceCode: number,
+  forceRefresh?: boolean,
+): Promise<BroadcastStation[]> {
+  return invoke<BroadcastStation[]>("broadcast_stations", {
+    categoryId,
+    provinceCode,
+    forceRefresh: forceRefresh ?? false,
+  });
+}
+
+/** radio-browser 公网电台（province 传中文名；null = 全国） */
+export function broadcastPublicStations(
+  province: string | null,
+  limit?: number,
+): Promise<BroadcastStation[]> {
+  return invoke<BroadcastStation[]>("broadcast_public_stations", {
+    province: province ?? null,
+    limit: limit ?? 200,
+  });
+}
+
+/** 央视伴音预置（14 条 HLS 直播线路） */
+export function broadcastCctvPresets(): Promise<BroadcastStation[]> {
+  return invoke<BroadcastStation[]>("broadcast_cctv_presets");
+}
+
+/** 起播：接管独立直播音路（volume 0..1） */
+export function broadcastPlay(args: {
+  stationId: string;
+  stationName: string;
+  lineName: string;
+  url: string;
+  volume?: number;
+}): Promise<BroadcastStatus> {
+  return invoke<BroadcastStatus>("broadcast_play", args);
+}
+
+export function broadcastPause(): Promise<BroadcastStatus> {
+  return invoke<BroadcastStatus>("broadcast_pause");
+}
+
+export function broadcastResume(): Promise<BroadcastStatus> {
+  return invoke<BroadcastStatus>("broadcast_resume");
+}
+
+export function broadcastStop(): Promise<BroadcastStatus> {
+  return invoke<BroadcastStatus>("broadcast_stop");
+}
+
+/** 当前音路状态（应用启动后可用来恢复界面显示） */
+export function broadcastStatus(): Promise<BroadcastStatus> {
+  return invoke<BroadcastStatus>("broadcast_status");
+}
+
+export function broadcastSetVolume(volume: number): Promise<boolean> {
+  return invoke<boolean>("broadcast_set_volume", { volume });
+}
+
+/** 强制重拉云听列表并返回该台最新线路（播放韧性路径专用） */
+export function broadcastRefreshLines(
+  stationId: string,
+  categoryId: number,
+  provinceCode: number,
+): Promise<BroadcastLine[]> {
+  return invoke<BroadcastLine[]>("broadcast_refresh_lines", {
+    stationId,
+    categoryId,
+    provinceCode,
+  });
 }
 

@@ -4,7 +4,7 @@ export type AccountRecommendationErrorCode =
   | "INVALID_ARGS" | "ENGINE_UNAVAILABLE" | "PACK_LOADING" | "STALE_CONTEXT" | "EMPTY";
 const messages: Record<AccountRecommendationErrorCode, string> = {
   SOURCE_DISABLED: "所选音乐源已关闭，请在音源包管理中启用或选择其他推荐来源。",
-  UNSUPPORTED: "当前数据包或音源不支持此账号推荐，请更新数据包或明确选择应用算法。",
+  UNSUPPORTED: "所选平台暂不支持账号推荐，请切换到「应用推荐」或更新音源包。",
   AUTH_REQUIRED: "请先在侧边栏「音源平台管理」中登录所选音源。",
   META_DISABLED: "所选音源的数据面登录授权已关闭，请在音源平台管理页中明确开启；播放面权限不会自动改变。",
   AUTH_EXPIRED: "平台登录态已失效，请重新登录所选音源账号。",

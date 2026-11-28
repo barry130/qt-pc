@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Track } from "@/types";
+import type { PlaybackState, Track } from "@/types";
 import { RECOMMENDATION_SOURCE_KEY, SOURCE_AUTH_ACCOUNTS_KEY, SOURCE_AUTH_TOGGLES_KEY } from "@/lib/storageKeys";
 
 // Only Tauri transport, engine RPC messages, and native playback receipts are fixtures.
@@ -42,6 +42,7 @@ vi.mock("@tauri-apps/api/core", () => ({
     if (command === "get_setting") return boundary.settings.get(String(args.key)) ?? null;
     if (command === "set_setting") { boundary.settings.set(String(args.key), String(args.value)); return; }
     if (command === "clear_play_url_cache") return 0;
+    if (command === "get_queue") return { tracks: boundary.queue, index: boundary.queueIndex, queueRevision: boundary.queueRevision };
     if (command === "get_local_tracks") { await boundary.localsWait; return boundary.locals; }
     if (command.startsWith("check_")) return (args.tracks as Track[]).map(() => false);
     if (command === "get_ratings") return {};
@@ -70,6 +71,16 @@ vi.mock("@tauri-apps/api/core", () => ({
       return;
     }
     if (command === "set_play_mode") return;
+    if (command === "pause") return;
+    if (command === "next") {
+      const ticket = Number(args.playIntent);
+      if (ticket === boundary.ticket && !boundary.abandoned.has(ticket) && !boundary.committed.has(ticket)) {
+        boundary.committed.add(ticket);
+        boundary.queueIndex = (boundary.queueIndex + 1) % boundary.queue.length;
+        boundary.applyQueue?.(boundary.queue, boundary.queueIndex, boundary.queueRevision);
+      }
+      return;
+    }
     if (command === "play_queue") {
       await boundary.playWait;
       const ticket = Number(args.playIntent);
@@ -92,6 +103,7 @@ vi.mock("@tauri-apps/api/core", () => ({
     }
     if (command === "queue_append_if_current") {
       await boundary.appendWait;
+      if (boundary.appAppendRejected) throw new Error("Owned app append rejected");
       if (boundary.appendFailure === "undefined") return undefined;
       if (boundary.appendFailure === "invalid-revision") return { applied: true, queueRevision: "8" };
       if (boundary.appendFailure === "throws") throw new Error("ACCOUNT_NETWORK owned unknown commit fixture-cookie=not-real https://fixture.invalid/native");
@@ -190,6 +202,128 @@ async function startAppRadio() {
   return { useRadioStore, usePlayerStore };
 }
 
+async function reloadFmWindow() {
+  boundary.listeners.clear();
+  vi.resetModules();
+  const { usePlayerStore } = await import("@/stores/player");
+  const radio = await import("@/stores/radio");
+  const index = boundary.queueIndex;
+  const track = boundary.queue[index];
+  const snapshot = { track, trackId: track.id, status: "playing", positionMs: 89_986, playMode: "listLoop" } as PlaybackState;
+  boundary.applyQueue = (tracks, index) => usePlayerStore.getState().applyQueue({ tracks, index });
+  usePlayerStore.setState({ state: snapshot, positionMs: snapshot.positionMs, queueIndex: index, queue: boundary.queue });
+  await radio.reconnectLiveFm(() => true);
+  return { usePlayerStore, ...radio, snapshot };
+}
+
+describe("reconnecting a reloaded FM window to the running engine", () => {
+  it("does not show a restore spinner just because a persisted FM flag exists", async () => {
+    window.localStorage.setItem("quietmusic.fm.resumeOnRestart", "1");
+    const { useRadioStore } = await import("@/stores/radio");
+    expect(useRadioStore.getState()).toMatchObject({ active: false, restoring: false, loading: false });
+  });
+
+  it.each(["timeout", "cancel"])("releases a stalled restore on %s and ignores its late library response", async action => {
+    await startAppRadio();
+    boundary.listeners.clear();
+    vi.resetModules();
+    const { usePlayerStore } = await import("@/stores/player");
+    const { beginFmRestore, FM_RESTORE_TIMEOUT_MS, reconnectLiveFm, useRadioStore } = await import("@/stores/radio");
+    const snapshot = { track: boundary.queue[0], trackId: boundary.queue[0].id, status: "playing", positionMs: 45_000, playMode: "listLoop" } as PlaybackState;
+    usePlayerStore.setState({ state: snapshot, positionMs: snapshot.positionMs, queue: boundary.queue, queueIndex: 0 });
+    let release!: () => void;
+    boundary.localsWait = new Promise<void>(resolve => { release = resolve; });
+    const controller = new AbortController();
+    const finish = beginFmRestore(controller);
+    const pending = reconnectLiveFm(() => !controller.signal.aborted).finally(finish);
+    try {
+      await vi.waitFor(() => expect(boundary.commands.filter(call => call.command === "get_local_tracks")).toHaveLength(2));
+      if (action === "timeout") await vi.advanceTimersByTimeAsync(FM_RESTORE_TIMEOUT_MS);
+      else useRadioStore.getState().stop(false);
+      expect(controller.signal.aborted).toBe(true);
+      expect(useRadioStore.getState()).toMatchObject({
+        active: false, queueClaimed: false, restoring: false, loading: false,
+        error: action === "timeout" ? "恢复超时，请重新开始收听。" : null,
+      });
+      expect(localStorage.getItem("quietmusic.fm.resumeOnRestart")).toBeNull();
+      expect(usePlayerStore.getState().state).toBe(snapshot);
+      expect(usePlayerStore.getState().positionMs).toBe(45_000);
+      const podcast = { ...boundary.queue[0], platform: "podcast", id: "podcast", title: "正在收听的播客" };
+      boundary.queue = [podcast];
+      boundary.queueRevision += 1;
+      usePlayerStore.getState().applyQueue({ tracks: boundary.queue, index: 0 });
+    } finally {
+      release();
+      await pending;
+      finish();
+    }
+    expect(useRadioStore.getState()).toMatchObject({ active: false, restoring: false, loading: false });
+    expect(usePlayerStore.getState().queue[0].id).toBe("podcast");
+    expect(boundary.commands.filter(call => call.command === "begin_play_intent")).toHaveLength(1);
+    expect(boundary.commands.filter(call => call.command === "play_queue")).toHaveLength(1);
+    expect(boundary.commands.some(call => call.command === "pause")).toBe(false);
+  });
+
+  it("keeps the app FM position, taste, original playlist and supply without replaying the batch", async () => {
+    const original: Track = { platform: "local", id: "original", title: "Original", singer: "", album: "", picUrl: "", duration: 180 };
+    const { usePlayerStore } = await import("@/stores/player");
+    usePlayerStore.setState({ queue: [original], queueIndex: 0, positionMs: 12_000 });
+    const first = await startAppRadio();
+    first.useRadioStore.getState().setTaste("explore");
+    const keys = new Set(first.useRadioStore.getState().usedKeys);
+    const queue = [...boundary.queue];
+    boundary.queueIndex = 2;
+    const reloaded = await reloadFmWindow();
+    expect(reloaded.useRadioStore.getState()).toMatchObject({ active: true, origin: "app", taste: "explore",
+      usedKeys: keys, stash: { queue: [original], positionMs: 12_000 } });
+    expect(reloaded.usePlayerStore.getState()).toMatchObject({ state: reloaded.snapshot, positionMs: 89_986, queueIndex: 2 });
+    expect(boundary.commands.filter(call => call.command === "begin_play_intent")).toHaveLength(1);
+    expect(boundary.commands.filter(call => call.command === "play_queue")).toHaveLength(1);
+    await reloaded.useRadioStore.getState().refill();
+    expect(boundary.queue.length).toBeGreaterThan(queue.length);
+    expect(boundary.queue.slice(0, queue.length)).toEqual(queue);
+  });
+
+  it("rebinds the verified account and continues its accepted cursor without replacing the queue", async () => {
+    await startOwnedRadio(["1", "2"], { cursor: "accepted" });
+    const reloaded = await reloadFmWindow();
+    expect(reloaded.useRadioStore.getState()).toMatchObject({
+      active: true, origin: "account", accountCursor: "accepted", receivedCount: 2, queueRevision: 7,
+    });
+    expect(boundary.requests.filter(request => request.entry === "accountFmNext")).toHaveLength(1);
+    boundary.pages.push(page(["3"], { cursor: "later", exhausted: false }));
+    await reloaded.useRadioStore.getState().refill();
+    expect(boundary.requests.filter(request => request.entry === "accountFmNext").at(-1)?.args).toMatchObject({ cursor: "accepted" });
+    expect(boundary.commands.filter(call => call.command === "play_queue")).toHaveLength(1);
+    expect(reloaded.useRadioStore.getState()).toMatchObject({ queueRevision: 8, receivedCount: 3 });
+  });
+
+  it("does not reclaim a replaced queue or start fresh when the live checkpoint is missing", async () => {
+    await startOwnedRadio();
+    window.sessionStorage.clear();
+    const reloaded = await reloadFmWindow();
+    expect(reloaded.useRadioStore.getState().active).toBe(false);
+    expect(localStorage.getItem("quietmusic.fm.resumeOnRestart")).toBeNull();
+    expect(boundary.commands.filter(call => call.command === "play_queue")).toHaveLength(1);
+    await startOwnedRadio();
+    boundary.queue = [{ ...boundary.queue[0], id: "foreign" }];
+    const foreign = await reloadFmWindow();
+    expect(foreign.useRadioStore.getState().active).toBe(false);
+    expect(boundary.queue[0].id).toBe("foreign");
+    expect(boundary.commands.filter(call => call.command === "play_queue")).toHaveLength(2);
+  });
+
+  it.each(["app", "account"])("does not reclaim an identical playlist with a newer native owner (%s)", async origin => {
+    if (origin === "account") await startOwnedRadio();
+    else await startAppRadio();
+    boundary.queueRevision += 1;
+    const after = await reloadFmWindow();
+    expect(after.useRadioStore.getState().active).toBe(false);
+    expect(boundary.commands.filter(call => call.command === "play_queue")).toHaveLength(1);
+    expect(localStorage.getItem("quietmusic.fm.resumeOnRestart")).toBeNull();
+  });
+});
+
 describe("real app FM compatibility at the Native boundary", () => {
   it("does not persist app session history before a rejected Native initial queue receipt", async () => {
     setAppLibrary(); boundary.playApplied = false;
@@ -219,7 +353,7 @@ describe("real app FM compatibility at the Native boundary", () => {
     const used = new Set(useRadioStore.getState().usedKeys); const queue = [...boundary.queue];
     boundary.appAppendRejected = true;
     await useRadioStore.getState().refill(1);
-    expect(boundary.commands.filter(call => call.command === "queue_append")).toHaveLength(1);
+    expect(boundary.commands.filter(call => call.command === "queue_append_if_current")).toHaveLength(1);
     expect(useRadioStore.getState().usedKeys).toEqual(used);
     expect(boundary.queue).toEqual(queue);
   });
@@ -240,6 +374,36 @@ describe("real app FM compatibility at the Native boundary", () => {
 });
 
 describe("account FM uses the real shared account provider and native receipts", () => {
+  it.each(["continue", "pause", "replace"])("joins an append receipt after its queue event, with %s taking precedence", async (action) => {
+    const { useRadioStore, usePlayerStore } = await startOwnedRadio(["1"], { cursor: "before" });
+    let release!: () => void;
+    boundary.appendReceiptWait = new Promise<void>(resolve => { release = resolve; });
+    boundary.pages.push(page(["2"], { cursor: "after", exhausted: false }));
+    const refill = useRadioStore.getState().refill();
+    let skip: Promise<void> | undefined;
+    try {
+      await vi.waitFor(() => expect(usePlayerStore.getState().queue.map(track => track.id)).toEqual(["wyy_1", "wyy_2"]));
+      skip = usePlayerStore.getState().nextTrack();
+      await usePlayerStore.getState().nextTrack();
+      expect(useRadioStore.getState()).toMatchObject({ active: true, advancing: true, receivedCount: 1 });
+      expect(boundary.commands.filter(call => call.command === "next")).toHaveLength(0);
+      if (action === "pause") {
+        usePlayerStore.setState({ state: { ...usePlayerStore.getState().state!, status: "playing", playMode: "listLoop" } });
+        await usePlayerStore.getState().toggle();
+      } else if (action === "replace") {
+        usePlayerStore.getState().applyQueue({ tracks: [{ ...boundary.queue[0]!, id: "manual-owner" }], index: 0 });
+      }
+    } finally {
+      release();
+      await Promise.all([refill, skip]);
+    }
+    expect(boundary.commands.filter(call => call.command === "next")).toHaveLength(action === "continue" ? 1 : 0);
+    expect(useRadioStore.getState()).toMatchObject({ active: action !== "replace", advancing: false });
+    if (action === "continue") expect(usePlayerStore.getState().queueIndex).toBe(1);
+    if (action === "replace") expect(usePlayerStore.getState().queue[0]!.id).toBe("manual-owner");
+    expect(boundary.commands.filter(call => call.command === "queue_append_if_current")).toHaveLength(1);
+  });
+
   it("keeps its FM session across a heartbeat after the Native append mirror but before its receipt", async () => {
     const { useRadioStore, usePlayerStore } = await startOwnedRadio(["1"], { cursor: "before" });
     let release!: () => void;
@@ -383,7 +547,7 @@ describe("account FM uses the real shared account provider and native receipts",
     expect(boundary.commands.filter(call => call.command === "queue_append_if_current")).toEqual([]);
   });
 
-  it("still restores its original queue when the acknowledged account FM action has not been superseded", async () => {
+  it.each([false, true])("still restores its original queue when the account FM queue is owned (paused: %s)", async (paused) => {
     const { usePlayerStore } = await import("@/stores/player");
     boundary.applyQueue = (tracks, index) => usePlayerStore.getState().applyQueue({ tracks, index });
     const original: Track = { id: "local_original", platform: "local", title: "Original queue", singer: "Fixture", album: "", picUrl: "", duration: 180 };
@@ -391,11 +555,17 @@ describe("account FM uses the real shared account provider and native receipts",
     expect((await usePlayerStore.getState().playQueue([original], 0))?.applied).toBe(true);
     boundary.commitRevision = 7;
     const { useRadioStore } = await startOwnedRadio();
+    if (paused) {
+      usePlayerStore.setState({ state: { ...usePlayerStore.getState().state!, status: "playing", playMode: "listLoop" } });
+      await usePlayerStore.getState().toggle();
+    }
 
+    const originalPosition = useRadioStore.getState().stash?.positionMs;
     boundary.commitRevision = 8;
     useRadioStore.getState().stop(true);
     await vi.advanceTimersByTimeAsync(0);
     expect(boundary.commands.filter(call => call.command === "play_queue")).toHaveLength(3);
+    expect(boundary.commands.filter(call => call.command === "play_queue").at(-1)?.args.pausedPositionMs).toBe(originalPosition);
     expect(boundary.queue).toEqual([original]);
     expect(usePlayerStore.getState().queue).toEqual([original]);
     expect(useRadioStore.getState()).toMatchObject({ active: false, queueClaimed: false, stash: null, error: null });
@@ -607,6 +777,52 @@ describe("account FM uses the real shared account provider and native receipts",
     expect(useRadioStore.getState()).toMatchObject({ active: false, queueClaimed: false, loading: false, error: null, stash: null });
     expect(boundary.commands.some(call => call.command === "play_queue")).toBe(false);
     expect(useRecommendationSourceStore.getState().fm.origin).toBe("app");
+  });
+  it.each(["unsupported", "logged-out"])("starts application recommendations after a %s account failure without requiring account FM", async (failure) => {
+    const sourceId = failure === "unsupported" ? "qq" : "wyy";
+    boundary.settings.set(RECOMMENDATION_SOURCE_KEY, JSON.stringify({
+      v: 1, daily: { origin: "app", sourceId: "" }, fm: { origin: "account", sourceId },
+    }));
+    const { useRadioStore } = await import("@/stores/radio");
+    const { usePlayerStore } = await import("@/stores/player");
+    const { useRecommendationSourceStore } = await import("@/stores/recommendation-source");
+    boundary.applyQueue = (tracks, index) => usePlayerStore.getState().applyQueue({ tracks, index });
+    await useRadioStore.getState().start();
+    expect(useRadioStore.getState().error).toContain(failure === "unsupported" ? "不支持" : "登录");
+    expect(useRadioStore.getState()).toMatchObject({ origin: "account", active: false, loading: false });
+    expect(boundary.commands.some(call => call.command === "play_queue")).toBe(false);
+
+    setAppLibrary();
+    await useRecommendationSourceStore.getState().setSelection("fm", { origin: "app", sourceId });
+    expect(useRadioStore.getState()).toMatchObject({ origin: "app", active: false, error: null, account: null });
+    expect(boundary.commands.some(call => call.command === "play_queue")).toBe(false);
+    const commandIndex = boundary.commands.length;
+    const requestIndex = boundary.requests.length;
+    useRadioStore.getState().setTaste("explore");
+    await useRadioStore.getState().start();
+
+    expect(useRadioStore.getState()).toMatchObject({ origin: "app", active: true, queueClaimed: true, taste: "explore", error: null, account: null });
+    expect(usePlayerStore.getState().queue.length).toBeGreaterThan(0);
+    expect(usePlayerStore.getState().queue.every(track => track.platform === "local")).toBe(true);
+    expect(boundary.commands.slice(commandIndex).some(call => call.command === "source_state")).toBe(false);
+    expect(boundary.requests.slice(requestIndex).some(request => request.entry === "accountFmNext" || request.entry === "setAuth")).toBe(false);
+  });
+  it("does not start delayed FM after the player has yielded to broadcast", async () => {
+    let release!: () => void;
+    boundary.sourceStateWait = new Promise<void>(resolve => { release = resolve; });
+    const { useRadioStore } = await import("@/stores/radio");
+    const { usePlayerStore } = await import("@/stores/player");
+    const pending = useRadioStore.getState().start();
+    await vi.waitFor(() => expect(boundary.commands.some(call => call.command === "source_state")).toBe(true));
+    try {
+      await usePlayerStore.getState().pauseForAction();
+    } finally {
+      release();
+      await pending;
+    }
+    expect(boundary.commands.some(call => call.command === "play_queue")).toBe(false);
+    expect(boundary.commands.some(call => call.command === "abandon_play_intent")).toBe(true);
+    expect(useRadioStore.getState()).toMatchObject({ active: false, queueClaimed: false, loading: false, error: null });
   });
   it("ignores a late preparation failure after explicit stop instead of reviving error or loading state", async () => {
     let release!: () => void;

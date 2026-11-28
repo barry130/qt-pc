@@ -20,9 +20,14 @@
  */
 import * as ipc from "@/services/ipc";
 import {
+  markSourceAuthAccountExpired,
+  prepareSourceMetaAuth,
   readSourceAuthAccounts,
+  readSourceAuthAccountsSync,
   readSourceAuthTogglesFor,
+  sourceMetaAuthSnapshotIsCurrent,
 } from "@/lib/source-auth";
+import { isSourceAuthExpiredError, SourceAuthExpiredError } from "@/lib/source-auth-error";
 import { accountPlaylists, type SourceAccountPlaylist } from "@/source-scripts";
 
 /** 平台侧一行：歌单本体 + 本地「我的歌单」里是否已收藏（同平台同 pid） */
@@ -72,6 +77,7 @@ export async function assertAccountSyncMetaLogin(source: string): Promise<void> 
     readSourceAuthAccounts(),
     readSourceAuthTogglesFor(source),
   ]);
+  if (accounts[source]?.expired) throw new SourceAuthExpiredError(source);
   if (accounts[source] !== undefined && !toggles.useMeta) {
     throw new AccountSyncNeedsMetaLoginError(source);
   }
@@ -86,7 +92,19 @@ export async function assertAccountSyncMetaLogin(source: string): Promise<void> 
  */
 export async function accountSyncPreview(source: string): Promise<AccountSyncPreview> {
   await assertAccountSyncMetaLogin(source);
-  const [remote, mine] = await Promise.all([accountPlaylists(source), ipc.listMyPlaylists()]);
+  const snapshot = readSourceAuthAccountsSync()[source] ? await prepareSourceMetaAuth(source) : null;
+  const account = readSourceAuthAccountsSync()[source];
+  const remoteRequest = accountPlaylists(source).catch(async (error: unknown) => {
+    if (snapshot && account && sourceMetaAuthSnapshotIsCurrent(snapshot) &&
+      isSourceAuthExpiredError(source, error) && await markSourceAuthAccountExpired(source, account)) {
+      throw new SourceAuthExpiredError(source);
+    }
+    throw error;
+  });
+  const [remote, mine] = await Promise.all([remoteRequest, ipc.listMyPlaylists()]);
+  if (snapshot && !sourceMetaAuthSnapshotIsCurrent(snapshot)) {
+    throw new Error("账号或数据授权已改变，请重新同步歌单。");
+  }
   const localIds = new Set(mine.filter((p) => p.platform === source).map((p) => p.pid));
   const rows: AccountSyncRow[] = remote.map((playlist) => ({
     playlist,

@@ -433,8 +433,10 @@ export interface PlaybackState {
   /** 当前实际播放地址（在线曲目才有）。换源兜底后指向目标源，歌词按它换源取词 */
   playUrl: string | null;
   error: string | null;
-  /** 睡眠定时剩余毫秒（快照时刻的剩余量，前端本地倒计时）；null = 未定时 */
+  /** 当前睡眠定时请求的毫秒数；null = 未定时。倒计时使用 sleepTimerEndAtMs。 */
   sleepTimerMs: number | null;
+  /** Engine display deadline. Optional for older persisted/test snapshots. */
+  sleepTimerEndAtMs?: number | null;
   /** 睡眠定时为「播完当前曲目后停止」模式 */
   sleepAfterTrack: boolean;
   /** 播放倍速（1.0 = 原速；进度/seek 均为内容时间域，与倍速无关） */
@@ -496,6 +498,8 @@ export interface QueueChanged {
   index: number | null;
 }
 
+export type { AccountFmSelection, AccountFmOption, AccountFmModeOption, AccountFmOptions } from "@/source-scripts/qt-contract/contract";
+
 /** 数据包注册表声明的音源：展示名/短名/色值，数组顺序即 UI 展示顺序 */
 export interface RegistrySource {
   id: string;
@@ -536,6 +540,7 @@ export interface RegistrySource {
   qualities?: string[];
   /** Account-specific upstream recommendations. Missing/false means unsupported (old packs). */
   accountRecommendations?: { daily?: boolean; fm?: boolean };
+  accountFmOptions?: import("@/source-scripts/qt-contract/contract").AccountFmOptions;
   /** 歌单广场排序选项（v5 契约；id 原样透传给 recommendations；空 = 不支持） */
   playlistSorts?: { id: string; name: string }[];
   /**
@@ -612,6 +617,7 @@ export interface SourceRegistry {
 
 /** 外观偏好（DESIGN §9.2 AppearancePreference，存 SQLite settings 表） */
 export interface AppearancePreference {
+  uiTheme: "default" | "codex";
   /** 亮暗模式：浅色 / 深色 / 跟随系统 */
   mode: "light" | "dark" | "system";
   /** 皮肤 ID：内置皮肤 ID 或 "custom"（自定义） */
@@ -630,6 +636,7 @@ export interface AppearancePreference {
 
 /** 外观默认值（与 Rust 侧 default_appearance 保持一致） */
 export const DEFAULT_APPEARANCE: AppearancePreference = {
+  uiTheme: "default",
   mode: "system",
   skinId: "default",
   customColor: "#6366f1",

@@ -28,6 +28,11 @@ export const CACHE_AUDIO_LIMIT_MB_KEY = "cache.audioLimitMb";
 /** 无缝播放（Rust audio/engine.rs SETTING_GAPLESS；"true" / "false"） */
 export const GAPLESS_KEY = "playback.gapless";
 
+export const STARTUP_AUTOPLAY_KEY = "playback.autoPlayOnStartup";
+
+/** Preferred live-caption recognizer: auto, sensevoice, or whisper. */
+export const LIVE_SUBTITLE_ENGINE_KEY = "subtitle.liveEngine";
+
 /**
  * 首次启动免责声明的接受时刻（ISO 字符串）。
  * 缺失或空串 = 还没接受过 → 装完第一次启动弹一次，读完 3 秒才能确认。

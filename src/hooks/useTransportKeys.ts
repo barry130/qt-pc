@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import { usePlayerStore } from "@/stores/player";
+import { useBroadcastStore } from "@/stores/broadcast";
 
 /**
  * 播放器的窗口内键盘操作（B7 无障碍：只用键盘也能完成播放控制）。
@@ -55,6 +56,16 @@ export function useTransportKeys(): void {
       if (event.isComposing) return;
       if (isTypingTarget(event.target) || insideModal(event.target)) return;
 
+      const broadcast = useBroadcastStore.getState();
+      if (broadcast.status.state !== "idle") {
+        if (event.key === " " && !ownsSpace(event.target)) {
+          event.preventDefault();
+          if (broadcast.status.state === "playing") void broadcast.pause();
+          else if (broadcast.status.state === "paused") void broadcast.resume();
+          else if (broadcast.status.state === "error") void broadcast.retry();
+        }
+        return;
+      }
       const store = usePlayerStore.getState();
       // 用 store 顶层的 positionMs / durationMs：这两个才是心脏跳 tick 持续刷新的值，
       // `state` 里那份是最近一次快照，拖动进度条期间会落后。

@@ -5,7 +5,7 @@ import { errMsg } from "@/lib/utils";
 
 const CONFIG_KEY = "podcast.transcription";
 export interface SubtitleEntry { document: api.SubtitleDocument | null; loading: boolean; error: string; notice: string; publisherChecked: boolean; hasPublisherTranscript: boolean; audioReady: boolean; audioFileName: string }
-export interface SubtitleTask { id: string; url: string; label: string; cancelling: boolean; kind?: "follow"; automatic?: boolean }
+export interface SubtitleTask { id: string; url: string; label: string; cancelling: boolean; kind?: "follow"; automatic?: boolean; progress?: { done: number; total: number } }
 export interface PlaybackCursor { positionMs: number; durationMs: number; playing: boolean; valid: boolean }
 export const EMPTY_SUBTITLE_ENTRY: SubtitleEntry = { document: null, loading: false, error: "", notice: "", publisherChecked: false, hasPublisherTranscript: false, audioReady: false, audioFileName: "" };
 interface Store {
@@ -31,7 +31,11 @@ let preferenceWrites = Promise.resolve();
 
 export function subtitleIndex(cues: api.SubtitleCue[], positionMs: number): number {
   const match = precedingSubtitleIndex(cues, positionMs);
-  return match >= 0 && positionMs < cues[match].endMs ? match : -1;
+  // A short overlapping cue may finish before the longer narration underneath it.
+  for (let index = match; index >= 0; index--) {
+    if (positionMs < cues[index].endMs) return index;
+  }
+  return -1;
 }
 
 export function precedingSubtitleIndex(cues: api.SubtitleCue[], positionMs: number): number {
@@ -64,6 +68,17 @@ export function nextSubtitleWindow(document: api.SubtitleDocument | null, positi
   return undefined;
 }
 
+/** 以英文为主的句子才交给英译中；中文为主的原文直接保留，避免 Argos 把中文误译成生硬中文。 */
+export function needsChineseTranslation(text: string): boolean {
+  const chars = Array.from(text.trim());
+  if (!chars.length) return false;
+  // Argos here is EN -> ZH only. Japanese/Korean/Cyrillic must never go through it.
+  if (chars.some((ch) => /\p{L}/u.test(ch) && !/[\p{Script=Latin}\p{Script=Han}]/u.test(ch))) return false;
+  const han = chars.filter((ch) => /\p{Script=Han}/u.test(ch)).length;
+  const latin = chars.filter((ch) => /\p{Script=Latin}/u.test(ch)).length;
+  return latin > han;
+}
+
 export const usePodcastSubtitleStore = create<Store>((set, get) => {
   const entry = (url: string): SubtitleEntry => get().entries[url] ?? EMPTY_SUBTITLE_ENTRY;
   const patch = (url: string, value: Partial<SubtitleEntry>): void => set((state) => ({ entries: { ...state.entries, [url]: { ...(state.entries[url] ?? EMPTY_SUBTITLE_ENTRY), ...value } } }));
@@ -94,6 +109,7 @@ export const usePodcastSubtitleStore = create<Store>((set, get) => {
     }
   };
   const label = (id: string, text: string): void => set((state) => state.task?.id === id ? { task: { ...state.task, label: text } } : {});
+  const taskProgress = (id: string, done: number, total: number): void => set((state) => state.task?.id === id ? { task: { ...state.task, progress: total > 1 ? { done, total } : undefined } } : {});
   const cacheAudio = async (url: string, id: string, active: () => boolean): Promise<api.SubtitleView> => {
     const started = Date.now();
     let progress: api.AudioDownloadProgress | undefined;
@@ -125,13 +141,16 @@ export const usePodcastSubtitleStore = create<Store>((set, get) => {
           : saved.customModel === undefined ? "json"
           : ["verbose_json", "diarized_json", "json", "text"].includes(saved.responseFormat ?? "") ? saved.responseFormat! : "json";
         set({ preferenceLoaded: true, preference: {
-          mode: saved.mode === "local" ? "local" : "cloud",
+          // 未保存过设置的新装用户走本地自动识别；显式保存过 cloud/local 的保持原选择。
+          mode: saved.mode === "cloud" ? "cloud" : saved.mode === "local" ? "local" : api.DEFAULT_TRANSCRIBE.mode,
           profileId: typeof saved.profileId === "string" ? saved.profileId : "",
           model, customModel, responseFormat,
           language: typeof saved.language === "string" ? saved.language : "",
           threads: typeof saved.threads === "number" && Number.isInteger(saved.threads) && saved.threads >= 1 && saved.threads <= 32 ? saved.threads : 4,
           useGpu: saved.useGpu === true,
           translationMode: saved.translationMode === "local" ? "local" : "online",
+          translationProfileId: typeof saved.translationProfileId === "string" ? saved.translationProfileId : "",
+          translationModel: typeof saved.translationModel === "string" ? saved.translationModel : "",
           autoTranslate: saved.autoTranslate === true,
           autoRecognize: saved.autoRecognize !== false,
         } });
@@ -182,13 +201,18 @@ export const usePodcastSubtitleStore = create<Store>((set, get) => {
       if (!chunks.length) patch(url, { notice: "这些片段已生成；需要更新识别结果时，请选择重新生成。" });
       for (let index = 0; index < chunks.length && active(); index++) {
         const chunk = chunks[index];
+        taskProgress(id, index, chunks.length);
         if (!replace && preference.mode === "local" && entry(url).document?.completedWindows?.some((i) => Math.floor(i / 15) === chunk)) {
           const end = Math.min((chunk + 1) * 15, Math.ceil((entry(url).document?.durationMs || durationMs) / api.SUBTITLE_WINDOW_MS));
           for (let window = chunk * 15; window < end && active(); window++) {
             const current = entry(url).document;
             if (current?.completedWindows?.includes(window) || current?.completedChunks.includes(chunk)) continue;
-            label(id, `本地识别 ${window * 20}–${(window + 1) * 20} 秒字幕，补齐未完成小段…`);
-            apply(url, await api.transcribePodcast(url, { ...preference, chunk, window, expectedRevision: current?.revision ?? 0 }, id));
+            // 连续未完成小窗合并成一次识别，减少 whisper 模型逐窗重载；完成范围仍逐窗记录。
+            const document = entry(url).document;
+            let count = 1;
+            while (count < api.SUBTITLE_WINDOW_BATCH && window + count < end && !document?.completedWindows?.includes(window + count)) count += 1;
+            label(id, `本地识别 ${window * 20}–${(window + count) * 20} 秒字幕，补齐未完成小段…`);
+            apply(url, await api.transcribePodcast(url, { ...preference, chunk, window, windowCount: count, expectedRevision: current?.revision ?? 0 }, id));
           }
           continue;
         }
@@ -217,6 +241,20 @@ export const usePodcastSubtitleStore = create<Store>((set, get) => {
       if (entry(url).document?.source && entry(url).document?.source !== "asr") {
         if (automatic) return;
         throw new Error("本集已有节目或导入字幕，可以直接翻译");
+      }
+      // 文稿优先：本地模式也先查节目自带字幕；拿到即直接使用，不再下载音频做识别。
+      if (!entry(url).publisherChecked && !entry(url).hasPublisherTranscript) {
+        try {
+          const publisher = await api.fetchPodcastSubtitles(url, id);
+          if (publisher) { apply(url, publisher); patch(url, { hasPublisherTranscript: true }); }
+        } catch { /* 拿不到文稿时继续本地识别 */ }
+        patch(url, { publisherChecked: true });
+        if (!active() || !cursor().valid) return;
+        const checked = entry(url).document;
+        if (checked?.source && checked.source !== "asr") {
+          if (automatic) return;
+          throw new Error("本集已有节目或导入字幕，可以直接翻译");
+        }
       }
       const status = await api.whisperStatus();
       if (!status.ready) throw new Error(status.problem || "请先下载本地识别模型");
@@ -252,8 +290,15 @@ export const usePodcastSubtitleStore = create<Store>((set, get) => {
         }
         const index = nextSubtitleWindow(current, playback.positionMs, duration);
         if (index !== undefined) {
-          label(id, `边播边识别 · ${index * 20}–${Math.min((index + 1) * 20, Math.ceil(duration / 1000))} 秒，完成即显示…`);
-          const document = await api.transcribePodcast(url, { ...preference, chunk: Math.floor(index / 15), window: index, expectedRevision: current?.revision ?? 0 }, id);
+          // 首窗优先：覆盖当前播放位置的小窗单独识别，尽快出字；
+          // 只有完全在播放位置前方的候补小窗才合并，减少 whisper 模型逐窗重载（不宣称实时延迟）。
+          const boundary = (Math.floor(index / 15) + 1) * 15;
+          let count = 1;
+          if (index * api.SUBTITLE_WINDOW_MS > playback.positionMs) {
+            while (count < api.SUBTITLE_WINDOW_BATCH && index + count < boundary && !current?.completedWindows?.includes(index + count)) count += 1;
+          }
+          label(id, `边播边识别 · ${index * 20}–${Math.min((index + count) * 20, Math.ceil(duration / 1000))} 秒，完成即显示…`);
+          const document = await api.transcribePodcast(url, { ...preference, chunk: Math.floor(index / 15), window: index, windowCount: count, expectedRevision: current?.revision ?? 0 }, id);
           apply(url, document);
         }
         if (!active() || !cursor().valid) break;
@@ -261,7 +306,8 @@ export const usePodcastSubtitleStore = create<Store>((set, get) => {
         if (autoTranslate) {
           const document = entry(url).document;
           const position = cursor().positionMs;
-          const indexes = document?.cues.map((cue, i) => ({ cue, i })).filter(({ cue }) => !cue.translation && cue.endMs > position && cue.startMs < position + 80_000).slice(0, 12).map(({ i }) => i) ?? [];
+          // 中文为主的句子跳过本地英译中，避免把已是简体的原文误译回去。
+          const indexes = document?.cues.map((cue, i) => ({ cue, i })).filter(({ cue }) => !cue.translation && needsChineseTranslation(cue.text) && cue.endMs > position && cue.startMs < position + 80_000).slice(0, 12).map(({ i }) => i) ?? [];
           if (document && indexes.length) {
             label(id, "边播边识别 · 正在本地翻译当前附近字幕…");
             try {
@@ -287,8 +333,17 @@ export const usePodcastSubtitleStore = create<Store>((set, get) => {
       if (!original?.cues.length) throw new Error("请先获取或生成原文字幕");
       const current = original.timed ? Math.max(0, precedingSubtitleIndex(original.cues, positionMs)) : 0;
       const pending = original.cues.map((cue, i) => ({ cue, i })).filter(({ cue }) => !cue.translation.trim()).map(({ i }) => i);
-      const ordered = [...pending.filter((i) => i >= current), ...pending.filter((i) => i < current)];
+      let ordered = [...pending.filter((i) => i >= current), ...pending.filter((i) => i < current)];
       if (!ordered.length) return;
+      // 本地英译中只处理以英文为主的句子；整段已是中文时保留原文并提示。
+      if (get().preference.translationMode === "local") {
+        const translatable = ordered.filter((i) => needsChineseTranslation(original.cues[i].text));
+        if (!translatable.length) {
+          patch(url, { notice: "这些句子已是中文或不适合英译中，保持原文不变；日语、韩语等请使用在线翻译。" });
+          return;
+        }
+        ordered = translatable;
+      }
       let target: { profileId: string; model: string; local?: boolean };
       let translator: string;
       if (get().preference.translationMode === "local") {
@@ -299,10 +354,12 @@ export const usePodcastSubtitleStore = create<Store>((set, get) => {
       } else {
         const config = await aiLocalConfig();
         if (!active()) return;
-        const profile = config.profiles.find((item) => item.id === config.activeId);
-        if (!profile?.model) throw new Error("请先在「设置 → AI」选择用于中文翻译的聊天模型");
-        target = { profileId: profile.id, model: profile.model };
-        translator = `${profile.name || "当前供应商"} / ${profile.model}`;
+        const preference = get().preference;
+        const profile = config.profiles.find((item) => item.id === (preference.translationProfileId || config.activeId));
+        const model = preference.translationProfileId ? preference.translationModel?.trim() || profile?.model : profile?.model;
+        if (!profile || !model) throw new Error("请在字幕设置中选择可用的翻译供应商与模型");
+        target = { profileId: profile.id, model };
+        translator = `${profile.name || "当前供应商"} / ${model}`;
       }
       if (!active()) return;
       const encoder = new TextEncoder();

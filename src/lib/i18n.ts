@@ -14,6 +14,12 @@ import { messages as scrobbleMessages } from "@/lib/i18n-fragments/settings-scro
 import { messages as aiMessages } from "@/lib/i18n-fragments/settings-ai";
 import { messages as sourcePackageMessages } from "@/lib/i18n-fragments/settings-source-package";
 import { messages as playlistEditMessages } from "@/lib/i18n-fragments/playlist-edit";
+import { messages as broadcastMessages } from "@/lib/i18n-fragments/broadcast";
+import { messages as sleepMessages } from "@/lib/i18n-fragments/sleep";
+import { messages as listeningMessages } from "@/lib/i18n-fragments/listening";
+import { messages as listeningToolsMessages } from "@/lib/i18n-fragments/listening-tools";
+import { messages as recognitionMessages } from "@/lib/i18n-fragments/recognition";
+import { messages as discoveryMessages } from "@/lib/i18n-fragments/discovery";
 
 /**
  * 界面语言（B6）：先落一套「界面框架」翻译，正文内容（歌名、歌单名、简介）不译。
@@ -40,7 +46,7 @@ const zhCN = {
   "nav.dailyNew": "每日新歌",
   "nav.playlists": "歌单广场",
   "nav.charts": "排行榜",
-  "nav.myPlaylists": "我的歌单",
+  "nav.myPlaylists": "我的收藏",
   "nav.sourceAccounts": "音源平台管理",
   "nav.radio": "私人 FM",
   "nav.podcast": "播客",
@@ -57,6 +63,7 @@ const zhCN = {
   "player.unmute": "取消静音",
   "player.volume": "音量",
   "player.collect": "收藏到歌单",
+  "player.tools": "播放工具",
   "player.openPlaying": "打开播放页",
   "player.backFromPlaying": "返回之前页面",
   "window.minimize": "最小化",
@@ -72,6 +79,12 @@ const zhCN = {
   "sidebar.group.onlineUnavailable": "在线 · 不可用",
   "sidebar.group.mine": "我的",
   "sidebar.group.assistant": "助手",
+  "sidebar.group.listen": "收听",
+  "sidebar.group.discover": "发现",
+  "sidebar.group.library": "音乐库",
+  "sidebar.search": "搜索音乐",
+  "sidebar.account": "个人中心",
+  "sidebar.login": "登录账号",
   "sidebar.expand": "展开侧边栏",
   "sidebar.collapse": "折叠侧边栏",
   "settings.title": "设置",
@@ -98,6 +111,8 @@ const zhCN = {
   "queue.clearAfter": "清空后续",
   "queue.close": "关闭队列",
   "queue.locate": "定位当前播放",
+  "queue.save": "保存到歌单",
+  "queue.deduplicate": "移除重复歌曲",
   "queue.batch": "批量管理",
   "queue.exitBatch": "退出批量管理",
   "queue.selected": "已选 {n} / {total}",
@@ -123,6 +138,12 @@ const zhCN = {
   "appearance.mode.system": "跟随系统",
   "appearance.mode": "亮暗模式",
   "appearance.modeHint": "深色、浅色或跟随系统",
+  "appearance.theme": "主题",
+  "appearance.themeHint": "切换整体布局与控件外观",
+  "appearance.theme.default": "默认",
+  "appearance.theme.codex": "Codex",
+  "appearance.codexPaletteHint": "Codex 主界面使用固定配色与纯色背景。原设置已保留，切回默认主题后恢复。",
+  "appearance.defaultThemeOnly": "仅默认主题可用",
   "appearance.fontScale": "字体缩放",
   "appearance.fontScaleHint": "当前 {percent}%（85%–125%）",
   "appearance.reduceMotion": "减弱动效",
@@ -168,6 +189,12 @@ type FragmentMessageKey =
   | keyof (typeof aiMessages)["zh"]
   | keyof (typeof sourcePackageMessages)["zh"]
   | keyof (typeof playlistEditMessages)["zh"]
+  | keyof (typeof broadcastMessages)["zh"]
+  | keyof (typeof sleepMessages)["zh"]
+  | keyof (typeof listeningMessages)["zh"]
+  | keyof (typeof listeningToolsMessages)["zh"]
+  | keyof (typeof recognitionMessages)["zh"]
+  | keyof (typeof discoveryMessages)["zh"]
 ;
 
 export type MessageKey = BaseMessageKey | FragmentMessageKey;
@@ -179,7 +206,7 @@ const enUS: Record<BaseMessageKey, string> = {
   "nav.dailyNew": "New Releases",
   "nav.playlists": "Playlists",
   "nav.charts": "Charts",
-  "nav.myPlaylists": "My Playlists",
+  "nav.myPlaylists": "My favorites",
   "nav.sourceAccounts": "Source Platforms",
   "nav.radio": "Personal FM",
   "nav.podcast": "Podcasts",
@@ -196,6 +223,7 @@ const enUS: Record<BaseMessageKey, string> = {
   "player.unmute": "Unmute",
   "player.volume": "Volume",
   "player.collect": "Add to playlist",
+  "player.tools": "Playback tools",
   "player.openPlaying": "Open now playing",
   "player.backFromPlaying": "Back",
   "window.minimize": "Minimize",
@@ -211,6 +239,12 @@ const enUS: Record<BaseMessageKey, string> = {
   "sidebar.group.onlineUnavailable": "Online · Unavailable",
   "sidebar.group.mine": "Mine",
   "sidebar.group.assistant": "Assistant",
+  "sidebar.group.listen": "Listen",
+  "sidebar.group.discover": "Discover",
+  "sidebar.group.library": "Library",
+  "sidebar.search": "Search music",
+  "sidebar.account": "My account",
+  "sidebar.login": "Sign in",
   "sidebar.expand": "Expand sidebar",
   "sidebar.collapse": "Collapse sidebar",
   "settings.title": "Settings",
@@ -237,6 +271,8 @@ const enUS: Record<BaseMessageKey, string> = {
   "queue.clearAfter": "Clear upcoming",
   "queue.close": "Close queue",
   "queue.locate": "Jump to current track",
+  "queue.save": "Save to playlist",
+  "queue.deduplicate": "Remove duplicates",
   "queue.batch": "Batch edit",
   "queue.exitBatch": "Exit batch edit",
   "queue.selected": "{n} of {total} selected",
@@ -262,6 +298,12 @@ const enUS: Record<BaseMessageKey, string> = {
   "appearance.mode.system": "Follow system",
   "appearance.mode": "Appearance",
   "appearance.modeHint": "Dark, light, or follow the system",
+  "appearance.theme": "Theme",
+  "appearance.themeHint": "Change the layout and appearance of controls",
+  "appearance.theme.default": "Default",
+  "appearance.theme.codex": "Codex",
+  "appearance.codexPaletteHint": "The Codex interface uses a fixed palette and solid background. Your settings are kept and restored when you switch to Default.",
+  "appearance.defaultThemeOnly": "Available in the Default theme",
   "appearance.fontScale": "Font scale",
   "appearance.fontScaleHint": "Currently {percent}% (85%–125%)",
   "appearance.reduceMotion": "Reduce motion",
@@ -297,6 +339,12 @@ const FRAGMENTS = [
   aiMessages,
   sourcePackageMessages,
   playlistEditMessages,
+  broadcastMessages,
+  sleepMessages,
+  listeningMessages,
+  listeningToolsMessages,
+  recognitionMessages,
+  discoveryMessages,
 ] as const;
 
 const zhAll: Record<string, string> = Object.assign({}, zhCN, ...FRAGMENTS.map((f) => f.zh));

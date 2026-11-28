@@ -1124,9 +1124,16 @@ export async function accountDailySongs(source: SourceId, accountId: string): Pr
       });
 }
 
-export async function accountFmNext(source: SourceId, accountId: string, cursor?: string): Promise<import("./qt-contract/contract").AccountRecommendationBatch> {
+export async function accountFmNext(source: SourceId, accountId: string, cursor?: string, selection?: import("./qt-contract/contract").AccountFmSelection): Promise<import("./qt-contract/contract").AccountRecommendationBatch> {
   assertAccountArgs(source, accountId, cursor);
-  return accountInvoke("accountFmNext", { source, accountId, ...(cursor === undefined ? {} : { cursor }) }).then((payload) => {
+  if (selection !== undefined && (!selection || typeof selection !== "object" || Array.isArray(selection) || typeof selection.mode !== "string" || !selection.mode ||
+    (selection.scene !== undefined && (typeof selection.scene !== "string" || !selection.scene)))) throw new AccountRecommendationError("MALFORMED_RESPONSE");
+  const expected = selection === undefined ? undefined : { mode: selection.mode, ...(selection.scene === undefined ? {} : { scene: selection.scene }) };
+  return accountInvoke("accountFmNext", { source, accountId, ...(cursor === undefined ? {} : { cursor }), ...(expected === undefined ? {} : { selection: expected }) }).then((payload) => {
+    const echo = payload.selection as Record<string, unknown> | null | undefined;
+    if (expected && (!echo || typeof echo !== "object" || Array.isArray(echo) || echo.mode !== expected.mode || echo.scene !== expected.scene)) {
+      throw new AccountRecommendationError("MALFORMED_RESPONSE");
+    }
     if (!Array.isArray(payload.items) || payload.source !== source || payload.kind !== "fm") {
       throw new AccountRecommendationError("MALFORMED_RESPONSE");
     }
@@ -1134,7 +1141,7 @@ export async function accountFmNext(source: SourceId, accountId: string, cursor?
   }).then((batch) => {
         assertAccountBatchMetadata(batch);
         if (batch.accountId !== accountId) throw new Error("ACCOUNT_CHANGED: 账号推荐结果不属于当前账号");
-        return copyAccountBatch(batch);
+        return { ...copyAccountBatch(batch), ...(expected === undefined ? {} : { selection: expected }) };
       });
 }
 

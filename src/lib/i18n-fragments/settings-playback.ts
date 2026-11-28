@@ -7,6 +7,8 @@ import { defineFragment } from "@/lib/i18n-fragment";
  */
 export const messages = defineFragment({
   zh: {
+    "settings.playback.startupAutoplay.title": "启动时自动播放音乐",
+    "settings.playback.startupAutoplay.desc": "打开则下次启动自动续播音乐，关闭时保持暂停。",
     "settings.playback.outputDevice.title": "音频输出设备",
     "settings.playback.outputDevice.desc": "跟随系统可随设备切换；固定设备适合多路输出",
     "settings.playback.outputDevice.followSystem": "跟随系统默认",
@@ -18,6 +20,8 @@ export const messages = defineFragment({
     "settings.playback.speed.desc": "当前 {speed}；立即生效并记忆",
   },
   en: {
+    "settings.playback.startupAutoplay.title": "Play music on startup",
+    "settings.playback.startupAutoplay.desc": "Resume music on the next launch when enabled; otherwise stay paused.",
     "settings.playback.outputDevice.title": "Audio output device",
     "settings.playback.outputDevice.desc":
       "Following the system switches devices automatically; pinning one suits multi-output setups",

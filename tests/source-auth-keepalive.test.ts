@@ -1,8 +1,7 @@
 // 音源账号后台保活（refreshAllSourceAccounts）：核心要守住的是
 // 1) 轮换持久化：包侧下发了新 credential 时，新 cookie + 应答随行的
 //    refresh_token（并入 extras）一并落库；
-// 2) 未轮换跳过不写库、失效（ok:false）跳过且**绝不删账号**——自动退出
-//    是用户禁区，凭据失效只能标记引导重登；
+// 2) 未轮换跳过不写库、失效（ok:false）持久标记并保留账号，引导重登；
 // 3) 并发重入去重：进行中再调用复用同一轮 Promise，不并发两轮校验；
 // 4) 空账号表直接返回（无账号谈不上保活）。
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -41,8 +40,14 @@ vi.mock("@/source-scripts", () => ({
       ? Promise.resolve(result)
       : state.gate.then(() => result);
   },
-  authSetCredential: () => Promise.resolve(),
-  authClearCredential: () => Promise.resolve(),
+  authSetCredential: (scope: "meta" | "play", source: string, cookie: string) => {
+    state.sets.push({ scope, source, cookie });
+    return Promise.resolve();
+  },
+  authClearCredential: (scope: "meta" | "play", source?: string) => {
+    state.clears.push({ scope, source });
+    return Promise.resolve();
+  },
 }));
 
 vi.mock("@/source-engine/client", () => ({
@@ -54,10 +59,17 @@ vi.mock("@tauri-apps/api/event", () => ({
 }));
 
 import {
+  ensureSourceAuthInjected,
+  markSourceAuthAccountExpired,
   mergeCredentialExtras,
+  readSourceAuthAccounts,
+  prepareSourceMetaAuth,
   refreshAllSourceAccounts,
   resetSourceAuthCaches,
+  saveSourceAuthAccount,
+  sourcePlayLoginActiveSync,
 } from "@/lib/source-auth";
+import { isSourceAuthExpiredError } from "@/lib/source-auth-error";
 import { SOURCE_AUTH_ACCOUNTS_KEY } from "@/lib/storageKeys";
 
 const USER = {
@@ -140,7 +152,7 @@ describe("refreshAllSourceAccounts", () => {
     expect(state.sets).toEqual([]);
   });
 
-  it("③失效（ok:false）跳过且不删账号——绝不自动退出", async () => {
+  it("③失效持久标记并停用凭据，保留账号信息", async () => {
     seedAccount("bili");
     seedAccount("wyy");
     state.checkResults.set("bili", { ok: false, credential: null });
@@ -148,8 +160,15 @@ describe("refreshAllSourceAccounts", () => {
     await expect(refreshAllSourceAccounts()).resolves.toEqual({ checked: 2, rotated: 0 });
     expect(storedAccounts().bili.cookie).toBe("bili-cookie");
     expect(storedAccounts().wyy.cookie).toBe("wyy-cookie");
-    // 没有任何退出动作（removeSourceAuthAccount 会 clear 双面凭据）
-    expect(state.clears).toEqual([]);
+    expect(storedAccounts().bili.expired).toBe(true);
+    expect(storedAccounts().wyy.expired).toBeUndefined();
+    await ensureSourceAuthInjected();
+    expect(state.clears).toContainEqual({ scope: "meta", source: "bili" });
+    expect(state.clears).toContainEqual({ scope: "play", source: "bili" });
+    resetSourceAuthCaches();
+    expect((await readSourceAuthAccounts()).bili.expired).toBe(true);
+    expect(sourcePlayLoginActiveSync("bili")).toBe(false);
+    await expect(prepareSourceMetaAuth("bili")).rejects.toThrow("ACCOUNT_AUTH_EXPIRED");
   });
 
   it("④并发重入去重：进行中再调用复用同一轮 Promise", async () => {
@@ -181,6 +200,69 @@ describe("refreshAllSourceAccounts", () => {
       rotated: 0,
     });
     expect(state.checks).toEqual([]);
+  });
+
+  it("旧校验迟到时不能使新登录过期", async () => {
+    seedAccount("qq");
+    let release!: () => void;
+    state.gate = new Promise<void>((resolve) => { release = resolve; });
+    state.checkResults.set("qq", { ok: false, credential: null });
+    const checking = refreshAllSourceAccounts();
+    await vi.waitFor(() => expect(state.checks).toHaveLength(1));
+    await saveSourceAuthAccount("qq", "new-login", USER);
+    release();
+    await checking;
+    expect(storedAccounts().qq.cookie).toBe("new-login");
+    expect(storedAccounts().qq.expired).toBeUndefined();
+  });
+
+  it("旧包返回格式校验成功也不能覆盖已确认的失效状态，重新登录后清除标记", async () => {
+    seedAccount("qq");
+    const account = (await readSourceAuthAccounts()).qq;
+    await markSourceAuthAccountExpired("qq", account);
+    await refreshAllSourceAccounts();
+    expect(storedAccounts().qq.expired).toBe(true);
+    await saveSourceAuthAccount("qq", "new-login", USER);
+    expect(storedAccounts().qq.expired).toBeUndefined();
+    await expect(markSourceAuthAccountExpired("qq", account)).resolves.toBe(false);
+  });
+
+  it("同步确认失效后，进行中的旧凭据轮换不能恢复已撤销状态", async () => {
+    seedAccount("qq");
+    const account = (await readSourceAuthAccounts()).qq;
+    let release!: () => void;
+    state.gate = new Promise<void>((resolve) => { release = resolve; });
+    state.checkResults.set("qq", { ok: true, credential: "late-cookie" });
+    const checking = refreshAllSourceAccounts();
+    await vi.waitFor(() => expect(state.checks).toHaveLength(1));
+    await markSourceAuthAccountExpired("qq", account);
+    release();
+    await expect(checking).resolves.toEqual({ checked: 1, rotated: 0 });
+    expect(storedAccounts().qq.expired).toBe(true);
+    expect(storedAccounts().qq.cookie).toBe("qq-cookie");
+    await ensureSourceAuthInjected();
+  });
+});
+
+describe("明确登录失效的错误分类", () => {
+  it.each([
+    "ACCOUNT_AUTH_EXPIRED: 请重新登录",
+    "qq 账户歌单同步失败：平台应答 code=4000（登录态可能已失效，请重新登录）",
+    "登录态已失效",
+  ])("识别明确的失效反馈：%s", (message) => {
+    expect(isSourceAuthExpiredError("qq", new Error(message))).toBe(true);
+  });
+
+  it.each([
+    "请求超时",
+    "HTTP 503",
+    "HTTP 403",
+    "未登录",
+    "ACCOUNT_AUTH_CHANGED",
+    "qq 账户歌单同步失败：平台应答 code=500003（登录态可能已失效，请重新登录）",
+    "当前数据包不支持账户歌单同步",
+  ])("不误判网络、权限与能力错误：%s", (message) => {
+    expect(isSourceAuthExpiredError("qq", new Error(message))).toBe(false);
   });
 });
 

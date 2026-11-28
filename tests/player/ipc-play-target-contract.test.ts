@@ -97,4 +97,16 @@ describe("C03 播放 IPC 的 Native 目标契约", () => {
     await expect(ipc.restoreLastSession()).resolves.toBeNull();
     expect(invoke.mock.calls).toEqual([["restore_last_session"], ["restore_last_session"]]);
   });
+
+  it("开启启动自动播放才显式传入 autoPlay", async () => {
+    await ipc.restoreLastSession(true);
+    expect(invoke).toHaveBeenCalledWith("restore_last_session", { autoPlay: true });
+  });
+
+  it("FM 归还队列在同一个命令内指定暂停与进度", async () => {
+    await ipc.playQueue([track], 0, 8, 7, 32_000);
+    expect(invoke).toHaveBeenCalledWith("play_queue", {
+      tracks: [track], startIndex: 0, playIntent: 8, expectedRevision: 7, pausedPositionMs: 32_000,
+    });
+  });
 });

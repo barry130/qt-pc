@@ -29,6 +29,7 @@ const ipcMocks = vi.hoisted(() => ({
   setPlayMode: vi.fn(),
   seek: vi.fn(),
   pause: vi.fn(),
+  next: vi.fn(),
 }));
 
 vi.mock("@/services/ipc", async (importOriginal) => {
@@ -52,6 +53,7 @@ import type { StyleProfile } from "@/lib/recommend-types";
 // Keep the original call spies, but obtain their receipts from the public player
 // reservation path and the synthetic Native boundary instead of ticket-zero stubs.
 const realPlayQueue = usePlayerStore.getState().playQueue;
+const realNextTrack = usePlayerStore.getState().nextTrack;
 
 // 这套环境里的 localStorage 是 Node 自带的 webstorage（getItem/setItem 之外基本不可用），
 // 会盖过 jsdom 的实现（stat.test.ts / stores-persist.test.ts 同款处理）：换成内存实现，
@@ -158,10 +160,11 @@ beforeEach(() => {
   ipcMocks.setPlayMode.mockResolvedValue(undefined);
   ipcMocks.seek.mockResolvedValue(undefined);
   ipcMocks.pause.mockResolvedValue(undefined);
-  usePlayerStore.setState({ queue: [], queueIndex: null, state: null, playQueue: vi.fn(realPlayQueue) });
+  usePlayerStore.setState({ queue: [], queueIndex: null, state: null, playQueue: vi.fn(realPlayQueue), nextTrack: realNextTrack });
   useRadioStore.setState({
     active: false,
     queueClaimed: false,
+    queueRevision: null,
     restorePlayMode: null,
     stash: null,
     loading: false,
@@ -180,6 +183,84 @@ beforeEach(() => {
 });
 
 describe("私人 FM 队列归属（queueClaimed）", () => {
+  it("普通播放器下一首等待已有后台补歌，快速连点只发一次原生 next", async () => {
+    let complete!: () => void;
+    ipcMocks.queueAppend.mockImplementationOnce(() => new Promise<void>(resolve => { complete = resolve; }));
+    usePlayerStore.setState({ queue: [fmTracks[0]], queueIndex: 0 });
+    useRadioStore.setState({ active: true, queueClaimed: true, usedKeys: new Set([fmKeys[0]]), pool: fmTracks, profile, exhausted: false });
+    const refill = useRadioStore.getState().refill();
+    const first = usePlayerStore.getState().nextTrack();
+    await usePlayerStore.getState().nextTrack();
+    expect(ipcMocks.next).not.toHaveBeenCalled();
+    const batch = ipcMocks.queueAppend.mock.calls[0][0] as Track[];
+    usePlayerStore.setState({ queue: [fmTracks[0], ...batch] });
+    complete(); await Promise.all([refill, first]);
+    expect(ipcMocks.queueAppend).toHaveBeenCalledTimes(1);
+    expect(ipcMocks.next).toHaveBeenCalledTimes(1);
+    expect(useRadioStore.getState().advancing).toBe(false);
+  });
+
+  it("后台补歌等待中暂停后不再切歌，普通播放仍可正常 next", async () => {
+    let complete!: () => void;
+    ipcMocks.queueAppend.mockImplementationOnce(() => new Promise<void>(resolve => { complete = resolve; }));
+    usePlayerStore.setState({ queue: [fmTracks[0]], queueIndex: 0, state: { status: "playing", playMode: "listLoop" } as PlaybackState });
+    useRadioStore.setState({ active: true, queueClaimed: true, usedKeys: new Set([fmKeys[0]]), pool: fmTracks, profile, exhausted: false });
+    const refill = useRadioStore.getState().refill();
+    const skip = usePlayerStore.getState().nextTrack();
+    await usePlayerStore.getState().toggle();
+    const batch = ipcMocks.queueAppend.mock.calls[0][0] as Track[];
+    usePlayerStore.setState({ queue: [fmTracks[0], ...batch] });
+    complete(); await Promise.all([refill, skip]);
+    expect(ipcMocks.next).not.toHaveBeenCalled();
+    useRadioStore.getState().stop(false);
+    await usePlayerStore.getState().nextTrack();
+    expect(ipcMocks.next).toHaveBeenCalledTimes(1);
+  });
+
+  it("推荐耗尽时下一首保持当前曲目，不绕回队首", async () => {
+    const nextTrack = vi.fn(async () => {});
+    usePlayerStore.setState({ queue: fmTracks, queueIndex: 2, nextTrack });
+    useRadioStore.setState({ active: true, queueClaimed: true, usedKeys: new Set(fmKeys), exhausted: true });
+    await useRadioStore.getState().next();
+    expect(nextTrack).not.toHaveBeenCalled();
+    expect(useRadioStore.getState().error).toContain("暂时没有更多推荐");
+    expect(useRadioStore.getState().advancing).toBe(false);
+  });
+
+  it("补歌期间重复点下一首只推进一次，用户换队列后迟到推进作废", async () => {
+    let complete!: () => void;
+    ipcMocks.queueAppend.mockImplementationOnce(() => new Promise<void>(resolve => { complete = resolve; }));
+    const nextTrack = vi.fn(async () => {});
+    usePlayerStore.setState({ queue: [fmTracks[0]], queueIndex: 0, nextTrack });
+    useRadioStore.setState({ active: true, queueClaimed: true, usedKeys: new Set([fmKeys[0]]), pool: fmTracks, disliked: [], profile, exhausted: false });
+    const first = useRadioStore.getState().next();
+    await useRadioStore.getState().next();
+    expect(ipcMocks.queueAppend).toHaveBeenCalledTimes(1);
+    expect(nextTrack).not.toHaveBeenCalled();
+    const batch = ipcMocks.queueAppend.mock.calls[0][0] as Track[];
+    usePlayerStore.setState({ queue: [fmTracks[0], ...batch] });
+    complete(); await first;
+    expect(nextTrack).toHaveBeenCalledTimes(1);
+
+    usePlayerStore.setState({ queue: [track("external", "用户选的歌", "歌手")], queueIndex: 0 });
+    await useRadioStore.getState().next();
+    expect(nextTrack).toHaveBeenCalledTimes(1);
+    expect(useRadioStore.getState().active).toBe(false);
+  });
+
+  it("补歌等待中用户切换当前曲目时，不再执行迟到的下一首", async () => {
+    let complete!: () => void;
+    ipcMocks.queueAppend.mockImplementationOnce(() => new Promise<void>(resolve => { complete = resolve; }));
+    const nextTrack = vi.fn(async () => {});
+    usePlayerStore.setState({ queue: [fmTracks[0]], queueIndex: 0, nextTrack });
+    useRadioStore.setState({ active: true, queueClaimed: true, usedKeys: new Set([fmKeys[0]]), pool: fmTracks, disliked: [], profile, exhausted: false });
+    const first = useRadioStore.getState().next();
+    usePlayerStore.setState({ queue: [track("external", "用户选的歌", "歌手")], queueIndex: 0 });
+    complete(); await first;
+    expect(nextTrack).not.toHaveBeenCalled();
+    expect(useRadioStore.getState().advancing).toBe(false);
+  });
+
   it("start：playQueue 整队替换落地后才认领队列", async () => {
     mockPref();
     const playQueue = vi.fn(realPlayQueue);
@@ -388,7 +469,7 @@ describe("私人 FM 会话轮换（每次打开都该换一批）", () => {
 describe("私人 FM 退出时归还原播放列表", () => {
   const playlist = [track("p1", "原列表一", "歌手甲"), track("p2", "原列表二", "歌手乙")];
 
-  it("停止 FM：把原列表、当时那一首与播放位置放回去", async () => {
+  it("停止 FM：把原列表、当时那一首与进度以暂停意图一次归还", async () => {
     mockPref();
     const target = { generation: 1, platform: "local" as const, id: playlist[1]!.id };
     nativeBoundary.target = target;
@@ -403,7 +484,8 @@ describe("私人 FM 退出时归还原播放列表", () => {
     expect(playQueue).toHaveBeenCalledTimes(1);
     expect(playQueue.mock.calls[0]![1]).toBe(1);
     expect((playQueue.mock.calls[0]![0] as Track[]).map(trackKey)).toEqual(playlist.map(trackKey));
-    expect(ipcMocks.seek).toHaveBeenCalledWith(61_000, target);
+    expect(ipcMocks.playQueue).toHaveBeenLastCalledWith(playlist, 1, expect.any(Number), expect.any(Number), 61_000);
+    expect(ipcMocks.seek).not.toHaveBeenCalled();
     expect(ipcMocks.pause).not.toHaveBeenCalled();
     expect(useRadioStore.getState().stash).toBeNull();
   });
@@ -421,7 +503,8 @@ describe("私人 FM 退出时归还原播放列表", () => {
     await flush();
     expect(playQueue).toHaveBeenCalledTimes(1);
     expect(ipcMocks.seek).not.toHaveBeenCalled();
-    expect(ipcMocks.pause).toHaveBeenCalledTimes(1);
+    expect(ipcMocks.playQueue).toHaveBeenLastCalledWith(playlist, 0, expect.any(Number), expect.any(Number), 0);
+    expect(ipcMocks.pause).not.toHaveBeenCalled();
   });
 
   it("让位退出（用户自己换了队列）不抢回原列表", async () => {
@@ -440,7 +523,7 @@ describe("私人 FM 退出时归还原播放列表", () => {
     expect(playQueue).not.toHaveBeenCalled();
   });
 
-  it("进入 FM 前本来就没在放东西：停止时不还原", async () => {
+  it("进入 FM 前队列为空：停止时清除 FM 队列，保持静音", async () => {
     mockPref();
     const playQueue = vi.fn(realPlayQueue);
     usePlayerStore.setState({ playQueue, queue: [], queueIndex: null });
@@ -449,6 +532,50 @@ describe("私人 FM 退出时归还原播放列表", () => {
     playQueue.mockClear();
     useRadioStore.getState().stop();
     await flush();
-    expect(playQueue).not.toHaveBeenCalled();
+    expect(ipcMocks.playQueue).toHaveBeenLastCalledWith([], 0, expect.any(Number), expect.any(Number), 0);
+  });
+});
+
+describe("私人 FM 重启续播（原列表快照）", () => {
+  it("接管队列时把进 FM 前的原列表写进本地存储", async () => {
+    mockPref();
+    const playlist = [track("p1", "原列表一", "歌手丁"), track("p2", "原列表二", "歌手戊")];
+    setPlayerSession(playlist, 1, 61_000);
+    await useRadioStore.getState().start(null);
+    const saved = JSON.parse(window.localStorage.getItem("quietmusic.fm.resumeStash")!);
+    expect(saved.v).toBe(1);
+    expect(saved.stash.queue.map((item: Track) => item.id)).toEqual(["p1", "p2"]);
+    expect(saved.stash.index).toBe(1);
+    useRadioStore.getState().stop(false);
+    expect(window.localStorage.getItem("quietmusic.fm.resumeStash")).toBeNull();
+  });
+
+  it("续播时用快照当原列表，不把恢复出来的旧 FM 队列抄成原列表", async () => {
+    mockPref();
+    const playQueue = vi.fn(realPlayQueue);
+    usePlayerStore.setState({ playQueue });
+    // 重启后 restoreLastSession 恢复出来的是上一轮的 FM 队列
+    setPlayerSession([track("old-fm", "上一轮 FM", "歌手己")], 0, 5_000, false);
+    const original = { queue: [track("p1", "原列表一", "歌手丁")], index: 0, positionMs: 30_000, playing: true };
+    await useRadioStore.getState().start(null, { resumeStash: original });
+    expect(useRadioStore.getState().stash?.queue.map((item) => item.id)).toEqual(["p1"]);
+    playQueue.mockClear();
+    useRadioStore.getState().stop();
+    await flush();
+    expect(playQueue.mock.calls[0]![0].map((item: Track) => item.id)).toEqual(["p1"]);
+  });
+
+  it("续播时快照缺失或损坏：退出时清空，不把旧 FM 队列当原列表", async () => {
+    mockPref();
+    const playQueue = vi.fn(realPlayQueue);
+    usePlayerStore.setState({ playQueue });
+    setPlayerSession([track("old-fm", "上一轮 FM", "歌手己")], 0, 5_000, false);
+    await useRadioStore.getState().start(null, { resumeStash: { queue: "broken" } });
+    expect(useRadioStore.getState().active).toBe(true);
+    expect(useRadioStore.getState().stash).toBeNull();
+    playQueue.mockClear();
+    useRadioStore.getState().stop();
+    await flush();
+    expect(ipcMocks.playQueue).toHaveBeenLastCalledWith([], 0, expect.any(Number), expect.any(Number), 0);
   });
 });

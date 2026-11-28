@@ -33,6 +33,7 @@ import {
 import { onEnginePhaseChange } from "@/source-engine/client";
 import { SOURCE_META_CHANGED_EVENT, SOURCE_PACK_CHANGED_EVENT } from "@/services/ipc";
 import { sourceEnabled, sourcePolicyRevision, waitSourcePolicy } from "@/lib/source-policy";
+import { isSourceAuthExpiredError } from "@/lib/source-auth-error";
 
 let nextMetaRevision = 0;
 let metaResetRevision = 0;
@@ -67,6 +68,7 @@ function invalidateMetaAuth(source?: string): void {
 export interface SourceAuthAccount {
   cookie: string;
   user: SourceAuthUser;
+  expired?: boolean;
   /** ISO 登录/轮换时间：非密钥标记，用于隔离重新登录后的账号推荐缓存。 */
   savedAt: string;
   /** 登录/轮换时随 credential 下发的凭据副键（键名沿用包侧应答字段，
@@ -110,6 +112,7 @@ export function parseSourceAuthAccounts(raw: string | null | undefined): SourceA
         vipLabel: typeof user.vipLabel === "string" ? user.vipLabel : "",
       },
       savedAt: typeof account.savedAt === "string" ? account.savedAt : new Date().toISOString(),
+      ...(account.expired === true ? { expired: true } : {}),
     };
     // extras（凭据副键）：只收字符串值，一条坏键不拖垮整条记录；全空视为无
     if (account.extras !== null && typeof account.extras === "object" && !Array.isArray(account.extras)) {
@@ -146,6 +149,26 @@ export async function readSourceAuthAccounts(): Promise<SourceAuthAccounts> {
 async function writeAccounts(next: SourceAuthAccounts): Promise<void> {
   await ipc.setSetting(SOURCE_AUTH_ACCOUNTS_KEY, JSON.stringify(next));
   cachedAccounts = next;
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent(SOURCE_AUTH_ACCOUNTS_CHANGED_EVENT));
+  }
+}
+
+export const SOURCE_AUTH_ACCOUNTS_CHANGED_EVENT = "qt:source-auth-accounts-changed";
+
+export function markSourceAuthAccountExpired(source: string, expected: SourceAuthAccount): Promise<boolean> {
+  return mutateAuth(() => expireAccount(source, expected));
+}
+
+async function expireAccount(source: string, expected: SourceAuthAccount): Promise<boolean> {
+  const accounts = await readSourceAuthAccounts();
+  if (accounts[source] !== expected) return false;
+  if (expected.expired) return true;
+  invalidateMetaAuth(source);
+  await writeAccounts({ ...accounts, [source]: { ...expected, expired: true } });
+  emitPlayLoginChanged();
+  void applySourceAuthForSource(source).catch(() => undefined);
+  return true;
 }
 
 /** 清进程内缓存（账号表/开关表/旧全局解析），下次读取回库重拉。测试用。 */
@@ -343,8 +366,8 @@ let keepaliveInFlight: Promise<{ checked: number; rotated: number }> | null = nu
  * 包侧轮换出新 cookie 时经 saveSourceAuthAccount 落库（引擎内存副本随保存
  * 同步注入），其余情况跳过不动：
  * - 未轮换（credential 为空）：凭据仍有效，不写库；
- * - ok:false（凭据失效）：跳过且**不删账号**——绝不自动退出，账号页会标
- *   「凭据已过期」引导用户自行重新登录；
+ * - ok:false（凭据失效）：持久标记过期，保留账号并停用失效凭据，
+ *   账号页同步显示「凭据已过期」并提供重新登录入口；
  * - 单源失败（网络/旧包缺入口）只记 warn，不影响其余源。
  * 返回 { checked, rotated } 简单统计（checked = 尝试的源数）。
  */
@@ -364,20 +387,27 @@ export function refreshAllSourceAccounts(
       const account = accounts[source];
       try {
         checked++;
-        const r = await authCheckUser(source, account.cookie, account.extras);
-        if (!r.ok || r.credential === null) continue; // 失效跳过不删 / 未轮换跳过不写
-        const extras = mergeCredentialExtras(account.extras, r.refreshToken);
-        const credential = r.credential;
+        const result = await authCheckUser(source, account.cookie, account.extras);
         await mutateAuth(async () => {
           if (policyToken !== sourcePolicyRevision() || !sourceEnabled(source)) return;
           // A slow keepalive must not restore a logged-out or newly replaced account.
           if ((await readSourceAuthAccounts())[source] !== account) return;
+          if (!result.ok) {
+            await expireAccount(source, account);
+            return;
+          }
+          if (result.credential === null) return;
+          const extras = mergeCredentialExtras(account.extras, result.refreshToken);
           invalidateMetaAuth(source);
-          await saveAccount(source, credential, r.user ?? account.user, extras);
+          await saveAccount(source, result.credential, result.user ?? account.user, extras);
           rotated += 1;
         });
       } catch (err) {
         if (policyToken !== sourcePolicyRevision() || !sourceEnabled(source)) continue;
+        if (isSourceAuthExpiredError(source, err)) {
+          await markSourceAuthAccountExpired(source, account);
+          continue;
+        }
         console.warn(
           `[source-auth] 后台保活校验失败${reason ? `（${reason}）` : ""}：${source}`,
           err,
@@ -428,7 +458,7 @@ async function setToggle(source: string, scope: SourceAuthScope, on: boolean): P
  *  关」处理——宁可先不展示官方档，也不要展示一个取链会失败的档位） */
 export function sourcePlayLoginActiveSync(source: string): boolean {
   const accounts = cachedAccounts;
-  if (accounts === undefined || accounts[source] === undefined) return false;
+  if (accounts === undefined || accounts[source] === undefined || accounts[source].expired) return false;
   const map = cachedToggles;
   if (map === undefined) return false; // 开关表还没读进来：按缺省播放面关
   const materialized = map[source];
@@ -521,7 +551,7 @@ export interface SourceMetaAuthSnapshot {
 export function sourceMetaAuthSnapshotIsCurrent(snapshot: SourceMetaAuthSnapshot): boolean {
   const account = cachedAccounts?.[snapshot.sourceId];
   return sourceMetaAuthRevision(snapshot.sourceId) === snapshot.authRevision &&
-    account?.user.id === snapshot.accountId && account.savedAt === snapshot.accountSession &&
+    account?.user.id === snapshot.accountId && !account.expired && account.savedAt === snapshot.accountSession &&
     (cachedToggles?.[snapshot.sourceId]?.useMeta ?? cachedLegacy?.useMeta ?? true);
 }
 
@@ -537,6 +567,7 @@ export function prepareSourceMetaAuth(source: string): Promise<SourceMetaAuthSna
     assertCurrent();
     const account = (await readSourceAuthAccounts())[source];
     if (!account?.user.id) throw new Error("ACCOUNT_AUTH_REQUIRED: 请先登录该音源账号");
+    if (account.expired) throw new Error("ACCOUNT_AUTH_EXPIRED: 登录已失效，请重新登录");
     const toggles = await readSourceAuthTogglesFor(source);
     assertCurrent();
     if (!toggles.useMeta) throw new Error("ACCOUNT_META_DISABLED: 请在音源平台管理页开启数据面登录授权");
@@ -558,7 +589,7 @@ async function reconcileSourceAuth(source: string): Promise<void> {
   try {
     const [accounts, map] = await Promise.all([readSourceAuthAccounts(), readTogglesMap()]);
     const account = accounts[source];
-    if (account === undefined) {
+    if (account === undefined || account.expired) {
       successfulMetaInjections.delete(source);
       await authClearCredential("meta", source);
       await authClearCredential("play", source);

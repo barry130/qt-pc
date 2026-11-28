@@ -28,17 +28,20 @@ describe("independent recommendation origins", () => {
     expect(settings.get(DAILY_RECOMMEND_MODE_KEY)).toBe("server");
   });
 
-  it("preserves an explicit default-app choice made before delayed account hydration completes", async () => {
-    settings.set(RECOMMENDATION_SOURCE_KEY, JSON.stringify({ v: 1, daily: { origin: "account", sourceId: "wyy" }, fm: { origin: "app", sourceId: "" } }));
+  it.each(["daily", "fm"] as const)("preserves an explicit %s application choice made before delayed account hydration completes", async (feature) => {
+    settings.set(RECOMMENDATION_SOURCE_KEY, JSON.stringify({
+      v: 1, daily: { origin: "app", sourceId: "" }, fm: { origin: "app", sourceId: "" },
+      [feature]: { origin: "account", sourceId: "wyy" },
+    }));
     let release!: () => void; reads.wait = new Promise<void>(resolve => { release = resolve; });
     const store = (await import("@/stores/recommendation-source")).useRecommendationSourceStore;
     const hydrating = store.getState().load();
-    const choosing = store.getState().setSelection("daily", { origin: "app", sourceId: "" });
+    const choosing = store.getState().setSelection(feature, { origin: "app", sourceId: "" });
     release(); await Promise.all([hydrating, choosing]);
-    expect(store.getState().daily).toEqual({ origin: "app", sourceId: "" });
+    expect(store.getState()[feature]).toEqual({ origin: "app", sourceId: "" });
     vi.resetModules(); reads.wait = null;
     const reloaded = (await import("@/stores/recommendation-source")).useRecommendationSourceStore;
     await reloaded.getState().load();
-    expect(reloaded.getState().daily).toEqual({ origin: "app", sourceId: "" });
+    expect(reloaded.getState()[feature]).toEqual({ origin: "app", sourceId: "" });
   });
 });

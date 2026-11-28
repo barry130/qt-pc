@@ -11,6 +11,7 @@ import { peekQualityCeiling, normalizeQualityForSource, resolvePlayUrlWithFallba
 import { sourcePlayQualityOf } from "@/lib/source-quality";
 import { qualityShortLabel } from "@/lib/quality";
 import { toast } from "@/stores/toast";
+import { requestFmNext } from "@/lib/fm-navigation";
 
 /**
  * 播放状态 store（DESIGN §12.1）。
@@ -89,6 +90,13 @@ function abandonPlayIntent(playIntent: number): void {
  * 保证「最后一次点击获胜」。
  */
 let playActionSeq = 0;
+// Pausing cancels delayed skips without changing the accepted queue owner
+// (FM must still be able to restore the original queue after a pause).
+let pauseActionSeq = 0;
+
+/** Capture the current playback generation before awaiting a user-requested operation. */
+export function capturePlayActionGeneration(): number { return playActionSeq; }
+export function capturePauseGeneration(): number { return pauseActionSeq; }
 
 /** Whether an accepted playback action is still the latest action. */
 export function isPlayActionCurrent(ticket: number): boolean {
@@ -98,18 +106,18 @@ export function isPlayActionCurrent(ticket: number): boolean {
 const preparedActionBrand: unique symbol = Symbol("PreparedPlayAction");
 /** An original click's reservation, never a new intent created after persistence. */
 export interface PreparedPlayAction { readonly [preparedActionBrand]: true }
-type PreparedRecord = { gen: number; nativeTicket: number; phase: "reserved" | "bound" | "consumed" | "released" };
+type PreparedRecord = { gen: number; nativeTicket: number; expectedRevision?: number; phase: "reserved" | "bound" | "consumed" | "released" };
 const preparedActions = new WeakMap<PreparedPlayAction, PreparedRecord>();
 const preparedDependencies = new WeakMap<Promise<unknown>, PreparedRecord>();
 
 /** Register synchronously, before the caller starts its settings write. */
-export async function reservePlayAction(): Promise<PreparedPlayAction | null> {
+export async function reservePlayAction(expectedRevision?: number): Promise<PreparedPlayAction | null> {
   const gen = ++playActionSeq;
-  const nativeTicket = await beginPlayIntent();
+  const nativeTicket = await beginPlayIntent(expectedRevision);
   if (nativeTicket === null) return null;
   if (gen !== playActionSeq) { abandonPlayIntent(nativeTicket); return null; }
   const handle: PreparedPlayAction = Object.freeze({ [preparedActionBrand]: true as const });
-  preparedActions.set(handle, { gen, nativeTicket, phase: "reserved" });
+  preparedActions.set(handle, { gen, nativeTicket, expectedRevision, phase: "reserved" });
   return handle;
 }
 
@@ -143,7 +151,7 @@ function startPlayAction(dependency?: Promise<unknown>, expectedRevision?: numbe
   const record = dependency ? preparedDependencies.get(dependency) : undefined;
   if (!record) return { gen: ++playActionSeq, intent: beginPlayIntent(expectedRevision) };
   // A pre-existing reservation cannot be retroactively claimed as conditional ownership.
-  if (expectedRevision !== undefined || record.phase !== "bound" || record.gen !== playActionSeq) {
+  if (expectedRevision !== record.expectedRevision || record.phase !== "bound" || record.gen !== playActionSeq) {
     releasePreparedRecord(record);
     return { gen: record.gen, intent: Promise.resolve(null) };
   }
@@ -250,9 +258,9 @@ interface PlayerStore {
    * `playQueue`（DESIGN §11.2 的列表播放语义收敛到那个按钮上）。
    */
   play: (track: Track, beforeResolve?: Promise<unknown>) => Promise<void>;
-  playQueue: (tracks: Track[], startIndex: number, beforeResolve?: Promise<unknown>, isCurrent?: () => boolean, signal?: AbortSignal, expectedRevision?: number) => Promise<PlayActionResult>;
+  playQueue: (tracks: Track[], startIndex: number, beforeResolve?: Promise<unknown>, isCurrent?: () => boolean, signal?: AbortSignal, expectedRevision?: number, pausedPositionMs?: number) => Promise<PlayActionResult>;
   playAt: (index: number) => Promise<void>;
-  nextTrack: () => Promise<void>;
+  nextTrack: (radioRequest?: boolean) => Promise<void>;
   prevTrack: () => Promise<void>;
   cyclePlayMode: () => Promise<void>;
   toggle: () => Promise<void>;
@@ -486,7 +494,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
     }
   },
 
-  playQueue: async (tracks, startIndex, beforeResolve, isCurrent, signal, expectedRevision) => {
+  playQueue: async (tracks, startIndex, beforeResolve, isCurrent, signal, expectedRevision, pausedPositionMs) => {
     void beforeResolve?.catch(() => undefined);
     // A stale internal FM request is not a new user click and must not supersede one.
     if (signal?.aborted || isCurrent?.() === false) {
@@ -507,11 +515,13 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
       if (!current()) return { applied: false, ticket: gen, target: null };
       if (beforeResolve) await beforeResolve;
       if (!current()) return { applied: false, ticket: gen, target: null };
-      await preResolvePlayUrl(tracks[startIndex]);
+      if (pausedPositionMs === undefined) await preResolvePlayUrl(tracks[startIndex]);
       if (!current()) return { applied: false, ticket: gen, target: null };
-      const receipt = expectedRevision === undefined
-        ? await ipc.playQueue(tracks, startIndex, playIntent)
-        : await ipc.playQueue(tracks, startIndex, playIntent, expectedRevision);
+      const receipt = pausedPositionMs !== undefined
+        ? await ipc.playQueue(tracks, startIndex, playIntent, expectedRevision, pausedPositionMs)
+        : expectedRevision === undefined
+          ? await ipc.playQueue(tracks, startIndex, playIntent)
+          : await ipc.playQueue(tracks, startIndex, playIntent, expectedRevision);
       return { applied: receipt.applied, ticket: gen, target: receipt.target,
         ...(receipt.queueRevision === undefined ? {} : { queueRevision: receipt.queueRevision }) };
     } finally {
@@ -535,19 +545,24 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
     }
   },
 
-  nextTrack: async () => {
+  nextTrack: async (radioRequest = false) => {
+    if (!radioRequest) {
+      const pending = requestFmNext();
+      if (pending) return pending;
+    }
     const gen = ++playActionSeq;
+    const pauseGen = pauseActionSeq;
     const playIntent = await beginPlayIntent();
     if (playIntent === null) return;
     try {
-      if (gen !== playActionSeq) return;
+      if (gen !== playActionSeq || pauseGen !== pauseActionSeq) return;
       // 顺序/循环模式可提前算出下一首并预解析；随机模式留给引擎自行解析。
       const st = get().state;
       const { queue, queueIndex } = get();
       if (st && queue.length > 0 && queueIndex !== null && st.playMode !== "random") {
         const nextIndex = (queueIndex + 1) % queue.length;
         await preResolvePlayUrl(queue[nextIndex]);
-        if (gen !== playActionSeq) return;
+        if (gen !== playActionSeq || pauseGen !== pauseActionSeq) return;
       }
       await ipc.next(playIntent);
     } finally {
@@ -586,7 +601,11 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
   toggle: async () => {
     const st = get().state;
     if (!st) return;
-    if (st.status === "playing") await ipc.pause();
+    if (st.status === "playing") {
+      // A user's pause also cancels a skip waiting for FM supply.
+      pauseActionSeq++;
+      await ipc.pause();
+    }
     // paused 之外的 error 也按恢复处理：引擎侧 Play 会兜底重载当前曲
     // （Error 态 sink 是空的，裸 resume 原本是空操作，播放键像坏了）
     else await ipc.resume();
@@ -634,6 +653,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
     // 有票据却没有 Native 目标：无法确认引擎还把这次恢复当成当前意图
     // （SMTC / 热键可能已经换歌），fail closed，不暂停用户正在听的新歌。
     if (ticket !== undefined && !target) return false;
+    if (ticket === undefined) pauseActionSeq++;
     await (target ? ipc.pause(target) : ipc.pause());
     return true;
   },

@@ -93,6 +93,15 @@ export interface MusicInfo {
   durationReliable?: boolean;
 }
 
+export interface AccountFmSelection { mode: string; scene?: string }
+export interface AccountFmOption { id: string; name: string; description?: string }
+export interface AccountFmModeOption extends AccountFmOption {
+  defaultScene?: string;
+  sceneLabel?: string;
+  scenes?: AccountFmOption[];
+}
+export interface AccountFmOptions { defaultMode: string; modes: AccountFmModeOption[] }
+
 /** Account-personalized upstream songs; distinct from public playlist discovery. */
 export interface AccountRecommendationBatch {
   source: Source;
@@ -105,6 +114,7 @@ export interface AccountRecommendationBatch {
   cursor?: string;
   expiresAt?: number;
   exhausted?: boolean;
+  selection?: AccountFmSelection;
 }
 
 /** 歌单（广场卡片；契约模型） */

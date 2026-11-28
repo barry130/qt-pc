@@ -11,7 +11,7 @@ vi.mock("@/services/podcastSubtitles", async (original) => ({
 vi.mock("@/services/ipc", () => ({ getSetting: vi.fn(), setSetting: vi.fn(), aiLocalConfig: vi.fn() }));
 import * as api from "@/services/podcastSubtitles";
 import { aiLocalConfig, getSetting, setSetting } from "@/services/ipc";
-import { EMPTY_SUBTITLE_ENTRY, nextSubtitleWindow, pendingChunks, precedingSubtitleIndex, subtitleIndex, usePodcastSubtitleStore as store } from "@/stores/podcastSubtitles";
+import { EMPTY_SUBTITLE_ENTRY, needsChineseTranslation, nextSubtitleWindow, pendingChunks, precedingSubtitleIndex, subtitleIndex, usePodcastSubtitleStore as store } from "@/stores/podcastSubtitles";
 
 function doc(revision = 0, count = 0): SubtitleDocument {
   return { revision, source: revision ? "asr" : "", timed: true, durationMs: 900000, completedChunks: [],
@@ -33,10 +33,38 @@ beforeEach(() => {
   vi.mocked(setSetting).mockResolvedValue(undefined);
   vi.mocked(api.cancelPodcastSubtitles).mockResolvedValue(undefined);
   vi.mocked(aiLocalConfig).mockResolvedValue({ activeId: "translator", profiles: [{ id: "translator", name: "翻译供应商", model: "chat-model", baseUrl: "https://example.test", protocol: "openai", models: [], hasKey: false, keyMask: "", keyMasks: [], icon: "", skipCertVerify: false }] });
-  store.setState({ entries: {}, task: null, preferenceLoaded: true, preference: { ...api.DEFAULT_TRANSCRIBE, profileId: "fixture" } });
+  // 云端流程测试固定 cloud 基线；本地测试单独覆盖 mode（新装默认已是 local）。
+  store.setState({ entries: {}, task: null, preferenceLoaded: true, preference: { ...api.DEFAULT_TRANSCRIBE, mode: "cloud", profileId: "fixture" } });
 });
 
 describe("播客字幕任务与恢复", () => {
+  it("字幕翻译使用独立供应商和模型，供应商消失不会偷偷切换到聊天模型", async () => {
+    const config = await aiLocalConfig();
+    vi.mocked(aiLocalConfig).mockResolvedValue({ ...config, activeId: "chat",
+      profiles: [...config.profiles, { ...config.profiles[0], id: "chat", model: "unrelated-chat" }] });
+    store.setState({ preference: { ...api.DEFAULT_TRANSCRIBE, translationMode: "online", translationProfileId: "translator", translationModel: "dedicated-translator" } });
+    put("A", doc(1, 1));
+    vi.mocked(api.translatePodcast).mockResolvedValue({ ...doc(2, 1), cues: [{ ...doc(1, 1).cues[0], translation: "译文" }] });
+    await store.getState().translate("A", 0);
+    expect(api.translatePodcast).toHaveBeenCalledWith("A", [0], 1, expect.any(String), { profileId: "translator", model: "dedicated-translator" });
+    vi.mocked(api.translatePodcast).mockClear();
+    put("A", doc(3, 1));
+    vi.mocked(aiLocalConfig).mockResolvedValue({ activeId: "chat", profiles: [{ ...config.profiles[0], id: "chat" }] });
+    await store.getState().translate("A", 0);
+    expect(api.translatePodcast).not.toHaveBeenCalled();
+    expect(store.getState().entries.A.error).toContain("字幕设置");
+  });
+
+  it("短重叠字幕结束后仍高亮尚未结束的长句", () => {
+    const cues = [
+      { startMs: 0, endMs: 10000, text: "narration", translation: "" },
+      { startMs: 1000, endMs: 2000, text: "speaker", translation: "" },
+    ];
+    expect(subtitleIndex(cues, 1500)).toBe(1);
+    expect(subtitleIndex(cues, 3000)).toBe(0);
+    expect(subtitleIndex(cues, 10000)).toBe(-1);
+  });
+
   it("未缓存节目一键下载后按最新播放位置识别并本地翻译，复用同一任务", async () => {
     store.setState({ preference: { ...api.DEFAULT_TRANSCRIBE, mode: "local", translationMode: "local", autoTranslate: true } });
     vi.mocked(api.whisperStatus).mockResolvedValue({ ready: true, enginePath: "engine", modelPath: "base", problem: "" });
@@ -304,7 +332,7 @@ describe("播客字幕任务与恢复", () => {
     put("A", doc(1, 1));
     vi.mocked(aiLocalConfig).mockResolvedValueOnce({ activeId: "", profiles: [] });
     await store.getState().translate("A", 0);
-    expect(store.getState().entries.A.error).toContain("设置 → AI");
+    expect(store.getState().entries.A.error).toContain("字幕设置");
     expect(api.translatePodcast).not.toHaveBeenCalled();
     const config = deferred<Awaited<ReturnType<typeof aiLocalConfig>>>();
     vi.mocked(aiLocalConfig).mockReturnValueOnce(config.promise);
@@ -325,7 +353,7 @@ describe("播客字幕任务与恢复", () => {
     expect(store.getState().preference).toMatchObject({ model: "whisper-1", customModel: false, responseFormat: "verbose_json" });
   });
   it("文字稿续传跳过完成片段，翻译按正文顺序且不依赖播放时间", async () => {
-    store.setState({ preference: { ...api.DEFAULT_TRANSCRIBE, profileId: "crouter", model: "Qwen3-ASR-1.7B", customModel: true, responseFormat: "json" } });
+    store.setState({ preference: { ...api.DEFAULT_TRANSCRIBE, mode: "cloud", profileId: "crouter", model: "Qwen3-ASR-1.7B", customModel: true, responseFormat: "json" } });
     const transcript = { ...doc(2, 2), timed: false, completedChunks: [1], cues: doc(2, 2).cues.map((cue) => ({ ...cue, startMs: 0, endMs: 0, chunkIndex: 1 })) };
     put("A", transcript);
     const continued = { ...transcript, revision: 3, completedChunks: [0, 1] };
@@ -338,11 +366,81 @@ describe("播客字幕任务与恢复", () => {
     expect(api.translatePodcast).toHaveBeenCalledWith("A", [0, 1], 3, expect.any(String), { profileId: "translator", model: "chat-model" });
     expect(store.getState().entries.A.document?.timed).toBe(false);
   });
-  it("旧配置默认云端，本地线程范围和类型不合法时回到安全默认值", async () => {
+  it("needsChineseTranslation 只把英文为主的句子交给英译中", () => {
+    expect(needsChineseTranslation("Hello world")).toBe(true);
+    expect(needsChineseTranslation("这里是简体识别结果")).toBe(false);
+    expect(needsChineseTranslation("")).toBe(false);
+    expect(needsChineseTranslation("中文里夹杂English词汇不算")).toBe(false);
+    expect(needsChineseTranslation("これはEnglishの話です")).toBe(false);
+    expect(needsChineseTranslation("안녕하세요")).toBe(false);
+    expect(needsChineseTranslation("Welcome to our 中文 podcast")).toBe(true);
+  });
+  it("边播边识别首窗单窗优先，前方连续小窗合并识别", async () => {
+    store.setState({ preference: { ...api.DEFAULT_TRANSCRIBE, mode: "local" } });
+    vi.mocked(api.whisperStatus).mockResolvedValue({ ready: true, enginePath: "engine", modelPath: "base", problem: "" });
+    vi.mocked(api.fetchPodcastSubtitles).mockResolvedValue(null);
+    const first = deferred<SubtitleDocument>();
+    const second = deferred<SubtitleDocument>();
+    vi.mocked(api.transcribePodcast).mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    let cursor = { positionMs: 61000, durationMs: 900000, playing: true, valid: true };
+    const work = store.getState().followPlayback("A", () => cursor);
+    await vi.waitFor(() => expect(api.transcribePodcast).toHaveBeenCalledTimes(1));
+    // 播放位置落在第 3 窗（60–80 秒）内：单窗优先，尽快出字。
+    expect(api.transcribePodcast).toHaveBeenLastCalledWith("A", expect.objectContaining({ chunk: 0, window: 3, windowCount: 1 }), expect.any(String));
+    first.resolve({ ...doc(1), completedWindows: [3] });
+    await vi.waitFor(() => expect(api.transcribePodcast).toHaveBeenCalledTimes(2));
+    // 第 4 窗完全在播放位置前方：与第 5、6 窗合并，减少 whisper 模型逐窗重载。
+    expect(api.transcribePodcast).toHaveBeenLastCalledWith("A", expect.objectContaining({ chunk: 0, window: 4, windowCount: 3 }), expect.any(String));
+    cursor = { ...cursor, valid: false };
+    second.resolve({ ...doc(2), completedWindows: [3, 4, 5, 6] });
+    await work;
+  });
+  it("本地模式文稿优先：节目自带字幕时直接使用，不下载音频识别", async () => {
+    store.setState({ preference: { ...api.DEFAULT_TRANSCRIBE, mode: "local" } });
+    vi.mocked(api.whisperStatus).mockResolvedValue({ ready: true, enginePath: "engine", modelPath: "base", problem: "" });
+    const publisher = { ...doc(1, 1), source: "publisher" as const, cues: [{ startMs: 0, endMs: 3000, text: "Publisher line", translation: "" }] };
+    vi.mocked(api.fetchPodcastSubtitles).mockResolvedValue(publisher);
+    const cursor = { positionMs: 1000, durationMs: 900000, playing: true, valid: true };
+    await store.getState().followPlayback("A", () => cursor);
+    expect(store.getState().entries.A.document).toEqual(publisher);
+    expect(api.cachePodcastAudio).not.toHaveBeenCalled();
+    expect(api.transcribePodcast).not.toHaveBeenCalled();
+    expect(store.getState().entries.A.error).toContain("本集已有节目或导入字幕");
+  });
+  it("本地翻译跳过中文为主的句子，只发送英文为主的句子", async () => {
+    store.setState({ preference: { ...api.DEFAULT_TRANSCRIBE, mode: "local", translationMode: "local" } });
+    vi.mocked(api.localTranslationStatus).mockResolvedValue({ supported: true, ready: true, bytes: 117000000, problem: "", progress: null });
+    const mixed = { ...doc(1, 2), cues: [
+      { startMs: 0, endMs: 3000, text: "这里是简体识别结果", translation: "" },
+      { startMs: 5000, endMs: 8000, text: "Mixed English words", translation: "" },
+    ] };
+    put("A", mixed);
+    vi.mocked(api.translatePodcast).mockResolvedValue({ ...mixed, revision: 2, cues: mixed.cues.map((cue, index) => ({ ...cue, translation: index ? "混合译文" : "" })) });
+    await store.getState().translate("A", 0);
+    expect(api.translatePodcast).toHaveBeenCalledWith("A", [1], 1, expect.any(String), { profileId: "", model: "argos-en-zh-1.9", local: true });
+  });
+  it("整集中文时本地翻译不发起请求并提示保持原文", async () => {
+    store.setState({ preference: { ...api.DEFAULT_TRANSCRIBE, translationMode: "local" } });
+    put("A", { ...doc(1, 1), cues: [{ startMs: 0, endMs: 3000, text: "整集都是中文内容", translation: "" }] });
+    await store.getState().translate("A", 0);
+    expect(api.translatePodcast).not.toHaveBeenCalled();
+    expect(store.getState().entries.A.notice).toContain("已是中文");
+  });
+  it("整集续传把连续未完成小窗合并为一次识别", async () => {
+    store.setState({ preference: { ...api.DEFAULT_TRANSCRIBE, mode: "local" } });
+    vi.mocked(api.whisperStatus).mockResolvedValue({ ready: true, enginePath: "engine", modelPath: "base", problem: "" });
+    const partial = { ...doc(1), durationMs: 300000, completedChunks: [], completedWindows: [0, 1] };
+    put("A", partial);
+    vi.mocked(api.transcribePodcast).mockResolvedValue({ ...partial, revision: 2, completedChunks: [0], completedWindows: [0, 1, 2, 3, 4] });
+    await store.getState().generate("A", 0, 300000, true);
+    expect(api.transcribePodcast).toHaveBeenCalledTimes(1);
+    expect(api.transcribePodcast).toHaveBeenCalledWith("A", expect.objectContaining({ chunk: 0, window: 2, windowCount: 3 }), expect.any(String));
+  });
+  it("旧配置未写模式默认本地，线程范围和类型不合法时回到安全默认值", async () => {
     store.setState({ preferenceLoaded: false });
     vi.mocked(getSetting).mockResolvedValueOnce(JSON.stringify({ profileId: "old", threads: 999, useGpu: "yes" }));
     await store.getState().loadPreference();
-    expect(store.getState().preference).toMatchObject({ mode: "cloud", threads: 4, useGpu: false, profileId: "old" });
+    expect(store.getState().preference).toMatchObject({ mode: "local", threads: 4, useGpu: false, profileId: "old" });
   });
   it("本地模式无需供应商，沿用时间段续传且不会隐式缓存网络音频", async () => {
     store.setState({ preference: { ...api.DEFAULT_TRANSCRIBE, mode: "local", profileId: "", threads: 2 } });

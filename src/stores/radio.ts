@@ -1,3 +1,4 @@
+import { t as translate } from "@/lib/i18n";
 /**
  * 私人 FM 的状态机（A7，对照分析文档 §4.7）。
  *
@@ -46,6 +47,8 @@ import { create } from "zustand";
 import type { DailyTaste, StyleProfile, TrackQuality } from "@/lib/recommend-types";
 import type { PlaybackState, Track } from "@/types";
 import { trackKey } from "@/lib/text";
+import { registerFmNext } from "@/lib/fm-navigation";
+import { readLiveFmSession, readResumeFlag, readResumeStash, writeLiveFmSession, writeResumeFlag, writeResumeStash } from "@/lib/fm-resume-flag";
 import { loadPreference } from "@/lib/daily-recommend";
 import {
   buildRadioBatch,
@@ -57,12 +60,15 @@ import {
 } from "@/lib/radio-queue";
 import * as ipc from "@/services/ipc";
 import {
-  abandonPreparedPlayAction, bindPreparedPlayDependency, isPlayActionCurrent, isPreparedPlayActionCurrent,
+  abandonPreparedPlayAction, bindPreparedPlayDependency, capturePauseGeneration, capturePlayActionGeneration, isPlayActionCurrent, isPreparedPlayActionCurrent,
   reservePlayAction, usePlayerStore, type PlayActionResult, type PreparedPlayAction,
 } from "@/stores/player";
 import { useRecommendationSourceStore, type RecommendationSelection } from "@/stores/recommendation-source";
 import { accountRecommendationContextIsCurrent, fetchAccountRecommendation, getAccountRecommendationContext, onAccountRecommendationContextChange, type AccountRecommendationContext, type AccountRecommendationPage } from "@/lib/account-recommendation";
 import { safeAccountRecommendationError } from "@/lib/account-recommendation-error";
+import type { AccountFmSelection } from "@/types";
+import { useSourceRegistryStore } from "@/stores/sourceRegistry";
+import { readAccountFmSelection, resolveAccountFmSelection, saveAccountFmSelection } from "@/lib/account-fm-selection";
 
 function errMsg(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -124,6 +130,21 @@ const EMPTY_PROFILE: StyleProfile = {
   sampleSize: 0,
 };
 
+async function loadRadioLibrary(current: () => boolean) {
+  const [pref, locals] = await Promise.all([
+    loadPreference(), ipc.getLocalTracks().catch(() => [] as Track[]),
+  ]);
+  if (!current()) return null;
+  const pool = dedupe([...locals, ...pref.favoriteTracks, ...pref.playlistTracks, ...pref.recentTracks]);
+  const disliked = pool.length ? await ipc.checkDisliked(pool).catch(() => pool.map(() => false)) : [];
+  if (!current()) return null;
+  return {
+    pool, disliked, profile: pref.style ?? EMPTY_PROFILE, quality: pref.qualities,
+    savedKeys: new Set(pref.favoriteTracks.map(trackKey)),
+    playedKeys: new Set((pref.topTracks ?? []).map(item => trackKey(item.track))),
+  };
+}
+
 /**
  * 进入 FM 前正在播放的东西：FM 只是「接管」播放器队列，退出时要原样还回去
  * （对齐网易云：退出 FM 后还能接着放原来的播放列表，曲目、播放位置、
@@ -140,11 +161,29 @@ export interface RadioStash {
   playing: boolean;
 }
 
+/** 校验重启续播时从本地存储读回的原列表快照；不可用就当没有原列表。 */
+function parseResumeStash(value: unknown): RadioStash | null {
+  if (!value || typeof value !== "object") return null;
+  const raw = value as Partial<RadioStash>;
+  if (!Array.isArray(raw.queue) || raw.queue.length === 0) return null;
+  const queue = raw.queue as Track[];
+  const index = typeof raw.index === "number" && Number.isSafeInteger(raw.index)
+    ? Math.min(Math.max(0, raw.index), queue.length - 1)
+    : 0;
+  const positionMs = typeof raw.positionMs === "number" && Number.isFinite(raw.positionMs)
+    ? Math.max(0, Math.round(raw.positionMs))
+    : 0;
+  return { queue, index, positionMs, playing: raw.playing === true };
+}
+
 interface RadioStore {
   origin: RecommendationSelection["origin"];
   /** Safe, acknowledged account metadata only; no credential records. */
   account: AccountRecommendationContext | null;
   receivedCount: number;
+  accountSelection?: AccountFmSelection;
+  selectionRevision: number;
+  changeSelection: (selection: AccountFmSelection) => Promise<void>;
   accountCursor?: string;
   queueRevision: number | null;
   accountFailureCount: number;
@@ -163,6 +202,7 @@ interface RadioStore {
    * 让位退出（用户自己换了队列）不会还原 —— 那是用户的选择，不该被我们改回去。
    */
   stash: RadioStash | null;
+  restoring: boolean;
   loading: boolean;
   error: string | null;
   /** 用户选的口味档 */
@@ -181,15 +221,21 @@ interface RadioStore {
   /** 曲库/收藏/歌单全被排空：不再自动补 */
   exhausted: boolean;
 
-  start: (seed?: Track | null) => Promise<void>;
+  /**
+   * `options.resumeStash`：重启续播专用。此时播放器里是恢复出来的上一轮 FM 队列，
+   * 不能抄成原列表，改用进 FM 前记下的快照（无效则视为没有原列表）。
+   */
+  start: (seed?: Track | null, options?: { resumeStash?: unknown }) => Promise<void>;
   /**
    * 退出 FM。`restoreOriginal` 为真（默认，用户点「停止 FM」）时把进入前抄下来的
    * 播放列表放回去；让位退出（队列被用户换走）时传 false，只清状态不动播放器。
    */
   stop: (restoreOriginal?: boolean) => void;
   setTaste: (taste: DailyTaste) => void;
-  /** 立刻补一批（"换一批"按钮） */
+  /** 补充后续推荐，不替换当前歌曲。 */
   refill: (count?: number) => Promise<void>;
+  next: () => Promise<void>;
+  advancing: boolean;
   /** 不喜欢当前这首：落屏蔽规则 + 立刻补一首顶上 */
   dislike: (track: Track) => Promise<void>;
   /** 播放器队列余量不足时补一批；先核对 FM 是否仍持有队列（tick 的实际执行者） */
@@ -198,12 +244,6 @@ interface RadioStore {
   tick: () => Promise<void>;
 }
 
-/**
- * 退出 FM 时把进入前抄下来的播放列表放回去。
- *
- * 顺序：整队换回原列表（从当时那一首起播）→ seek 回当时的位置 → 当时是暂停就再暂停。
- * 任何一步失败都不该让 FM 退不出去，只在页面上报一句「恢复原播放列表失败」。
- */
 async function restoreStash(
   stash: RadioStash,
   set: (patch: Partial<RadioStore>) => void,
@@ -211,20 +251,8 @@ async function restoreStash(
 ): Promise<void> {
   try {
     const player = usePlayerStore.getState();
-    const result: PlayActionResult | undefined = owner
-      ? await player.playQueue(stash.queue, stash.index, undefined, owner.isCurrent, owner.signal, owner.revision)
-      : await player.playQueue(stash.queue, stash.index);
-    if (owner?.isCurrent() === false) return;
-    // 恢复期间用户点了别的歌：整队替换动作已被取代、IPC 根本没发出。此时
-    // 播放器属于用户新点的歌，旧会话的 seek/pause 一步都不能再落上去。
-    if (!result || !result.applied) return;
-    // 队列虽然接受了，但没有 Native 目标（代次 + 曲目身份）可校验：后面的
-    // seek/pause 无法证明会落到恢复的那首歌上，宁可放弃恢复的进度也不误伤
-    // 用户此刻正在听的新歌（fail closed）。
-    if (!result.target) return;
-    const { ticket, target } = result;
-    if (stash.positionMs > 0) await player.seekTo(stash.positionMs, ticket, target);
-    if (!stash.playing) await player.pauseForAction(ticket, target);
+    await player.playQueue(stash.queue, stash.index, undefined,
+      owner?.isCurrent, owner?.signal, owner?.revision, stash.positionMs);
   } catch (err) {
     if (owner?.isCurrent() !== false) set({ error: `恢复原播放列表失败：${errMsg(err)}` });
   }
@@ -236,10 +264,11 @@ async function pullAccountRadioBatch(
   usedKeys: ReadonlySet<string>,
   isCurrent: () => boolean,
   cursor?: string,
+  selection?: AccountFmSelection,
 ): Promise<{ page: AccountRecommendationPage; batch: Track[] } | null> {
   for (let pull = 0; pull < 3; pull += 1) {
     if (!isCurrent()) return null;
-    const page = await fetchAccountRecommendation(account, cursor);
+    const page = await fetchAccountRecommendation(account, cursor, selection);
     if (!isCurrent()) return null;
     const batch = dedupe(page.tracks).filter(track => !usedKeys.has(trackKey(track)));
     if (batch.length > 0 || page.exhausted || pull === 2) return { page, batch };
@@ -249,16 +278,73 @@ async function pullAccountRadioBatch(
 }
 
 let radioSession = 0;
+let pendingRefill: { session: number; task: Promise<void> } | null = null;
 let pendingStartAction: PreparedPlayAction | null = null;
 let pendingStartAbort: AbortController | null = null;
 let pendingAppendAbort: AbortController | null = null;
 let pendingRestoreAbort: AbortController | null = null;
+let pendingFmRestoreAbort: AbortController | null = null;
 let accountQueueActionTicket: number | null = null;
+let restoreGeneration = 0;
+
+export const FM_RESTORE_TIMEOUT_MS = 15_000;
+
+export function radioOwnsQueue(state: Pick<RadioStore, "active" | "queueClaimed">): boolean {
+  return state.active && state.queueClaimed;
+}
+
+export function beginFmRestore(controller = new AbortController()): () => void {
+  pendingFmRestoreAbort?.abort();
+  const generation = ++restoreGeneration;
+  if (controller.signal.aborted) return () => {};
+  pendingFmRestoreAbort = controller;
+  let finished = false;
+  const finish = (): void => {
+    if (finished) return;
+    finished = true;
+    clearTimeout(timer);
+    controller.signal.removeEventListener("abort", finish);
+    if (pendingFmRestoreAbort === controller) pendingFmRestoreAbort = null;
+    if (generation === restoreGeneration) useRadioStore.setState({ restoring: false });
+  };
+  const timer = setTimeout(() => {
+    if (pendingFmRestoreAbort !== controller) return;
+    useRadioStore.getState().stop(false);
+    useRadioStore.setState({ error: translate("listening.fm.restoreTimeout") });
+  }, FM_RESTORE_TIMEOUT_MS);
+  controller.signal.addEventListener("abort", finish, { once: true });
+  useRadioStore.setState({ restoring: true, error: null });
+  return finish;
+}
+
+export async function restorePausedFmQueue(
+  savedStash: unknown, revision: number, stillMounted: () => boolean, signal: AbortSignal,
+): Promise<void> {
+  if (!stillMounted() || signal.aborted) return;
+  const session = ++radioSession;
+  const stash = parseResumeStash(savedStash) ?? { queue: [], index: 0, positionMs: 0, playing: false };
+  const controller = new AbortController();
+  pendingRestoreAbort?.abort();
+  pendingRestoreAbort = controller;
+  const abort = (): void => controller.abort();
+  signal.addEventListener("abort", abort, { once: true });
+  try {
+    await restoreStash(stash, useRadioStore.setState, {
+      revision, signal: controller.signal,
+      isCurrent: () => session === radioSession && stillMounted() && !controller.signal.aborted,
+    });
+  } finally {
+    signal.removeEventListener("abort", abort);
+    if (pendingRestoreAbort === controller) pendingRestoreAbort = null;
+  }
+}
 
 export const useRadioStore = create<RadioStore>((set, get) => ({
   origin: "app",
   account: null,
   receivedCount: 0,
+  selectionRevision: 0,
+  accountSelection: undefined,
   accountCursor: undefined,
   queueRevision: null,
   accountFailureCount: 0,
@@ -267,6 +353,7 @@ export const useRadioStore = create<RadioStore>((set, get) => ({
   queueClaimed: false,
   restorePlayMode: null,
   stash: null,
+  restoring: false,
   loading: false,
   error: null,
   taste: "heart",
@@ -279,9 +366,15 @@ export const useRadioStore = create<RadioStore>((set, get) => ({
   savedKeys: new Set<string>(),
   playedKeys: new Set<string>(),
   exhausted: false,
+  advancing: false,
 
-  start: async (seed = null) => {
+  start: async (seed = null, options) => {
     if (get().loading) return;
+    pendingFmRestoreAbort?.abort();
+    const resumeStash = options && "resumeStash" in options ? parseResumeStash(options.resumeStash) : undefined;
+    // 新一轮 FM 开始前先清续播标记：本轮成功接管队列后才重新置位；失败
+    // （含「FM 进行中重新开始但没成」的让位）不会留下过期标记误导下次启动
+    writeResumeFlag(false);
     const session = ++radioSession;
     pendingRestoreAbort?.abort();
     pendingRestoreAbort = null;
@@ -291,9 +384,11 @@ export const useRadioStore = create<RadioStore>((set, get) => ({
     pendingStartAbort = abortController;
     // reservePlayAction increments the JS generation synchronously at the original click.
     const actionPromise = reservePlayAction();
+    const pauseGeneration = capturePauseGeneration();
     let action: PreparedPlayAction | null = null;
     let consumed = false;
-    const current = (): boolean => session === radioSession && !abortController.signal.aborted && (!action || consumed || isPreparedPlayActionCurrent(action));
+    const current = (): boolean => session === radioSession && pauseGeneration === capturePauseGeneration()
+      && !abortController.signal.aborted && (!action || consumed || isPreparedPlayActionCurrent(action));
     const playBatch = async (tracks: Track[], providerCurrent: () => boolean = () => true): Promise<PlayActionResult | null> => {
       if (!action || !current() || !providerCurrent()) return null;
       const dependency = Promise.resolve();
@@ -302,7 +397,7 @@ export const useRadioStore = create<RadioStore>((set, get) => ({
       if (pendingStartAction === action) pendingStartAction = null;
       return usePlayerStore.getState().playQueue(tracks, 0, dependency, () => current() && providerCurrent(), abortController.signal);
     };
-    set({ loading: true, error: null, exhausted: false, seed, accountFailureCount: 0, retryAt: 0 });
+    set({ loading: true, restoring: false, advancing: false, error: null, exhausted: false, seed, accountFailureCount: 0, retryAt: 0 });
     try {
       action = await actionPromise;
       if (!current()) return;
@@ -319,8 +414,9 @@ export const useRadioStore = create<RadioStore>((set, get) => ({
         try {
           const account = await getAccountRecommendationContext("fm");
           if (!current()) return;
-          set({ account });
-          const pulled = await pullAccountRadioBatch(account, new Set(), current);
+          const accountSelection = readAccountFmSelection(account.sourceId, account.accountFmOptions);
+          set({ account, accountSelection });
+          const pulled = await pullAccountRadioBatch(account, new Set(), current, undefined, accountSelection);
           if (!pulled || !current() || !accountRecommendationContextIsCurrent(account)) return;
           const { page, batch } = pulled;
           if (batch.length === 0) {
@@ -329,7 +425,7 @@ export const useRadioStore = create<RadioStore>((set, get) => ({
             return;
           }
           const before = usePlayerStore.getState();
-          const stash = get().queueClaimed ? get().stash : before.queue.length > 0 ? {
+          const stash = get().queueClaimed ? get().stash : resumeStash !== undefined ? resumeStash : before.queue.length > 0 ? {
             queue: [...before.queue], index: Math.min(Math.max(0, before.queueIndex ?? 0), before.queue.length - 1),
             positionMs: Math.max(0, Math.round(before.positionMs)), playing: before.state?.status === "playing",
           } : null;
@@ -349,35 +445,21 @@ export const useRadioStore = create<RadioStore>((set, get) => ({
             receivedCount: batch.length, accountCursor: page.cursor, queueRevision: receipt.queueRevision,
             exhausted: page.exhausted, pool: [], disliked: [], profile: null, quality: undefined,
             savedKeys: new Set(), playedKeys: new Set() });
+          // FM 会话正式接管队列：置重启续播标记（进程被杀后下次启动自动重开 FM）
+          writeResumeStash(stash);
+          writeResumeFlag(true);
         } catch (error) {
           if (current()) set({ active: false, queueClaimed: false, loading: false, error: safeAccountRecommendationError(error).message });
         }
         return;
       }
-      const pref = await loadPreference();
-      if (!current()) return;
-      const locals = await ipc.getLocalTracks().catch(() => [] as Track[]);
-      if (!current()) return;
-      // 池子 = 本地库 + 收藏 + 歌单 + 最近播放；收藏/歌单/最近可能不在本地库里
-      // （云端卡片、已删文件），但只要有 playable 的 id 就能进队列，所以一并并进去重。
-      const pool = dedupe([
-        ...locals,
-        ...pref.favoriteTracks,
-        ...pref.playlistTracks,
-        ...pref.recentTracks,
-      ]);
+      const library = await loadRadioLibrary(current);
+      if (!library || !current()) return;
+      const { pool, disliked, profile, quality, savedKeys, playedKeys } = library;
       if (pool.length === 0) {
-        set({ loading: false, active: false, error: "曲库里还没有可以播放的歌，先扫描一次本地目录吧" });
+        set({ loading: false, active: false, error: "暂无可推荐的歌曲，先收藏或播放一些音乐，也可以添加本地歌曲。" });
         return;
       }
-      const disliked = await ipc.checkDisliked(pool).catch(() => pool.map(() => false));
-      if (!current()) return;
-      const savedKeys = new Set(pref.favoriteTracks.map((t) => trackKey(t)));
-      // `topTracks` / `style` 在「完全没有收听行为」时可能缺省：
-      // 前者只是加权用的历史键（没有就是没听过），后者要一份空画像兜底，
-      // 否则引擎拿不到 `StyleProfile` 只能整批放弃 —— 新用户一进 FM 就该有歌。
-      const playedKeys = new Set((pref.topTracks ?? []).map((item) => trackKey(item.track)));
-      const profile = pref.style ?? EMPTY_PROFILE;
       const usedKeys = new Set<string>();
       // 种子车道先占位：同歌手/同专辑的 3 首排在最前，其余名额交给引擎
       const lane = seedLane(pool, seed);
@@ -393,7 +475,7 @@ export const useRadioStore = create<RadioStore>((set, get) => ({
         disliked,
         playedKeys,
         savedKeys,
-        quality: pref.qualities,
+        quality,
         count: Math.max(1, RADIO_BATCH - lane.length),
         // 会话种子：不加这一行的话，同一份画像 + 同一个池子每次开始都会挑出
         // 一模一样的第一首和同一批队列（用户反馈「每次开始都是这一首歌」）
@@ -409,8 +491,11 @@ export const useRadioStore = create<RadioStore>((set, get) => ({
       // 退出（停止 FM）时要原样还回去 —— 对齐网易云，退出 FM 仍能接着放原列表。
       // 已经在 FM 里（queueClaimed）时不再抄一次，否则会把 FM 队列当成「原列表」。
       let stash = get().stash;
+      let queueRevision: number | null = null;
       const before = usePlayerStore.getState();
-      if (!get().queueClaimed && before.queue.length > 0) {
+      if (!get().queueClaimed && resumeStash !== undefined) {
+        stash = resumeStash;
+      } else if (!get().queueClaimed && before.queue.length > 0) {
         stash = {
           queue: [...before.queue],
           index: Math.min(Math.max(0, before.queueIndex ?? 0), before.queue.length - 1),
@@ -428,6 +513,7 @@ export const useRadioStore = create<RadioStore>((set, get) => ({
           set({ loading: false, active: false, queueClaimed: false, error: "播放队列未接受 FM，本轮未接管队列。" });
           return;
         }
+        queueRevision = receipt.queueRevision ?? null;
       } catch (err) {
         if (!current()) return;
         set({ loading: false, active: false, queueClaimed: false, error: errMsg(err) });
@@ -450,17 +536,16 @@ export const useRadioStore = create<RadioStore>((set, get) => ({
         loading: false,
         active: true,
         queueClaimed: true,
+        queueRevision,
         restorePlayMode,
         stash,
         usedKeys,
-        pool,
-        disliked,
-        profile,
-        quality: pref.qualities,
-        savedKeys,
-        playedKeys,
+        ...library,
         exhausted: false,
       });
+      // FM 会话正式接管队列：置重启续播标记（进程被杀后下次启动自动重开 FM）
+      writeResumeStash(stash);
+      writeResumeFlag(true);
     } catch (err) {
       if (current()) set({ loading: false, active: false, queueClaimed: false, error: errMsg(err) });
     } finally {
@@ -474,6 +559,7 @@ export const useRadioStore = create<RadioStore>((set, get) => ({
   },
 
   stop: (restoreOriginal = true) => {
+    pendingFmRestoreAbort?.abort();
     radioSession += 1;
     pendingRestoreAbort?.abort();
     pendingRestoreAbort = null;
@@ -483,19 +569,23 @@ export const useRadioStore = create<RadioStore>((set, get) => ({
     pendingAppendAbort = null;
     if (pendingStartAction) abandonPreparedPlayAction(pendingStartAction);
     pendingStartAction = null;
-    const { origin, restorePlayMode: restore, stash, queueRevision } = get();
+    const { origin, restorePlayMode: restore, stash, queueRevision, queueClaimed } = get();
     const acceptedAction = accountQueueActionTicket;
     accountQueueActionTicket = null;
     set({
+      origin: useRecommendationSourceStore.getState().fm.origin,
       active: false,
       queueClaimed: false,
       restorePlayMode: null,
       stash: null,
+      restoring: false,
       loading: false,
+      advancing: false,
       error: null,
       exhausted: false,
       seed: null,
       account: null,
+      accountSelection: undefined,
       accountCursor: undefined,
       queueRevision: null,
       receivedCount: 0,
@@ -503,6 +593,8 @@ export const useRadioStore = create<RadioStore>((set, get) => ({
       retryAt: 0,
       usedKeys: new Set(),
     });
+    // 用户停止 FM / 队列让位：清除续播标记，下次启动不再自动进 FM
+    writeResumeFlag(false);
     if (restore !== null) {
       // 把 FM 期间借走的播放模式还给用户：停 FM 只停「继续推歌」，
       // 不该顺手把「随机播放」这种个人设置也一起改掉
@@ -511,16 +603,18 @@ export const useRadioStore = create<RadioStore>((set, get) => ({
       });
     }
     // 用户点「停止 FM」= 退出 FM：把进入前那份播放列表原样放回去
-    if (restoreOriginal && stash !== null) {
-      if (origin === "account") {
-        if (acceptedAction === null || !isPlayActionCurrent(acceptedAction) || queueRevision === null) return;
+    if (restoreOriginal && queueClaimed) {
+      const original = stash ?? { queue: [], index: 0, positionMs: 0, playing: false };
+      if (origin === "account" &&
+        (acceptedAction === null || !isPlayActionCurrent(acceptedAction) || queueRevision === null)) return;
+      if (queueRevision !== null) {
         const stoppedSession = radioSession;
         const abortController = new AbortController();
         pendingRestoreAbort = abortController;
         // Native qualifies reservation without replacing pending B, then compares
         // this original owner again in the actual replacement commit. Never release
         // and read back a newer owner as permission to resurrect the stash.
-        void restoreStash(stash, set, {
+        void restoreStash(original, set, {
           revision: queueRevision,
           isCurrent: () => stoppedSession === radioSession && !abortController.signal.aborted,
           signal: abortController.signal,
@@ -529,7 +623,84 @@ export const useRadioStore = create<RadioStore>((set, get) => ({
         });
         return;
       }
-      void restoreStash(stash, set);
+      void restoreStash(original, set);
+    }
+  },
+
+  changeSelection: async (requested) => {
+    if (get().loading) return;
+    const source = useRecommendationSourceStore.getState().fm;
+    if (source.origin !== "account") return;
+    const options = useSourceRegistryStore.getState().sources.find(item => item.id === source.sourceId)?.accountFmOptions;
+    const selection = resolveAccountFmSelection(options, requested);
+    if (!selection) return;
+    const state = get();
+    if (!state.active || !state.queueClaimed) {
+      saveAccountFmSelection(source.sourceId, selection);
+      set({ selectionRevision: state.selectionRevision + 1 });
+      return;
+    }
+    const account = state.account;
+    const expectedRevision = state.queueRevision;
+    const ownerTicket = capturePlayActionGeneration();
+    if (!account || account.sourceId !== source.sourceId || expectedRevision === null ||
+      !accountRecommendationContextIsCurrent(account) || !isPlayActionCurrent(ownerTicket) ||
+      !queueBelongsToRadio(usePlayerStore.getState().queue, state.usedKeys)) { get().stop(false); return; }
+    const selected = resolveAccountFmSelection(account.accountFmOptions, requested);
+    if (!selected || (selected.mode === state.accountSelection?.mode && selected.scene === state.accountSelection?.scene)) return;
+    const session = radioSession;
+    const controller = new AbortController();
+    pendingStartAbort = controller;
+    let action: PreparedPlayAction | null = null;
+    let reserving = false;
+    let consumed = false;
+    let commitAttempted = false;
+    const current = (): boolean => session === radioSession && !controller.signal.aborted && get().active && get().queueClaimed &&
+      get().account === account && get().queueRevision === expectedRevision && accountRecommendationContextIsCurrent(account) &&
+      queueBelongsToRadio(usePlayerStore.getState().queue, state.usedKeys) &&
+      (reserving ? !action || consumed || isPreparedPlayActionCurrent(action) : isPlayActionCurrent(ownerTicket));
+    set({ loading: true, error: null });
+    try {
+      const pulled = await pullAccountRadioBatch(account, new Set(), current, undefined, selected);
+      if (!pulled || !current()) return;
+      const { page, batch } = pulled;
+      if (!batch.length) { set({ error: translate("tools.fm.platformEmpty") }); return; }
+      // Fetch failures leave the accepted queue's action current. Reserve only after
+      // proving that no newer playback action or queue has superseded its owner.
+      reserving = true;
+      action = await reservePlayAction(expectedRevision);
+      if (!action || !current()) { if (session === radioSession) get().stop(false); return; }
+      pendingStartAction = action;
+      const dependency = Promise.resolve();
+      if (!bindPreparedPlayDependency(action, dependency)) return;
+      consumed = true;
+      commitAttempted = true;
+      const receipt = await usePlayerStore.getState().playQueue(batch, 0, dependency,
+        () => session === radioSession && !controller.signal.aborted && get().account === account &&
+          accountRecommendationContextIsCurrent(account) && get().queueRevision === expectedRevision &&
+          queueBelongsToRadio(usePlayerStore.getState().queue, state.usedKeys), controller.signal, expectedRevision);
+      if (session !== radioSession || !accountRecommendationContextIsCurrent(account)) return;
+      if (!isPlayActionCurrent(receipt.ticket)) { get().stop(false); return; }
+      if (!receipt.applied || !Number.isSafeInteger(receipt.queueRevision) || (receipt.queueRevision ?? 0) < 1) { get().stop(false); return; }
+      accountQueueActionTicket = receipt.ticket;
+      const usedKeys = new Set<string>();
+      markUsed(usedKeys, batch);
+      saveAccountFmSelection(source.sourceId, selected);
+      set({ accountSelection: selected, selectionRevision: state.selectionRevision + 1, usedKeys,
+        receivedCount: batch.length, accountCursor: page.cursor, queueRevision: receipt.queueRevision,
+        exhausted: page.exhausted, accountFailureCount: 0, retryAt: 0 });
+    } catch (error) {
+      if (session === radioSession && current()) {
+        if (commitAttempted) get().stop(false);
+        set({ error: safeAccountRecommendationError(error).message });
+      }
+    } finally {
+      if (pendingStartAction === action) pendingStartAction = null;
+      if (pendingStartAbort === controller) pendingStartAbort = null;
+      if (action && !consumed) abandonPreparedPlayAction(action);
+      if (session === radioSession && (!accountRecommendationContextIsCurrent(account) ||
+        (!consumed && !current()))) get().stop(false);
+      if (session === radioSession) set({ loading: false });
     }
   },
 
@@ -539,116 +710,177 @@ export const useRadioStore = create<RadioStore>((set, get) => ({
     // 口味变了下一批就该按新口味排；已经在队列里的歌不动（不打断正在听的东西）
   },
 
-  refill: async (count = RADIO_BATCH) => {
-    const state = get();
-    if (!state.active || !state.queueClaimed || state.loading || state.exhausted) return;
-    if (state.origin === "account") {
-      const account = state.account;
-      const expectedRevision = state.queueRevision;
-      if (!account || !accountRecommendationContextIsCurrent(account) || expectedRevision === null || !Number.isSafeInteger(expectedRevision) || expectedRevision < 1) {
-        get().stop(false);
-        return;
-      }
-      if (!queueBelongsToRadio(usePlayerStore.getState().queue, state.usedKeys)) {
-        get().stop(false);
-        return;
-      }
-      if (Date.now() < state.retryAt) return;
-      const session = radioSession;
-      const controller = new AbortController();
-      pendingAppendAbort?.abort();
-      pendingAppendAbort = controller;
-      const current = (): boolean => session === radioSession && !controller.signal.aborted && get().active && get().queueClaimed &&
-        get().account === account && get().queueRevision === expectedRevision && accountRecommendationContextIsCurrent(account);
-      set({ loading: true, error: null });
-      let appendAttempted = false;
-      try {
-        const pulled = await pullAccountRadioBatch(account, state.usedKeys, current, state.accountCursor);
-        if (!pulled || !current()) return;
-        const { page, batch } = pulled;
-        if (batch.length === 0) {
-          // Empty/duplicate pulls cannot commit a cursor without an accepted queue mutation.
-          set({ exhausted: true });
+  refill: (count = RADIO_BATCH) => {
+    // A skip at the tail joins background supply instead of returning early on
+    // `loading`. The session tag prevents an old request from blocking a new FM.
+    if (pendingRefill?.session === radioSession) return pendingRefill.task;
+    const session = radioSession;
+    const task = (async () => {
+      const state = get();
+      if (!state.active || !state.queueClaimed || state.loading || state.exhausted) return;
+      if (state.origin === "account") {
+        const account = state.account;
+        const expectedRevision = state.queueRevision;
+        if (!account || !accountRecommendationContextIsCurrent(account) || expectedRevision === null || !Number.isSafeInteger(expectedRevision) || expectedRevision < 1) {
+          get().stop(false);
           return;
         }
-        // The native compare-and-append is the authority even if the UI mirror is still old.
         if (!queueBelongsToRadio(usePlayerStore.getState().queue, state.usedKeys)) {
           get().stop(false);
           return;
         }
-        appendAttempted = true;
-        const receipt = await ipc.queueAppendIfCurrent(batch, expectedRevision, controller.signal);
-        if (!current()) return;
-        if (!receipt.applied || !Number.isSafeInteger(receipt.queueRevision) || receipt.queueRevision <= expectedRevision) {
-          get().stop(false);
-          return;
+        if (Date.now() < state.retryAt) return;
+        const session = radioSession;
+        const controller = new AbortController();
+        pendingAppendAbort?.abort();
+        pendingAppendAbort = controller;
+        const current = (): boolean => session === radioSession && !controller.signal.aborted && get().active && get().queueClaimed &&
+          get().account === account && get().queueRevision === expectedRevision && accountRecommendationContextIsCurrent(account);
+        set({ loading: true, error: null });
+        let appendAttempted = false;
+        try {
+          const pulled = await pullAccountRadioBatch(account, state.usedKeys, current, state.accountCursor, state.accountSelection);
+          if (!pulled || !current()) return;
+          const { page, batch } = pulled;
+          if (batch.length === 0) {
+            // Empty/duplicate pulls cannot commit a cursor without an accepted queue mutation.
+            set({ exhausted: true });
+            return;
+          }
+          // The native compare-and-append is the authority even if the UI mirror is still old.
+          if (!queueBelongsToRadio(usePlayerStore.getState().queue, state.usedKeys)) {
+            get().stop(false);
+            return;
+          }
+          appendAttempted = true;
+          const receipt = await ipc.queueAppendIfCurrent(batch, expectedRevision, controller.signal);
+          if (!current()) return;
+          if (!receipt.applied || !Number.isSafeInteger(receipt.queueRevision) || receipt.queueRevision <= expectedRevision) {
+            get().stop(false);
+            return;
+          }
+          const usedKeys = new Set(state.usedKeys);
+          markUsed(usedKeys, batch);
+          set({ usedKeys, receivedCount: state.receivedCount + batch.length, queueRevision: receipt.queueRevision,
+            accountCursor: page.cursor, exhausted: page.exhausted, accountFailureCount: 0, retryAt: 0 });
+        } catch (error) {
+          if (!current()) return;
+          if (appendAttempted) {
+            get().stop(false);
+            set({ error: "无法验证本次队列追加回执，FM 已停止；请重新开始收听。" });
+            return;
+          }
+          const failure = safeAccountRecommendationError(error);
+          const failures = state.accountFailureCount + 1;
+          const transient = failure.code === "NETWORK" || failure.code === "RATE_LIMIT" || failure.code === "UPSTREAM";
+          if (!transient || failures >= 3) {
+            get().stop(false);
+            set({ error: failure.message });
+          } else {
+            const delay = Math.min(60_000, 5_000 * 2 ** (failures - 1));
+            set({ error: failure.message, accountFailureCount: failures, retryAt: Date.now() + delay });
+          }
+        } finally {
+          if (pendingAppendAbort === controller) pendingAppendAbort = null;
+          if (session === radioSession && (get().account !== account || !accountRecommendationContextIsCurrent(account))) get().stop(false);
+          if (session === radioSession) set({ loading: false });
         }
-        const usedKeys = new Set(state.usedKeys);
-        markUsed(usedKeys, batch);
-        set({ usedKeys, receivedCount: state.receivedCount + batch.length, queueRevision: receipt.queueRevision,
-          accountCursor: page.cursor, exhausted: page.exhausted, accountFailureCount: 0, retryAt: 0 });
-      } catch (error) {
-        if (!current()) return;
-        if (appendAttempted) {
-          get().stop(false);
-          set({ error: "无法验证本次队列追加回执，FM 已停止；请重新开始收听。" });
-          return;
-        }
-        const failure = safeAccountRecommendationError(error);
-        const failures = state.accountFailureCount + 1;
-        const transient = failure.code === "NETWORK" || failure.code === "RATE_LIMIT" || failure.code === "UPSTREAM";
-        if (!transient || failures >= 3) {
-          get().stop(false);
-          set({ error: failure.message });
-        } else {
-          const delay = Math.min(60_000, 5_000 * 2 ** (failures - 1));
-          set({ error: failure.message, accountFailureCount: failures, retryAt: Date.now() + delay });
-        }
-      } finally {
-        if (pendingAppendAbort === controller) pendingAppendAbort = null;
-        if (session === radioSession && (get().account !== account || !accountRecommendationContextIsCurrent(account))) get().stop(false);
-        if (session === radioSession) set({ loading: false });
-      }
-      return;
-    }
-    if (!state.profile) return;
-    const session = radioSession;
-    const current = (): boolean => session === radioSession && get().active && get().queueClaimed && useRecommendationSourceStore.getState().fm.origin === "app";
-    // 队列被换走（双击别的歌单/清空队列/插了外曲）：FM 让位，绝不往别人的队列里追加。
-    // 传 false：这是用户自己的选择，不要把我们抄下来的旧列表抢回去。
-    if (!queueBelongsToRadio(usePlayerStore.getState().queue, state.usedKeys)) {
-      get().stop(false);
-      return;
-    }
-    set({ loading: true });
-    try {
-      const batch = buildRadioBatch({
-        pool: state.pool,
-        profile: state.profile,
-        taste: state.taste,
-        usedKeys: state.usedKeys,
-        disliked: state.disliked,
-        playedKeys: state.playedKeys,
-        savedKeys: state.savedKeys,
-        quality: state.quality,
-        count,
-        // 变体种子：同一次会话里同样一批候选也要能"换一批"
-        variant: `${Date.now()}`,
-      });
-      if (batch.length === 0) {
-        set({ loading: false, exhausted: true });
         return;
       }
+      if (!state.profile) return;
+      const session = radioSession;
+      const current = (): boolean => session === radioSession && get().active && get().queueClaimed && useRecommendationSourceStore.getState().fm.origin === "app";
+      // 队列被换走（双击别的歌单/清空队列/插了外曲）：FM 让位，绝不往别人的队列里追加。
+      // 传 false：这是用户自己的选择，不要把我们抄下来的旧列表抢回去。
+      if (!queueBelongsToRadio(usePlayerStore.getState().queue, state.usedKeys)) {
+        get().stop(false);
+        return;
+      }
+      set({ loading: true });
+      try {
+        const batch = buildRadioBatch({
+          pool: state.pool,
+          profile: state.profile,
+          taste: state.taste,
+          usedKeys: state.usedKeys,
+          disliked: state.disliked,
+          playedKeys: state.playedKeys,
+          savedKeys: state.savedKeys,
+          quality: state.quality,
+          count,
+          // 变体种子：同一次会话里同样一批候选也要能"换一批"
+          variant: `${Date.now()}`,
+        });
+        if (batch.length === 0) {
+          set({ loading: false, exhausted: true });
+          return;
+        }
+        if (!current()) return;
+        const revision = state.queueRevision;
+        let queueRevision = revision;
+        if (revision !== null) {
+          const receipt = await ipc.queueAppendIfCurrent(batch, revision);
+          if (!current()) return;
+          if (!receipt.applied || receipt.queueRevision <= revision) { get().stop(false); return; }
+          queueRevision = receipt.queueRevision;
+        } else await ipc.queueAppend(batch);
+        if (!current()) return;
+        const usedKeys = new Set(get().usedKeys);
+        markUsed(usedKeys, batch);
+        set({ usedKeys, queueRevision });
+      } catch (err) {
+        if (current()) set({ error: errMsg(err) });
+      } finally {
+        if (current()) set({ loading: false });
+      }
+    })();
+    const pending = { session, task };
+    pendingRefill = pending;
+    const clear = (): void => { if (pendingRefill === pending) pendingRefill = null; };
+    void task.then(clear, clear);
+    return task;
+  },
+
+  next: async () => {
+    const state = get();
+    if (!state.active || !state.queueClaimed || state.advancing) return;
+    const session = radioSession;
+    const intent = capturePlayActionGeneration();
+    const pause = capturePauseGeneration();
+    const before = usePlayerStore.getState();
+    const index = before.queueIndex;
+    const track = index === null ? undefined : before.queue[index];
+    const current = (): boolean => session === radioSession && isPlayActionCurrent(intent) && pause === capturePauseGeneration() && get().active && get().queueClaimed;
+    const sameTrack = (player: ReturnType<typeof usePlayerStore.getState>): boolean => {
+      const latest = player.queue[player.queueIndex ?? -1];
+      return player.queueIndex === index && !!track && !!latest && trackKey(track) === trackKey(latest);
+    };
+    set({ advancing: true });
+    try {
+      // The Native queue event may precede an append receipt. Join that receipt
+      // before deciding that its new tracks belong to another queue.
+      if (!queueBelongsToRadio(before.queue, state.usedKeys) && pendingRefill?.session === session) {
+        await pendingRefill.task;
+      }
       if (!current()) return;
-      await ipc.queueAppend(batch);
+      const player = usePlayerStore.getState();
+      if (!queueBelongsToRadio(player.queue, get().usedKeys)) { get().stop(false); return; }
+      if (!sameTrack(player)) return;
+      if ((index ?? -1) >= player.queue.length - 1 && !get().exhausted) await get().refill();
       if (!current()) return;
-      const usedKeys = new Set(get().usedKeys);
-      markUsed(usedKeys, batch);
-      set({ usedKeys });
-    } catch (err) {
-      if (current()) set({ error: errMsg(err) });
+      const latest = usePlayerStore.getState();
+      if (!queueBelongsToRadio(latest.queue, get().usedKeys)) { get().stop(false); return; }
+      if (!sameTrack(latest)) return;
+      if (index === null || index >= latest.queue.length - 1) {
+        set({ error: get().loading ? translate("tools.fm.preparingNext") : translate("tools.fm.noMore") });
+        return;
+      }
+      set({ error: null });
+      await latest.nextTrack(true);
+    } catch (error) {
+      if (session === radioSession) set({ error: errMsg(error) });
     } finally {
-      if (current()) set({ loading: false });
+      if (session === radioSession) set({ advancing: false });
     }
   },
 
@@ -674,9 +906,9 @@ export const useRadioStore = create<RadioStore>((set, get) => ({
       return trackKey(item) === badKey;
     });
     set({ disliked });
-    void usePlayerStore.getState().nextTrack().catch(() => {
-      // 切歌失败不把 rejection 悬空（引擎侧已记日志）；FM 状态不受影响
-    });
+    const player = usePlayerStore.getState();
+    const currentTrack = player.queue[player.queueIndex ?? -1];
+    if (currentTrack && trackKey(currentTrack) === badKey) await get().next();
     if (state.active && !state.exhausted) await get().refill(1);
   },
 
@@ -689,7 +921,7 @@ export const useRadioStore = create<RadioStore>((set, get) => ({
     // An account append can update the Native mirror before its receipt commits
     // usedKeys/cursor. Let that receipt settle ownership; Native still compares
     // the expected revision, and auth/provider revocation cancels immediately.
-    if (state.origin === "account" && state.loading) return;
+    if (state.loading) return;
     const player = usePlayerStore.getState();
     if (!queueBelongsToRadio(player.queue, state.usedKeys)) {
       // 同上：让位退出不还原原列表
@@ -709,11 +941,75 @@ export const useRadioStore = create<RadioStore>((set, get) => ({
   },
 }));
 
+useRadioStore.subscribe((state, previous) => {
+  if (!state.active || !state.queueClaimed || (state.usedKeys === previous.usedKeys
+    && state.exhausted === previous.exhausted && state.taste === previous.taste && previous.queueClaimed)) return;
+  if (state.origin === "account" && (!state.account || state.queueRevision === null)) return;
+  const owner = state.account;
+  writeLiveFmSession({
+    usedKeys: [...state.usedKeys], queueRevision: state.queueRevision, taste: state.taste, exhausted: state.exhausted, restorePlayMode: state.restorePlayMode,
+    account: state.origin === "account" && owner && state.queueRevision !== null ? {
+      sourceId: owner.sourceId, accountId: owner.accountId, accountSession: owner.accountSession,
+      packVersion: owner.packVersion, cursor: state.accountCursor, receivedCount: state.receivedCount,
+    } : null,
+  });
+});
+
+export async function reconnectLiveFm(stillMounted: () => boolean): Promise<void> {
+  const saved = readLiveFmSession();
+  const session = radioSession;
+  const current = (): boolean => stillMounted() && session === radioSession && readResumeFlag()
+    && !useRadioStore.getState().active && !useRadioStore.getState().loading;
+  if (!current()) return;
+  if (!saved || saved.queueRevision === null) { writeResumeFlag(false); return; }
+  const usedKeys = new Set(saved.usedKeys);
+  const ownsMirror = (): boolean => queueBelongsToRadio(usePlayerStore.getState().queue, usedKeys);
+  if (!ownsMirror()) { writeResumeFlag(false); return; }
+  await useRecommendationSourceStore.getState().load();
+  if (!current()) return;
+  const selection = useRecommendationSourceStore.getState().fm;
+  const sameNativeQueue = async (): Promise<boolean> => {
+    const queue = await ipc.getQueue();
+    if (!current()) return false;
+    if (queue.queueRevision !== saved.queueRevision || !ownsMirror() || !queueBelongsToRadio(queue.tracks, usedKeys)) {
+      if (queue.queueRevision !== undefined) writeResumeFlag(false);
+      return false;
+    }
+    return true;
+  };
+  const shared = { active: true, queueClaimed: true, restoring: false, usedKeys, queueRevision: saved.queueRevision, stash: parseResumeStash(readResumeStash()),
+    restorePlayMode: saved.restorePlayMode, taste: saved.taste, exhausted: saved.exhausted };
+  if (saved.account) {
+    const owner = saved.account;
+    if (selection.origin !== "account" || selection.sourceId !== owner.sourceId) { writeResumeFlag(false); return; }
+    const account = await getAccountRecommendationContext("fm");
+    if (!current() || !accountRecommendationContextIsCurrent(account)) return;
+    if (account.accountId !== owner.accountId || account.accountSession !== owner.accountSession
+      || account.packVersion !== owner.packVersion) { writeResumeFlag(false); return; }
+    if (!await sameNativeQueue() || !current() || !ownsMirror() || !accountRecommendationContextIsCurrent(account)) return;
+    accountQueueActionTicket = capturePlayActionGeneration();
+    useRadioStore.setState({ ...shared, origin: "account", account,
+      accountSelection: readAccountFmSelection(account.sourceId, account.accountFmOptions),
+      accountCursor: owner.cursor, receivedCount: owner.receivedCount });
+  } else {
+    if (selection.origin !== "app") { writeResumeFlag(false); return; }
+    const library = await loadRadioLibrary(current);
+    if (!library || !current()) return;
+    if (!await sameNativeQueue() || !current() || !ownsMirror() || useRecommendationSourceStore.getState().fm !== selection) return;
+    useRadioStore.setState({ ...shared, ...library, origin: "app", account: null });
+  }
+}
+
+// Every main-window player.nextTrack entrance shares the FM supply guard.
+registerFmNext(() => {
+  const radio = useRadioStore.getState();
+  return radio.active && radio.queueClaimed ? radio.next() : null;
+});
+
 // Selection changes are explicit relinquishment, not an invitation to restore or auto-start.
 useRecommendationSourceStore.subscribe((state, previous) => {
   if (state.fmRevision === previous.fmRevision) return;
-  const radio = useRadioStore.getState();
-  if (radio.active || radio.loading || pendingRestoreAbort !== null) radio.stop(false);
+  useRadioStore.getState().stop(false);
 });
 
 onAccountRecommendationContextChange((feature) => {

@@ -1,9 +1,9 @@
 import { listen } from "@tauri-apps/api/event";
-import type { Track } from "@/types";
+import type { AccountFmOptions, AccountFmSelection, Track } from "@/types";
 import * as sources from "@/source-scripts";
 import { engineSnapshot, onEnginePhaseChange, queryEngineMeta, type EngineMetaSnapshot } from "@/source-engine/client";
 import { sourceState, SOURCE_META_CHANGED_EVENT, SOURCE_PACK_CHANGED_EVENT } from "@/services/ipc";
-import { prepareSourceMetaAuth, sourceMetaAuthSnapshotIsCurrent, onSourceMetaAuthChange, type SourceMetaAuthSnapshot } from "@/lib/source-auth";
+import { markSourceAuthAccountExpired, prepareSourceMetaAuth, readSourceAuthAccountsSync, sourceMetaAuthSnapshotIsCurrent, onSourceMetaAuthChange, type SourceMetaAuthSnapshot } from "@/lib/source-auth";
 import { useRecommendationSourceStore, type RecommendationFeature } from "@/stores/recommendation-source";
 import { AccountRecommendationError, safeAccountRecommendationError } from "./account-recommendation-error";
 import { sourceEnabled, waitSourcePolicy, SOURCE_POLICY_CHANGED_EVENT } from "./source-policy";
@@ -14,6 +14,7 @@ export interface AccountRecommendationContext extends SourceMetaAuthSnapshot {
   selectionRevision: number;
   engineRevision: number;
   packVersion: string;
+  accountFmOptions?: AccountFmOptions;
 }
 export interface AccountRecommendationPage {
   tracks: Track[];
@@ -117,7 +118,7 @@ export async function getAccountRecommendationContext(feature: RecommendationFea
     const source = registry?.sources.find(item => item.id === selection.sourceId);
     if (source?.accountRecommendations?.[feature] !== true) throw new AccountRecommendationError("UNSUPPORTED");
     const auth = await prepareSourceMetaAuth(selection.sourceId);
-    const context = { ...auth, feature, sourceName: source.name, selectionRevision, ...engine };
+    const context = { ...auth, feature, sourceName: source.name, selectionRevision, ...engine, ...(source.accountFmOptions ? { accountFmOptions: source.accountFmOptions } : {}) };
     if (!accountRecommendationContextIsCurrent(context)) throw new AccountRecommendationError("STALE_CONTEXT");
     return context;
   } catch (error) { throw safeAccountRecommendationError(error); }
@@ -130,11 +131,11 @@ export function accountRecommendationContextIsCurrent(context: AccountRecommenda
 export function assertAccountRecommendationContextCurrent(context: AccountRecommendationContext): void {
   if (!accountRecommendationContextIsCurrent(context)) throw new AccountRecommendationError("STALE_CONTEXT");
 }
-export async function fetchAccountRecommendation(context: AccountRecommendationContext, cursor?: string): Promise<AccountRecommendationPage> {
+export async function fetchAccountRecommendation(context: AccountRecommendationContext, cursor?: string, selection?: AccountFmSelection): Promise<AccountRecommendationPage> {
   try {
     assertAccountRecommendationContextCurrent(context);
     const batch = context.feature === "daily" ? await sources.accountDailySongs(context.sourceId, context.accountId)
-      : await sources.accountFmNext(context.sourceId, context.accountId, cursor);
+      : await sources.accountFmNext(context.sourceId, context.accountId, cursor, selection);
     assertAccountRecommendationContextCurrent(context);
     return { tracks: batch.items.map(item => sources.toAppTrack(item, context.sourceId)), fetchedAt: batch.fetchedAt,
       ...(batch.cursor === undefined ? {} : { cursor: batch.cursor }),
@@ -143,6 +144,10 @@ export async function fetchAccountRecommendation(context: AccountRecommendationC
     // Preserve explicit backend revocation; discard unrelated failures from an old context.
     const safe = safeAccountRecommendationError(error);
     if (safe.code !== "AUTH_CHANGED") assertAccountRecommendationContextCurrent(context);
+    if (safe.code === "AUTH_EXPIRED") {
+      const account = readSourceAuthAccountsSync()[context.sourceId];
+      if (account) await markSourceAuthAccountExpired(context.sourceId, account);
+    }
     throw safe;
   }
 }

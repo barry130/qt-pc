@@ -14,7 +14,7 @@ import { applySkinPrimaryForeground } from "@/hooks/useAppearanceEffect";
  */
 export function useCoverColor(): void {
   const followCoverColor = useAppearanceStore(
-    (s) => s.preference.followCoverColor,
+    (s) => s.preference.uiTheme !== "codex" && s.preference.followCoverColor,
   );
   const picUrl = usePlayerStore((s) => s.state?.track?.picUrl ?? null);
   // 上一轮是否处于「跟随封面」态：离开跟随态时才需要交还 --primary-foreground
