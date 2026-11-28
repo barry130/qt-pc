@@ -20,7 +20,7 @@
 
 2026-11-28 按钮与选择状态统一：以外观页「主题」选择器为基准，所有普通控件共用中性底槽、独立选中表面、轻阴影与主题色文字。`CONTROL_TRACK` / `CONTROL_SURFACE` / `CONTROL_FOCUS` 由 `ui/button.tsx` 统一提供；默认、Codex 和深浅色均使用同一套组件，页面不再复制选中样式。
 
-`Button variant="choice" selected` 承载可选按钮与卡片，`Segmented` 的每个选项直接复用它；原生跨行单选使用 `RadioChoice`，保留 `name`、键盘与表单语义。`IconButton` 和 `Switch` 内部也复用 `Button`，开关用中性轨道、浅色滑块与开启状态点区分状态。普通 `primary` 使用浅表面和主色文字；媒体播放键、收藏状态等保留各自的业务表达，危险操作保留危险色。
+`Button variant="choice" selected` 承载可选按钮与卡片，`Segmented` 的每个选项直接复用它；原生跨行单选使用 `RadioChoice`，保留 `name`、键盘与表单语义。`IconButton` 和 `Switch` 内部也复用 `Button`。开关开启使用实色主色轨道与对比色滑块，关闭使用不透明中性灰轨道与白色滑块；轨道颜色和滑块位置共同表达状态，悬停保持状态颜色。默认、Codex 与深浅色沿用主题令牌，不再仅靠状态点区分开关。普通 `primary` 使用浅表面和主色文字；媒体播放键、收藏状态等保留各自的业务表达，危险操作保留危险色。
 
 外观/播放/下载/网络/AI/数据包设置、账号登录、搜索与歌单筛选、反馈类型、播放风格、音质与倍速菜单、投屏、分享卡片、导入和确认操作均接入公共控件。分段器支持整组与单项禁用，方向键及 Home/End 切换时跳过禁用项；窄容器保持横向滚动，选项标签不互相挤压。原有业务回调、弹窗 60% 限高与内部滚动保持。本次仅人工核对源码并同步已有回归源码，未运行测试、类型检查、构建或界面验收。
 
@@ -80,7 +80,7 @@
 | `Input` / `Textarea` / `Select` / `Checkbox` | 唯一的输入控件 | `controlSize`：`xs` 26px / `sm` 32px / `md` 36px；`Checkbox` 可带 `label`（点文字也能勾） |
 | `FormRow` | 设置项「左标题+说明、右控件」 | 右列已约束 `max-w-[60%]`；设置页里历史名字叫 `SettingRow`（同一实现） |
 | `RadioChoice` | 跨行原生单选 | `label`、`name`、`checked`、`disabled`、`onChange`；选中外观复用 Button choice，焦点落在原生 radio |
-| `Switch` | 开关 | `role="switch"` + `aria-checked`；`label` 用于读屏；中性轨道、滑块位置与开启状态点 |
+| `Switch` | 开关 | `role="switch"` + `aria-checked`；`label` 用于读屏；开启实色主色轨道、关闭不透明中性灰轨道，滑块位置同步区分状态 |
 | `Segmented` | 分段选择 | `role="radiogroup"`；`block` 撑满；`disabled` 禁用整组；选项 `{value,label,title?,disabled?}[]`；方向键和 Home/End 切换可用项 |
 | `DirPicker` / `NumberField` / `ExternalLinkButton`（settings/controls） | 目录选择、数字输入、外链按钮 | 设置页专用，已基于 `Button` / `Input` |
 
