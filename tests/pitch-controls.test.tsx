@@ -19,6 +19,12 @@ const fx: FxState = {
   pitchSemitones: 3,
 };
 
+async function renderSoundSection(): Promise<ReturnType<typeof render>> {
+  let view!: ReturnType<typeof render>;
+  await act(async () => { view = render(<SoundSection />); });
+  return view;
+}
+
 beforeEach(() => {
   native.invoke.mockReset();
   native.listen.mockClear();
@@ -31,7 +37,7 @@ beforeEach(() => {
 
 describe("音效页独立升降调", () => {
   it("回读半音，逐级调节、滑条与恢复原调都立即写入，保持倍速不变", async () => {
-    render(<SoundSection />);
+    await renderSoundSection();
     const slider = await screen.findByRole("slider", { name: "升降调（半音）" });
     expect((slider as HTMLInputElement).value).toBe("3");
     fireEvent.click(screen.getByRole("button", { name: "升高一个半音" }));
@@ -57,7 +63,7 @@ describe("音效页独立升降调", () => {
       if (command === "set_pitch") { saved = args?.semitones ?? saved; return Promise.resolve(saved); }
       return Promise.resolve();
     });
-    const view = render(<SoundSection />);
+    const view = await renderSoundSection();
     const slider = await screen.findByRole("slider", { name: "升降调（半音）" });
     fireEvent.change(slider, { target: { value: "4" } });
     fireEvent.change(slider, { target: { value: "6" } });
@@ -70,7 +76,7 @@ describe("音效页独立升降调", () => {
     expect(native.invoke.mock.calls.filter(([command]) => command === "set_pitch")).toEqual([
       ["set_pitch", { semitones: 4 }], ["set_pitch", { semitones: -7 }],
     ]);
-    render(<SoundSection />);
+    await renderSoundSection();
     const restored = await screen.findByRole("slider", { name: "升降调（半音）" });
     expect((restored as HTMLInputElement).value).toBe("-7");
   });
@@ -81,7 +87,7 @@ describe("音效页独立升降调", () => {
       if (command === "set_pitch" && args?.semitones === 4) return Promise.reject(new Error("pitch-save-failed"));
       return original?.(command, args);
     });
-    render(<SoundSection />);
+    await renderSoundSection();
     const slider = await screen.findByRole("slider", { name: "升降调（半音）" });
     fireEvent.change(slider, { target: { value: "4" } });
     await waitFor(() => expect((slider as HTMLInputElement).value).toBe("3"));
@@ -99,14 +105,18 @@ describe("音效页独立升降调", () => {
       if (command === "set_pitch") return new Promise<number>((resolve) => { resolveWrite = resolve; });
       return original?.(command, args);
     });
-    render(<SoundSection />);
+    await renderSoundSection();
     const slider = await screen.findByRole("slider", { name: "升降调（半音）" });
-    fireEvent.change(slider, { target: { value: "7" } });
+    expect((slider as HTMLInputElement).value).toBe("3");
+    await act(async () => { fireEvent.change(slider, { target: { value: "7" } }); });
+    expect(native.invoke).toHaveBeenCalledWith("set_pitch", { semitones: 7 });
+    expect(usePitchStore.getState().saving).toBe(true);
+    expect((slider as HTMLInputElement).value).toBe("7");
     const subscriptions = native.listen.mock.calls as unknown as Array<[string, (event: { payload: number }) => void]>;
     const subscription = subscriptions.find(([event]) => event === "pitch-changed");
     const callback = subscription?.[1];
     expect(callback).toBeDefined();
-    act(() => callback?.({ payload: -4 }));
+    await act(async () => { callback?.({ payload: -4 }); });
     expect((slider as HTMLInputElement).value).toBe("7");
     await act(async () => { resolveWrite(7); });
     await waitFor(() => expect((slider as HTMLInputElement).value).toBe("-4"));
