@@ -7555,10 +7555,11 @@ mod command_channel_tests {
         assert!(loading.is_paused());
         for _ in 0..64 { assert_eq!(output.next(), Some(0.0)); }
 
-        player.clear();
         player.append(engine.bind_source(loading.clone(), Box::new(rodio::source::SineWave::new(880.0)),
             0, engine.fx().clone(), Instant::now(), None));
         assert!(engine.complete_source_mount(&loading));
+        assert!(!current.is_live());
+        assert!(loading.is_paused());
         assert!(engine.publish_source_state(&loading, late_snapshot));
         player.play();
         for _ in 0..64 { assert_eq!(output.next(), Some(0.0)); }

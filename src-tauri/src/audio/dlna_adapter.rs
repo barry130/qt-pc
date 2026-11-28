@@ -1103,6 +1103,13 @@ mod tests {
     }
 
     fn scripted_renderer(steps: Vec<SoapStep>) -> (tauri::Url, std::thread::JoinHandle<Vec<String>>) {
+        scripted_renderer_with_shutdown(steps, None)
+    }
+
+    fn scripted_renderer_with_shutdown(
+        steps: Vec<SoapStep>,
+        shutdown: Option<std::sync::mpsc::Receiver<()>>,
+    ) -> (tauri::Url, std::thread::JoinHandle<Vec<String>>) {
         use std::io::{BufRead, BufReader, Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
@@ -1110,12 +1117,19 @@ mod tests {
         let renderer = std::thread::spawn(move || {
             let mut requests = Vec::new();
             let mut current_uri = String::new();
-            for (action, status, payload) in steps {
+            let repeated = shutdown.as_ref().and_then(|_| steps.last().cloned());
+            let mut steps = steps.into_iter();
+            while let Some((action, status, payload)) = steps.next().or_else(|| repeated.clone()) {
                 let started = Instant::now();
                 let mut socket = loop {
                     match listener.accept() {
                         Ok((socket, _)) => break socket,
                         Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                            if shutdown.as_ref().is_some_and(|signal| !matches!(
+                                signal.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)
+                            )) {
+                                return requests;
+                            }
                             assert!(started.elapsed() < Duration::from_secs(5), "missing {action}");
                             std::thread::sleep(Duration::from_millis(5));
                         }
@@ -1217,14 +1231,21 @@ mod tests {
         let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/self-authored-silence.wav");
         let song = track(fixture.to_str().unwrap());
-        let mut steps = vec![soap_ok("Stop", "")];
-        steps.extend((0..12).map(|_| transport_state("TRANSITIONING")));
-        let (url, renderer) = scripted_renderer(steps);
+        let (shutdown, finished) = std::sync::mpsc::channel();
+        let (url, renderer) = scripted_renderer_with_shutdown(
+            vec![soap_ok("Stop", ""), transport_state("TRANSITIONING")],
+            Some(finished),
+        );
         let (connection, _run) = dlna::loopback_test_connection(true, url);
         connection.begin_load(1, true);
         let result = connection.load(1, PlaySource::Local { path: song.id.clone() }, &song, 0);
-        assert!(matches!(result, Err(message) if message.contains("尚未停止旧曲")));
+        drop(shutdown);
         let requests = renderer.join().unwrap();
+        assert!(matches!(&result, Err(message) if message.contains("尚未停止旧曲")),
+            "unexpected load error: {:?}", result.as_ref().err());
+        assert_eq!(requests.iter().filter(|body| body.contains("<u:Stop ")).count(), 1);
+        let polls = requests.iter().filter(|body| body.contains("<u:GetTransportInfo ")).count();
+        assert!((1..=12).contains(&polls));
         assert!(!requests.iter().any(|body| body.contains("<u:SetAVTransportURI ")));
         assert!(!requests.iter().any(|body| body.contains("<u:Play ")));
     }
