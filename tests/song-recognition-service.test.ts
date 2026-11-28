@@ -14,6 +14,7 @@ describe("识曲音频来源错误边界", () => {
     const failure = await recognizeSong("playback-session", "playback").catch((error: unknown) => error);
     expect(failure).toBeInstanceOf(PlaybackAudioUnavailableError);
     expect(failure).toHaveProperty("message", "没有采集到播放声音");
+    expect((failure as Error).cause).toBe(nativeError);
     expect(invoke).toHaveBeenCalledWith("recognize_song", {
       requestId: "playback-session", source: "playback", samples: null,
     });
@@ -31,6 +32,7 @@ describe("识曲音频来源错误边界", () => {
     expect(failure).toBeInstanceOf(Error);
     expect(failure).not.toBeInstanceOf(PlaybackAudioUnavailableError);
     expect(failure).toHaveProperty("message", nativeError instanceof Error ? nativeError.message : nativeError);
+    expect((failure as Error).cause).toBe(nativeError);
   });
 
   it("无匹配保持空结果，取消操作使用传入的会话标识", async () => {

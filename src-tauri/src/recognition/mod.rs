@@ -110,7 +110,7 @@ where
     Lookup: FnMut(String, u32) -> Response,
     Response: std::future::Future<Output = Result<Option<RecognizedSong>, String>>,
 {
-    let mut segments = vec![0..samples.len()];
+    let mut segments = Vec::from_iter(std::iter::once(0..samples.len()));
     if samples.len() >= 16000 * 10 {
         segments.push(samples.len() - 16000 * 8..samples.len());
         segments.push(0..16000 * 8);

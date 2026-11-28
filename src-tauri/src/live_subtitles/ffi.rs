@@ -343,7 +343,7 @@ impl SenseVoiceFfi {
                 // 关键：依赖（onnxruntime.dll 等）从 DLL 所在目录解析，而不是
                 // 仅搜索进程目录 —— 避免半载入（lead 审阅点）。
                 let os = OsLibrary::load_with_flags(
-                    &lib_path,
+                    lib_path,
                     LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS,
                 )
                 .map_err(|e| format!("加载 SenseVoice 运行库失败（{}）：{e}", lib_path.display()))?;
@@ -351,7 +351,7 @@ impl SenseVoiceFfi {
             }
             #[cfg(not(target_os = "windows"))]
             {
-                libloading::Library::new(&lib_path)
+                libloading::Library::new(lib_path)
                     .map_err(|e| format!("加载 SenseVoice 运行库失败（{}）：{e}", lib_path.display()))?
             }
         };

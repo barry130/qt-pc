@@ -20,8 +20,8 @@ export interface RecognizedSong {
 }
 
 export class PlaybackAudioUnavailableError extends Error {
-  constructor(message: string) {
-    super(message);
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
     this.name = "PlaybackAudioUnavailableError";
   }
 }
@@ -34,9 +34,9 @@ export async function recognizeSong(requestId: string, source: "mic" | "playback
     const message = error instanceof Error ? error.message : String(error);
     const unavailablePrefix = "PLAYBACK_AUDIO_UNAVAILABLE:";
     if (message.startsWith(unavailablePrefix)) {
-      throw new PlaybackAudioUnavailableError(message.slice(unavailablePrefix.length));
+      throw new PlaybackAudioUnavailableError(message.slice(unavailablePrefix.length), { cause: error });
     }
-    throw new Error(message);
+    throw new Error(message, { cause: error });
   }
 }
 

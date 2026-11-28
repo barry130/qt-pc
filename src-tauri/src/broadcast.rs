@@ -187,7 +187,7 @@ fn is_stream_url_expired(url: &str) -> bool {
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0);
         let age = current_sec - token_sec;
-        if age > 3600 || age < -600 {
+        if !(-600..=3600).contains(&age) {
             return true;
         }
     }
@@ -328,13 +328,12 @@ fn build_dedicated_lines(
         url: main.clone(),
         is_hls: is_hls_url(&main),
     }];
-    if (high.is_some() || low.is_some()) && play_low.is_some() && play_low.as_deref() != Some(main.as_str()) {
-        let u = play_low.unwrap();
+    if let Some(backup_url) = play_low.filter(|url| (high.is_some() || low.is_some()) && url != &main) {
         lines.push(BroadcastLine {
             line_id: "line-dedicated-backup".into(),
             name: "极速备用".into(),
-            is_hls: is_hls_url(&u),
-            url: u,
+            is_hls: is_hls_url(&backup_url),
+            url: backup_url,
         });
     }
     Some(lines)
@@ -352,10 +351,12 @@ fn normalize_cover(url: &Option<String>) -> Option<String> {
 }
 
 // 云听缓存（TTL 1 小时；电台列表以 categoryId+provinceCode 为键）
-static YT_CATEGORIES: OnceLock<Mutex<Option<(Instant, Vec<BroadcastCategory>)>>> = OnceLock::new();
-static YT_PROVINCES: OnceLock<Mutex<Option<(Instant, Vec<BroadcastProvince>)>>> = OnceLock::new();
-static YT_STATIONS: OnceLock<Mutex<HashMap<(i64, i64), (Instant, Vec<BroadcastStation>)>>> =
-    OnceLock::new();
+type YtListCache<Item> = OnceLock<Mutex<Option<(Instant, Vec<Item>)>>>;
+type YtStationCache = HashMap<(i64, i64), (Instant, Vec<BroadcastStation>)>;
+
+static YT_CATEGORIES: YtListCache<BroadcastCategory> = OnceLock::new();
+static YT_PROVINCES: YtListCache<BroadcastProvince> = OnceLock::new();
+static YT_STATIONS: OnceLock<Mutex<YtStationCache>> = OnceLock::new();
 
 fn province_label(code: i64) -> String {
     if code == 0 {
