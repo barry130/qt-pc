@@ -433,6 +433,9 @@ fn content_range(raw: &str) -> Option<(u64, u64, u64)> {
 
 fn serve(server: &Server, stream: &mut TcpStream) -> Result<(), String> {
     stream
+        .set_nonblocking(false)
+        .map_err(|error| error.to_string())?;
+    stream
         .set_read_timeout(Some(Duration::from_secs(8)))
         .map_err(|error| error.to_string())?;
     stream
@@ -768,6 +771,37 @@ mod tests {
         server.stop();
         run.finish().expect("owned media listener and workers join");
         fixture.remove_file(&path);
+    }
+    #[test]
+    fn accepted_media_connection_waits_for_request_bytes() {
+        let fixture = crate::lyric_access::native_fixture::NativeFixture::new("dlna-delayed-request");
+        let path = fixture.file("track.mp3", b"delayed audio");
+        let client = Client::builder().no_proxy().build().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let (server, run) = MediaServer::start_owned_loopback(listener, client).unwrap();
+        let url = server.register(address.ip(), Resource::File(path), "audio/mpeg").unwrap();
+        let target = reqwest::Url::parse(&url).unwrap();
+        let mut stream = TcpStream::connect(address).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        stream.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while server.0.active.load(Ordering::Acquire) == 0 {
+            assert!(std::time::Instant::now() < deadline, "media listener did not retain the pending request");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(server.0.active.load(Ordering::Acquire), 1, "pending request was closed before its headers arrived");
+        write!(stream, "GET {} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n",
+            target.path()).unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        let (headers, body) = response.split_once("\r\n\r\n").unwrap();
+        assert!(headers.starts_with("HTTP/1.1 200 "));
+        assert!(headers.contains("Content-Length: 13\r\n"));
+        assert_eq!(body, "delayed audio");
+        server.stop();
+        run.finish().expect("delayed media request listener and worker join");
     }
     #[test]
     fn signature_detection_does_not_trust_a_signed_url_suffix() {
