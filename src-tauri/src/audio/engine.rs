@@ -9419,8 +9419,16 @@ mod command_channel_tests {
         let read_only = engine.restore_after_load(|| async {
             Err("existing track must not invoke the storage loader".to_string())
         }).await.unwrap();
-        assert_eq!(serde_json::to_value(read_only.unwrap()).unwrap(),
-            serde_json::to_value(restored).unwrap());
+        let read_only_payload = serde_json::to_value(read_only.unwrap()).unwrap();
+        let mut restored_payload = serde_json::to_value(restored).unwrap();
+        assert!(read_only_payload.get("restoredQueueRevision").is_none(),
+            "reading the existing session must not claim a new startup restore");
+        assert_eq!(
+            restored_payload.as_object_mut().unwrap().remove("restoredQueueRevision"),
+            Some(serde_json::json!(engine.queue_snapshot().revision())),
+            "the startup receipt must identify its committed queue",
+        );
+        assert_eq!(read_only_payload, restored_payload);
 
         let (held_engine, held_inbox) = AudioEngine::command_channel();
         let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
