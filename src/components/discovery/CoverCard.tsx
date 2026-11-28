@@ -44,11 +44,11 @@ function CoverCardInner<T>(props: CoverCardProps<T>): React.JSX.Element {
       // row：w-32 shrink-0 与「新歌速递」的 TrackCard 同宽，行内不参与压缩。
       // active:scale 是按压反馈（80-150ms、不改布局边界）
       className={cn(
-        "group block text-left transition-transform duration-fast active:scale-[0.98]",
+        "group block rounded-lg text-left transition-transform duration-fast focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background motion-safe:active:scale-[0.98]",
         layout === "row" ? "w-32 shrink-0 snap-start" : "w-full",
       )}
     >
-      <div className="relative aspect-square w-full overflow-hidden rounded-xl shadow-surface ring-1 ring-inset ring-foreground/10 transition-shadow duration-base group-hover:shadow-raised">
+      <div className="relative aspect-square w-full overflow-hidden rounded-lg ring-1 ring-inset ring-foreground/5">
         {cover && !loadFailed ? (
           <img
             src={cover}
@@ -68,7 +68,7 @@ function CoverCardInner<T>(props: CoverCardProps<T>): React.JSX.Element {
         )}
         {/* 悬停：渐变遮罩 + 播放按钮 */}
         <div className="absolute inset-0 flex items-end justify-end bg-gradient-to-t from-black/45 via-transparent to-transparent p-3 opacity-0 transition-opacity duration-base group-hover:opacity-100">
-          <span className="flex h-10 w-10 translate-y-1 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-lg transition-transform duration-base group-hover:translate-y-0">
+          <span className="flex h-10 w-10 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-surface transition-transform duration-base motion-safe:translate-y-1 motion-safe:group-hover:translate-y-0">
             <Play className="h-4 w-4 fill-current" />
           </span>
         </div>
@@ -77,7 +77,7 @@ function CoverCardInner<T>(props: CoverCardProps<T>): React.JSX.Element {
           两行卡片同宽同构却差 2px 字号会被看成没对齐的 bug */}
       <div
         className={cn(
-          "mt-2 truncate font-medium",
+          "mt-2.5 truncate font-medium leading-relaxed",
           layout === "row" ? "text-xs" : "text-sm",
         )}
       >
@@ -115,7 +115,7 @@ export const CoverCard = memo(CoverCardInner) as typeof CoverCardInner;
  */
 /** 目标卡片宽度（px）与间隙：128 与「新歌速递」的横滚卡片同宽 */
 const TARGET_CARD_W = 128;
-const GAP = 12;
+const GAP = 16;
 
 export function CoverGrid(props: {
   children: React.ReactNode;
@@ -154,8 +154,8 @@ export function SectionTitle(props: {
   action?: React.ReactNode;
 }): React.JSX.Element {
   return (
-    <div className="mb-4 flex items-baseline justify-between">
-      <h2 className="text-xl font-bold tracking-tight">{props.title}</h2>
+    <div className="mb-4 flex items-center justify-between gap-4">
+      <h2 className="min-w-0 text-lg font-semibold tracking-tight">{props.title}</h2>
       {props.action}
     </div>
   );

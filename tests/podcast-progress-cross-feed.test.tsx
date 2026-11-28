@@ -28,8 +28,15 @@ vi.mock("@/services/ipc", () => mocks);
 
 import { usePlayerStore } from "@/stores/player";
 import type { PlaybackState, PodcastEpisode, PodcastShow, PositionChanged, Track } from "@/types";
-import { PodcastPage } from "@/components/podcast/PodcastPage";
+import { PodcastPage as PodcastLibrary } from "@/components/podcast/PodcastPage";
+import { usePodcastProgress } from "@/hooks/usePodcastProgress";
 import { usePlaybackEvents } from "@/hooks/usePlaybackEvents";
+
+// Production AppShell owns this listener, independently of the selected route.
+function PodcastPage(): React.JSX.Element {
+  usePodcastProgress();
+  return <PodcastLibrary />;
+}
 
 function PlaybackEventsHarness(): React.JSX.Element {
   usePlaybackEvents({ restoreSession: false });

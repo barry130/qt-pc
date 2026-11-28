@@ -4,7 +4,7 @@ import { abandonPreparedPlayAction, bindPreparedPlayDependency, isPreparedPlayAc
 import { SourceTag } from "@/components/common/SourceTag";
 import { findSourceCandidates, peekSourceCandidates } from "@/lib/source-switch";
 import { formatTime } from "@/lib/lrc";
-import { cn } from "@/lib/utils";
+import { Button } from "@/components/ui";
 import type { Track } from "@/types";
 import { savePreferredSource } from "@/lib/preferred-source";
 import { clearPlayUrlCache } from "@/services/ipc";
@@ -164,31 +164,28 @@ export function SourceSwitchPanel(props: {
           在其他音源里找「{props.track.title}」
         </span>
         {/* 结果有缓存（10 分钟内重开弹层直接复用），这里给一条强制重搜的路 */}
-        <button
-          type="button"
+        <Button
+          variant="ghost"
+          size="xs"
           disabled={loading || refreshing || appending || picking}
           onClick={refresh}
           title="忽略缓存重新搜索"
-          className={cn(
-            "shrink-0 rounded px-1 py-0.5 transition-colors",
-            loading || refreshing || appending || picking ? "opacity-50" : "hover:bg-secondary/60 hover:text-foreground",
-          )}
         >
           {refreshing ? "搜索中…" : "重新搜索"}
-        </button>
+        </Button>
       </div>
       {loading || itemsKey !== trackKey ? (
         <div className="py-4 text-center text-xs text-muted-foreground">正在搜索其他音源…</div>
       ) : error ? (
         <div className="py-3 text-center text-xs text-destructive">
           搜索失败：{error}
-          <button
-            type="button"
+          <Button
+            variant="link"
             onClick={() => setAttempt((a) => a + 1)}
-            className="ml-2 text-primary hover:underline"
+            className="ml-2"
           >
             重试
-          </button>
+          </Button>
         </div>
       ) : items.length === 0 ? (
         <div className="py-4 text-center text-xs text-muted-foreground">
@@ -233,17 +230,14 @@ export function SourceSwitchPanel(props: {
             ))}
           </div>
           {items.length >= 5 && (
-            <button
-              type="button"
+            <Button
+              variant="ghost"
               disabled={appending || refreshing || picking}
               onClick={loadMore}
-              className={cn(
-                "mt-1.5 w-full rounded-md py-1.5 text-center text-xs text-muted-foreground transition-colors",
-                appending ? "opacity-50" : "hover:bg-secondary/60 hover:text-foreground",
-              )}
+              className="mt-1.5 w-full"
             >
               {appending ? "正在加载…" : "加载更多"}
-            </button>
+            </Button>
           )}
         </div>
       )}

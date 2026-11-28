@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { PackageOpen, X } from "lucide-react";
+import { Button, IconButton } from "@/components/ui";
 
 /**
  * 「未安装播放音源包」播放时提示（双音源包架构）。
@@ -37,8 +38,8 @@ export function PlayPackPrompt(): React.JSX.Element | null {
         <div className="text-xs leading-relaxed text-muted-foreground">
           在线播放需要播放音源包（应用未内置，需自行安装）
         </div>
-        <button
-          type="button"
+        <Button
+          variant="primary"
           onClick={() => {
             setVisible(false);
             void navigate({
@@ -46,18 +47,15 @@ export function PlayPackPrompt(): React.JSX.Element | null {
               params: { section: "source-package" },
             });
           }}
-          className="rounded-full bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90"
         >
           去安装
-        </button>
-        <button
-          type="button"
-          aria-label="关闭提示"
+        </Button>
+        <IconButton
+          label="关闭提示"
           onClick={() => setVisible(false)}
-          className="rounded-md p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
         >
           <X className="h-3.5 w-3.5" />
-        </button>
+        </IconButton>
       </div>
     </div>
   );

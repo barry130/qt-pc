@@ -28,7 +28,7 @@ describe("外观默认值跨端契约", () => {
     expect(rustDefaultAppearance()).toEqual(DEFAULT_APPEARANCE);
   });
 
-  it("七个字段一个都不能少（防任一侧加字段时忘掉另一侧）", () => {
+  it("外观字段完整一致（防任一侧加字段时忘掉另一侧）", () => {
     const rust = rustDefaultAppearance();
     expect(Object.keys(rust).sort()).toEqual(Object.keys(DEFAULT_APPEARANCE).sort());
   });

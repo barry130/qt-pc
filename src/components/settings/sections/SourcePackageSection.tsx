@@ -11,8 +11,7 @@ import { useSourceUpdateStore } from "@/stores/source-update";
 import { toast, toastError, toastSuccess } from "@/stores/toast";
 import { ExternalLink } from "lucide-react";
 import { SettingRow } from "../controls";
-import { Button, Modal } from "@/components/ui";
-import { buttonClass } from "@/components/ui";
+import { Button, buttonClass, CONTROL_TRACK, Modal, RadioChoice, Segmented } from "@/components/ui";
 
 export function packLabel(p: SourcePackVo): string {
   return `${packDisplayName(p)} · ${packVersionLabel(p)} (code ${p.versionCode})`;
@@ -416,18 +415,16 @@ export function SourcePackageSection(): React.JSX.Element {
             />
           ))}
           {metaPacks.length > 0 && (
-            <div className="flex items-center gap-2 text-xs">
-              <input
-                type="radio"
+            <div className={CONTROL_TRACK}>
+              <RadioChoice
                 name="active-meta-pack"
                 aria-label={tr("settings.sourcePackage.disableDataPackAria")}
                 checked={!local?.activeMetaId}
                 onChange={() => void run(() => activate("", "meta"))}
                 disabled={busy}
+                className="w-full"
+                label={tr("settings.sourcePackage.disableDataPack")}
               />
-              <span className="flex-1 font-mono text-muted-foreground">
-                {tr("settings.sourcePackage.disableDataPack")}
-              </span>
             </div>
           )}
           {playPacks.length > 0 && (
@@ -467,14 +464,13 @@ export function SourcePackageSection(): React.JSX.Element {
                 <span className="flex-1 text-xs text-muted-foreground">
                   {offerText(o)}
                 </span>
-                <button
-                  type="button"
+                <Button
+                  variant="outline"
                   onClick={() => void run(() => apply(i))}
                   disabled={busy}
-                  className="rounded-md border border-border px-2 py-1 text-xs hover:bg-accent disabled:opacity-50"
                 >
                   {tr("settings.sourcePackage.update")}
-                </button>
+                </Button>
               </div>
             ))
           )}
@@ -495,36 +491,17 @@ export function SourcePackageSection(): React.JSX.Element {
         description={tr("settings.sourcePackage.installDesc")}
       >
         <div className="flex w-full flex-col gap-2">
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setInstallMode("url")}
-              disabled={busy || installing || confirming}
-              aria-pressed={installMode === "url"}
-              className={
-                "rounded-md border px-2.5 py-1 text-xs transition-colors disabled:opacity-50 " +
-                (installMode === "url"
-                  ? "border-primary bg-primary/10 text-primary"
-                  : "border-border text-muted-foreground hover:bg-accent hover:text-foreground")
-              }
-            >
-              {tr("settings.sourcePackage.fromUrl")}
-            </button>
-            <button
-              type="button"
-              onClick={() => setInstallMode("file")}
-              disabled={busy || installing || confirming}
-              aria-pressed={installMode === "file"}
-              className={
-                "rounded-md border px-2.5 py-1 text-xs transition-colors disabled:opacity-50 " +
-                (installMode === "file"
-                  ? "border-primary bg-primary/10 text-primary"
-                  : "border-border text-muted-foreground hover:bg-accent hover:text-foreground")
-              }
-            >
-              {tr("settings.sourcePackage.fromFile")}
-            </button>
-          </div>
+          <Segmented<"url" | "file">
+            value={installMode}
+            label={tr("settings.sourcePackage.installTitle")}
+            disabled={busy || installing || confirming}
+            options={[
+              { value: "url", label: tr("settings.sourcePackage.fromUrl") },
+              { value: "file", label: tr("settings.sourcePackage.fromFile") },
+            ]}
+            onChange={setInstallMode}
+            className="self-start"
+          />
           {installMode === "url" ? (
             <input
               value={url}
@@ -701,9 +678,8 @@ export function PackRow(props: {
   const errSummary = lastErrorSummary(props.pack.lastError);
   return (
     <div className="flex flex-col gap-1">
-      <div className="flex items-center gap-2 text-xs">
-        <input
-          type="radio"
+      <div className={`flex items-center gap-2 ${CONTROL_TRACK}`}>
+        <RadioChoice
           name={props.radioName}
           aria-label={tr("settings.sourcePackage.enablePackAria", {
             name: packLabel(props.pack),
@@ -711,24 +687,19 @@ export function PackRow(props: {
           checked={props.checked}
           onChange={props.onActivate}
           disabled={props.busy}
+          className="flex-1"
+          label={packLabel(props.pack)}
         />
-        <span className="flex-1 font-mono text-muted-foreground">
-          {packLabel(props.pack)}
-        </span>
-        <button
-          type="button"
+        <Button
+          variant="danger"
+          size="xs"
           onClick={props.onUninstall}
           disabled={props.busy}
-          className={`rounded-md border px-2 py-1 text-xs transition-colors disabled:opacity-50 ${
-            props.armed
-              ? "border-destructive/60 bg-destructive/10 text-destructive hover:bg-destructive/20"
-              : "border-border text-destructive/80 hover:bg-accent"
-          }`}
         >
           {props.armed
             ? tr("settings.sourcePackage.confirmUninstall")
             : tr("settings.sourcePackage.uninstall")}
-        </button>
+        </Button>
       </div>
       {metaBits.length > 0 ? (
         <span className="pl-5 text-2xs text-muted-foreground">

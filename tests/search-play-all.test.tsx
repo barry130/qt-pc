@@ -10,7 +10,8 @@
  * 2. 没有结果时不该出现这颗按钮（空列表上的「播放全部」点了什么也不会发生）。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, waitFor } from "@testing-library/react";
+import { fireEvent, render, waitFor, within } from "@testing-library/react";
+import type { PlaybackState } from "@/types";
 
 /** 路由：本文件以 `?q=` 进结果视图 */
 const router = vi.hoisted(() => ({
@@ -27,6 +28,7 @@ vi.mock("@tanstack/react-router", () => ({
 const player = vi.hoisted(() => ({
   play: vi.fn(async () => {}),
   playQueue: vi.fn(async () => {}),
+  state: null as PlaybackState | null,
 }));
 vi.mock("@/stores/player", () => ({
   usePlayerStore: (
@@ -35,7 +37,7 @@ vi.mock("@/stores/player", () => ({
       playQueue: typeof player.playQueue;
       state: { trackId: string | null } | null;
     }) => unknown,
-  ) => selector({ play: player.play, playQueue: player.playQueue, state: null }),
+  ) => selector({ play: player.play, playQueue: player.playQueue, state: player.state }),
 }));
 
 const tracks = vi.hoisted(() => [
@@ -76,9 +78,14 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => vi.fn()) }))
 import { SearchPage } from "@/components/SearchPage";
 import { useMusicSourceStore } from "@/stores/musicSource";
 import { useSourceRegistryStore } from "@/stores/sourceRegistry";
+import * as ipc from "@/services/ipc";
+import { useToastStore } from "@/stores/toast";
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.restoreAllMocks();
+  player.state = null;
+  useToastStore.setState({ items: [] });
   router.search = { q: "晴天", type: "song" };
   useMusicSourceStore.setState({ activeSourceId: "qq", aggregateMode: false });
   useSourceRegistryStore.setState({
@@ -94,6 +101,59 @@ afterEach(() => {
 });
 
 describe("搜索结果的播放全部", () => {
+  it("搜索行的下一首与队尾操作不触发立即播放", async () => {
+    const next = vi.spyOn(ipc, "queueAddNext").mockResolvedValue(undefined);
+    const append = vi.spyOn(ipc, "queueAppend").mockResolvedValue(undefined);
+    const { findByText } = render(<SearchPage />);
+    const row = (await findByText("稻香")).closest("[data-track-row]") as HTMLElement;
+    fireEvent.click(within(row).getByRole("button", { name: "下一首播放" }));
+    await waitFor(() => expect(next).toHaveBeenCalledWith(tracks[1]));
+    fireEvent.click(within(row).getByRole("button", { name: "加入播放队列" }));
+    await waitFor(() => expect(append).toHaveBeenCalledWith([tracks[1]]));
+    expect(player.play).not.toHaveBeenCalled();
+    expect(player.playQueue).not.toHaveBeenCalled();
+    expect(within(row).getByRole("button", { name: "收藏" })).toBeTruthy();
+  });
+
+  it("更多按钮打开复用菜单，键盘可选动作并把焦点还给入口", async () => {
+    const append = vi.spyOn(ipc, "queueAppend").mockResolvedValue(undefined);
+    const { findByText, getByRole, queryByRole } = render(<SearchPage />);
+    await findByText("稻香");
+    const trigger = getByRole("button", { name: "更多操作：稻香" });
+    trigger.focus();
+    fireEvent.click(trigger);
+    const first = getByRole("menuitem", { name: "播放" });
+    expect(document.activeElement).toBe(first);
+    fireEvent.keyDown(first, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(getByRole("menuitem", { name: "下一首播放" }));
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: "Escape" });
+    expect(queryByRole("menu")).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+    fireEvent.click(trigger);
+    fireEvent.click(getByRole("menuitem", { name: "加入播放队列" }));
+    await waitFor(() => expect(append).toHaveBeenCalledWith([tracks[1]]));
+    expect(player.play).not.toHaveBeenCalled();
+  });
+
+  it("队列失败给错误反馈，保留搜索结果并不切歌", async () => {
+    vi.spyOn(ipc, "queueAddNext").mockRejectedValue(new Error("offline"));
+    const { findByText } = render(<SearchPage />);
+    const row = (await findByText("稻香")).closest("[data-track-row]") as HTMLElement;
+    fireEvent.click(within(row).getByRole("button", { name: "下一首播放" }));
+    await waitFor(() => expect(useToastStore.getState().items.some(item => item.kind === "error" && item.text.includes("offline"))).toBe(true));
+    expect(row.isConnected).toBe(true);
+    expect(player.play).not.toHaveBeenCalled();
+  });
+
+  it("跨源同 ID 不会误高亮；实际曲目平台优先于换源后的地址平台", async () => {
+    const foreign = { ...tracks[0], platform: "wy", title: "另一来源" };
+    api.searchMusic.mockResolvedValue([tracks[0], foreign]);
+    player.state = { trackId: "1", sourceId: "qq", track: foreign } as PlaybackState;
+    const { findByText } = render(<SearchPage />);
+    expect((await findByText("另一来源")).closest("[data-track-row]")?.getAttribute("aria-current")).toBe("true");
+    expect((await findByText("晴天")).closest("[data-track-row]")?.hasAttribute("aria-current")).toBe(false);
+  });
+
   it("点「播放全部」= 整批入队并从第一首开始播", async () => {
     const { getByText, getByTitle } = render(<SearchPage />);
 

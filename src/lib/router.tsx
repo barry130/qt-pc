@@ -226,6 +226,19 @@ const podcastRoute = createRoute({
   component: () => null,
 });
 
+// 网络广播（LX-FM 模式）：独立直播音路页面，同样由 KeepAliveOutlet 常驻渲染（路由 /broadcast）。
+const broadcastRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/broadcast",
+  component: () => null,
+});
+
+const recognitionRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/recognition",
+  component: lazyPage(() => import("@/components/discovery/SongRecognitionPage"), "SongRecognitionPage"),
+});
+
 const myPlaylistDetailRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/my/playlist/$id",
@@ -274,6 +287,18 @@ const playingRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/playing",
   component: PlayingPage,
+});
+
+const radioPlayingRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/radio/playing",
+  component: lazyPage(() => import("@/components/player/RadioPlayingPage"), "RadioPlayingPage"),
+});
+
+const broadcastPlayingRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/broadcast/playing",
+  component: lazyPage(() => import("@/components/player/BroadcastPlayingPage"), "BroadcastPlayingPage"),
 });
 
 const statsRoute = createRoute({
@@ -344,6 +369,9 @@ const settingsRoute = createRoute({
     if (params.section === "appearance") {
       throw redirect({ to: "/appearance" });
     }
+    if (params.section === "scrobble") {
+      throw redirect({ to: "/settings/$section", params: { section: "general" }, replace: true });
+    }
   },
   component: function SettingsRoutePage() {
     const { section } = useParams({ strict: false }) as { section: string };
@@ -396,12 +424,16 @@ const routeTree = rootRoute.addChildren([
   myPlaylistsRoute,
   radioRoute,
   podcastRoute,
+  broadcastRoute,
+  recognitionRoute,
   myPlaylistDetailRoute,
   sourceAccountsRoute,
   localMixRoute,
   historyRoute,
   downloadsRoute,
   playingRoute,
+  radioPlayingRoute,
+  broadcastPlayingRoute,
   statsRoute,
   aiAssistantRoute,
   feedbackRoute,

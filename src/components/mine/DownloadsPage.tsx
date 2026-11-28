@@ -1,3 +1,4 @@
+import { useT } from "@/lib/i18n";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Eraser, ListEnd, Pause, Play, RotateCcw, X } from "lucide-react";
 import { formatBytes } from "@/lib/format";
@@ -15,7 +16,7 @@ import { useFavoriteFlags } from "@/hooks/useFavoriteFlags";
 import { useFavoritesStore } from "@/stores/favorites";
 import { useKeepAliveActive } from "@/components/layout/keepAliveActive";
 
-import { EmptyState, RowsSkeleton } from "@/components/ui";
+import { EmptyState, PageHeader, RowsSkeleton } from "@/components/ui";
 const STATUS_LABEL: Record<DownloadTask["status"], string> = {
   pending: "等待中",
   downloading: "下载中",
@@ -62,6 +63,7 @@ function playableLocalTrack(t: DownloadTask): Track | null {
  * 同语义，只是按 id 列表过滤执行，不适用状态（已完成 / 失败）自动跳过。
  */
 export function DownloadsPage(): React.JSX.Element {
+  const tr = useT();
   const tasks = useDownloadsStore((s) => s.tasks);
   const loaded = useDownloadsStore((s) => s.loaded);
   const refresh = useDownloadsStore((s) => s.refresh);
@@ -158,6 +160,7 @@ export function DownloadsPage(): React.JSX.Element {
     .map((t) => t.id);
   const pausedIds = tasks.filter((t) => t.status === "paused").map((t) => t.id);
   const doneIds = tasks.filter((t) => t.status === "done").map((t) => t.id);
+  const failedIds = tasks.filter((t) => t.status === "failed").map((t) => t.id);
 
   // 批量按钮的适用范围与 Rust 侧过滤保持一致：暂停 = 进行中；继续 / 重试 =
   // 暂停 / 失败 / 已取消；取消 = 进行中 / 暂停（已完成两种都不动）
@@ -258,10 +261,24 @@ export function DownloadsPage(): React.JSX.Element {
 
   return (
     <div className="flex h-full min-w-0 flex-col">
-      <div className="border-b border-border px-4 py-3">
-        <div className="flex items-center justify-between gap-3">
-          <h1 className="text-xl font-bold tracking-tight">下载管理</h1>
-          <div className="flex items-center gap-1">
+      <PageHeader
+        title="下载管理"
+        className="border-b border-border/70"
+        description={<>
+          <span className="block truncate">
+            {dir ? `保存位置：${dir}（在 设置 · 下载 中修改）` : "在歌曲列表里点「下载」即可加入队列"}
+          </span>
+          {playable.length > 0 && (
+            <span className="mt-0.5 block">
+              已完成的可以直接点标题播放（本地文件播放，不联网取址）
+            </span>
+          )}
+        </>}
+        actions={<>
+            {failedIds.length > 0 && <IconButton label={tr("tools.downloads.retryFailed", { count: failedIds.length })} variant="outline" size="md"
+              hover="secondary" disabled={batchBusy} onClick={() => void runBatch(() => ipc.resumeDownloads(failedIds), tr("tools.downloads.retryFailedError"))}>
+              <RotateCcw />
+            </IconButton>}
             {playable.length > 0 && (
               <IconButton
                 label={`播放全部已完成（${playable.length}）`}
@@ -311,20 +328,11 @@ export function DownloadsPage(): React.JSX.Element {
                 <Eraser />
               </IconButton>
             )}
-          </div>
-        </div>
-        <p className="mt-1 truncate text-xs text-muted-foreground">
-          {dir ? `保存位置：${dir}（在 设置 · 下载 中修改）` : "在歌曲列表里点「下载」即可加入队列"}
-        </p>
-        {playable.length > 0 && (
-          <p className="mt-0.5 truncate text-xs text-muted-foreground">
-            已完成的可以直接点标题播放（本地文件播放，不联网取址）
-          </p>
-        )}
-
+        </>}
+      >
         {/* 多选 / 批量删除：与本地曲库同一套交互 */}
         {tasks.length > 0 && (
-          <div className="mt-2 flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <label
               title={allSelected ? "取消全选" : "全选下载任务"}
               className="flex items-center gap-1.5 text-xs text-muted-foreground"
@@ -400,11 +408,11 @@ export function DownloadsPage(): React.JSX.Element {
             )}
           </div>
         )}
-      </div>
+      </PageHeader>
 
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      <div className="min-h-0 flex-1 overflow-y-auto pb-6 pt-2">
         {!loaded ? (
-          <RowsSkeleton rows={6} />
+          <RowsSkeleton rows={6} className="px-2" />
         ) : tasks.length === 0 ? (
           <EmptyState title="还没有下载任务" />
         ) : (
@@ -488,7 +496,7 @@ function TaskRow(props: {
         if ((e.target as HTMLElement).closest("button, input, [role='menu']")) return;
         props.onPlay();
       }}
-      className={`border-b border-border/50 px-4 py-2.5 ${
+      className={`border-b border-border/50 px-6 py-2.5 ${
         props.onPlay ? "cursor-pointer hover:bg-secondary/40" : ""
       }`}
     >

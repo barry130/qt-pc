@@ -133,8 +133,8 @@ export function NoticeBar(props: {
   };
 
   return (
-    <div className="flex items-center gap-2 rounded-xl border border-border bg-secondary/60 px-3 py-2">
-      <Bell className="h-3.5 w-3.5 shrink-0 text-primary" aria-hidden="true" />
+    <div className="flex items-center gap-2 rounded-xl border border-border bg-secondary/60 px-3 py-2 codex:rounded-lg codex:border-transparent codex:bg-muted/70">
+      <Bell className="h-3.5 w-3.5 shrink-0 text-primary codex:text-muted-foreground" aria-hidden="true" />
       {openable ? (
         <button
           type="button"

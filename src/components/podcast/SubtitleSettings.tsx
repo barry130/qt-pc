@@ -1,14 +1,17 @@
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
+import { useNavigate } from "@tanstack/react-router";
 import { Button, Checkbox, Field, Input, Modal, Select } from "@/components/ui";
-import { aiLocalConfig, openExternalUrl } from "@/services/ipc";
-import { pickWhisperFile, podcastTranscriptionModels, transcriptionPreset, TRANSCRIPTION_MODELS, whisperStatus, type OfflineStatus } from "@/services/podcastSubtitles";
+import { aiLocalConfig } from "@/services/ipc";
+import { podcastTranscriptionModels, transcriptionPreset, TRANSCRIPTION_MODELS, whisperStatus, type OfflineStatus } from "@/services/podcastSubtitles";
 import type { AiProfileView } from "@/types";
 import { usePodcastSubtitleStore } from "@/stores/podcastSubtitles";
+import { useAiSettingsStore } from "@/stores/aiSettings";
 import { errMsg } from "@/lib/utils";
-import { WhisperDownload } from "@/components/podcast/WhisperDownload";
+import { useT } from "@/lib/i18n";
 import { TranslationSettings } from "@/components/podcast/TranslationSettings";
 
 export function SubtitleSettings(props: { onClose: () => void }): React.JSX.Element {
+  const tr = useT();
   const preference = usePodcastSubtitleStore((s) => s.preference);
   const [form, setForm] = useState(preference);
   const [profiles, setProfiles] = useState<AiProfileView[]>([]);
@@ -16,13 +19,7 @@ export function SubtitleSettings(props: { onClose: () => void }): React.JSX.Elem
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [picking, setPicking] = useState(false);
-  const [downloading, setDownloading] = useState(false);
-  const installed = useCallback(async (): Promise<void> => {
-    const status = await whisperStatus();
-    setOffline(status);
-    if (status.cpuOnly) setForm((form) => ({ ...form, useGpu: false }));
-  }, []);
+  const navigate = useNavigate();
   const [inventory, setInventory] = useState<{ profileId: string; ids: string[]; error: string } | null>(null);
   const [refresh, setRefresh] = useState(0);
   const local = form.mode === "local";
@@ -56,12 +53,6 @@ export function SubtitleSettings(props: { onClose: () => void }): React.JSX.Elem
     );
     return () => { disposed = true; };
   }, [selectedProfileId, refresh]);
-  async function pick(kind: "engine" | "model"): Promise<void> {
-    setPicking(true); setError("");
-    try { const result = await pickWhisperFile(kind); if (result) setOffline(result); }
-    catch (e) { setError(errMsg(e)); }
-    finally { setPicking(false); }
-  }
   async function save(): Promise<void> {
     if (!ready) return;
     setSaving(true); setError("");
@@ -73,33 +64,26 @@ export function SubtitleSettings(props: { onClose: () => void }): React.JSX.Elem
     catch (e) { setError(errMsg(e)); }
     finally { setSaving(false); }
   }
-  const ready = local ? offline?.ready && Number.isInteger(form.threads) && form.threads >= 1 && form.threads <= 32
+  const ready = local ? Number.isInteger(form.threads) && form.threads >= 1 && form.threads <= 32
     : !!profile && !!form.model.trim() && (custom || (!!checked && !modelProblem));
-  const open = (url: string): void => { void openExternalUrl(url).catch((error: unknown) => setError(errMsg(error))); };
-  return <Modal open onClose={props.onClose} title="播客字幕设置" size="md" dismissible={!picking && !saving} closeOnBackdrop={!picking && !saving}
-    footer={<Button variant="primary" disabled={loading || picking || downloading || !ready} loading={saving} onClick={() => void save()}>保存设置</Button>}>
+  return <Modal open onClose={props.onClose} title="播客字幕设置" size="md" dismissible={!saving} closeOnBackdrop={!saving}
+    footer={<Button variant="primary" disabled={loading || saving || !ready} loading={saving} onClick={() => void save()}>保存设置</Button>}>
     <div className="space-y-4">
-      <Field label="识别方式"><Select value={form.mode} disabled={loading || picking || downloading} onChange={(e) => setForm({ ...form, mode: e.target.value as typeof form.mode })}>
+      <Field label="识别方式"><Select value={form.mode} disabled={loading || saving} onChange={(e) => setForm({ ...form, mode: e.target.value as typeof form.mode })}>
         <option value="cloud">云端转写</option><option value="local">本地离线 · whisper.cpp</option>
       </Select></Field>
       {local ? <>
         <p className="text-xs leading-relaxed text-muted-foreground">使用本机 CPU 或显卡识别，无需 API Key，也不上传音频。模型和节目音频准备好后，可以断网生成字幕。</p>
         <Checkbox label="播放播客时自动识别字幕" checked={form.autoRecognize} onChange={(e) => setForm({ ...form, autoRecognize: e.target.checked })} />
         <p className="text-xs leading-relaxed text-muted-foreground">播放与换集后自动开始，离开播放页也继续；未缓存的节目会自动下载音频。可停止本集识别，或关闭此选项改为手动启动。</p>
-        <WhisperDownload disabled={loading || picking || saving} onInstalled={installed} onBusy={setDownloading} />
-        <Field label="本地识别引擎" hint="选择解压后的 whisper-cli.exe，保留同目录的 DLL。">
-          <div className="flex min-w-0 items-center gap-2"><Input readOnly aria-label="本地识别引擎路径" value={offline?.enginePath ?? ""} placeholder="尚未选择 whisper-cli" title={offline?.enginePath} />
-            <Button size="sm" disabled={loading || picking || downloading} onClick={() => void pick("engine")}>选择引擎</Button></div>
-        </Field>
-        <Field label="本地语音模型" hint="选择 whisper.cpp 的 GGML .bin 文件。中英文建议 base 或 small；tiny 更快，small 通常更准确。">
-          <div className="flex min-w-0 items-center gap-2"><Input readOnly aria-label="本地语音模型路径" value={offline?.modelPath ?? ""} placeholder="尚未选择模型" title={offline?.modelPath} />
-            <Button size="sm" disabled={loading || picking || downloading} onClick={() => void pick("model")}>选择模型</Button></div>
-        </Field>
-        <div className="flex flex-wrap gap-1"><Button size="xs" variant="ghost" onClick={() => open("https://github.com/ggml-org/whisper.cpp/releases")}>获取引擎</Button>
-          <Button size="xs" variant="ghost" onClick={() => open("https://huggingface.co/ggerganov/whisper.cpp/tree/main")}>获取模型</Button></div>
-        <p role="status" className="text-xs text-muted-foreground">{offline?.ready ? "引擎与模型文件已就绪。所选文件路径已记住。" : offline?.problem || "请选择引擎与模型；文件路径会自动记住。"}</p>
+        <p role="status" className="text-xs leading-relaxed text-muted-foreground">{offline?.ready ? tr("settings.ai.subtitleOfflineReady") : offline?.problem || tr("settings.ai.subtitleOfflineMissing")} {tr("settings.ai.subtitleManagerHint")}</p>
+        <Button size="sm" variant="outline" onClick={() => {
+          useAiSettingsStore.getState().setTab("subtitle");
+          props.onClose();
+          void navigate({ to: "/settings/$section", params: { section: "ai" } });
+        }}>{tr("settings.ai.manageSubtitleModels")}</Button>
         <Field label="CPU 线程数" hint="默认 4；较少线程可降低识别时对播放和其他应用的影响。"><Input type="number" min={1} max={32} step={1} value={form.threads} onChange={(e) => setForm({ ...form, threads: Number(e.target.value) })} /></Field>
-        <Checkbox label="启用显卡加速（自动下载为 CPU 版；显卡版请手动选择引擎）" disabled={offline?.cpuOnly === true} checked={offline?.cpuOnly ? false : form.useGpu} onChange={(e) => setForm({ ...form, useGpu: e.target.checked })} />
+        <Checkbox label="启用显卡加速（自动安装为 CPU 版）" disabled={offline?.cpuOnly === true} checked={offline?.cpuOnly ? false : form.useGpu} onChange={(e) => setForm({ ...form, useGpu: e.target.checked })} />
       </> : <>
         <p className="text-xs leading-relaxed text-muted-foreground">生成字幕时会把节目音频分段发送给所选供应商，可能按时长计费。</p>
         <Field label="语音转写供应商" hint="沿用 AI 设置中的地址和密钥；该供应商还需支持音频转写。">
@@ -136,7 +120,7 @@ export function SubtitleSettings(props: { onClose: () => void }): React.JSX.Elem
         {profile ? <Button size="xs" variant="ghost" disabled={checking || saving} onClick={() => { setInventory(null); setRefresh((value) => value + 1); }}>刷新模型列表</Button> : null}
         <p className="text-xs leading-relaxed text-muted-foreground">未返回时间轴时仍保留文字稿，支持阅读、翻译和双语显示，无法逐句跟随、跳转或重听。</p>
       </>}
-      <Field label="节目语言" hint="留空自动识别；英文填 en，中文填 zh。"><Input value={form.language} maxLength={16} placeholder="自动识别" onChange={(e) => setForm({ ...form, language: e.target.value })} /></Field>
+      <Field label="节目语言" hint="留空自动识别；英文填 en，中文填 zh。识别结果自动转为简体。"><Input value={form.language} maxLength={16} placeholder="自动识别" onChange={(e) => setForm({ ...form, language: e.target.value })} /></Field>
       <p className="text-xs leading-relaxed text-muted-foreground">{local ? "节目音频可在字幕页缓存或选择本地文件。" : "首次生成需要缓存音频。"}每段约五分钟，完成即保存；中断后可继续。</p>
       <TranslationSettings value={form} onChange={setForm} />
       {error ? <p role="alert" className="text-xs text-destructive">{error}</p> : null}

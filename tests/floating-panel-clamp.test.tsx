@@ -113,7 +113,7 @@ describe("FloatingPanel 贴边", () => {
 
   it("自带高度上限：比窗口还高时面板内部滚，不把底部甩出窗口", () => {
     const el = panel(600);
-    expect(el.style.maxHeight).toBe("calc(100vh - 16px)");
+    expect(el.style.maxHeight).toBe("60vh");
     expect(el.className).toContain("overflow-y-auto");
   });
 });

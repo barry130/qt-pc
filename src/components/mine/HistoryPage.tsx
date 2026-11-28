@@ -1,3 +1,4 @@
+import { useT } from "@/lib/i18n";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Trash2, X } from "lucide-react";
 import { errMsg } from "@/lib/utils";
@@ -8,7 +9,8 @@ import { TrackList } from "../discovery/TrackList";
 import { IconButton } from "../common/IconButton";
 import { useKeepAliveActive } from "@/components/layout/keepAliveActive";
 
-import { EmptyState, RowsSkeleton } from "@/components/ui";
+import { EmptyState, Input, PageHeader, RowsSkeleton } from "@/components/ui";
+import { matchesListeningQuery } from "@/lib/listening-tools";
 /**
  * 最近播放（路由 /history，DESIGN §5.3）。
  *
@@ -20,6 +22,7 @@ import { EmptyState, RowsSkeleton } from "@/components/ui";
  * 一键清理，否则用户清空后仍会看到「历史里还有东西」却无从下手。
  */
 export function HistoryPage(): React.JSX.Element {
+  const tr = useT();
   const [items, setItems] = useState<HistoryItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -27,16 +30,20 @@ export function HistoryPage(): React.JSX.Element {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   /** 指向已丢失文件的历史条数（列表里看不到这部分） */
   const [missing, setMissing] = useState(0);
+  const [query, setQuery] = useState("");
 
   const load = useCallback(async (): Promise<void> => {
     setLoading(true);
+    setError(null);
     try {
       const [list, gone] = await Promise.all([
-        ipc.listHistory(200).catch(() => [] as HistoryItem[]),
+        ipc.listHistory(200),
         ipc.countMissingHistory().catch(() => 0),
       ]);
       setItems(Array.isArray(list) ? list : []);
       setMissing(typeof gone === "number" ? gone : 0);
+    } catch (err) {
+      setError(errMsg(err));
     } finally {
       setLoading(false);
     }
@@ -114,18 +121,19 @@ export function HistoryPage(): React.JSX.Element {
     }
   };
 
-  const tracks = useMemo(() => items.map((it) => it.track), [items]);
+  const tracks = useMemo(() => items.map((it) => it.track).filter((t) =>
+    matchesListeningQuery(query, [t.title, t.singer, t.album])), [items, query]);
   useEffect(() => {
     setSelected((prev) => retainTrackSelection(tracks, prev));
   }, [tracks]);
 
   return (
     <div className="flex h-full min-w-0 flex-col">
-      <div className="flex items-center justify-between gap-3 border-b border-border px-4 py-3">
-        <div className="min-w-0">
-          <h1 className="text-xl font-bold tracking-tight">最近播放</h1>
-          <p className="mt-1 text-xs text-muted-foreground">
-            共 {tracks.length} 首
+      <PageHeader
+        title="最近播放"
+        className="border-b border-border/70"
+        description={<>
+            {query.trim() ? tr("tools.history.found", { found: tracks.length, total: items.length }) : tr("tools.history.total", { count: tracks.length })}
             {missing > 0 && (
               <>
                 <span className="mx-2 text-border">|</span>
@@ -139,9 +147,8 @@ export function HistoryPage(): React.JSX.Element {
                 </button>
               </>
             )}
-          </p>
-        </div>
-        <div className="flex shrink-0 items-center gap-2">
+        </>}
+        actions={<>
           {selected.size > 0 && (
             <>
               <span className="text-xs text-muted-foreground">
@@ -171,10 +178,12 @@ export function HistoryPage(): React.JSX.Element {
               <Trash2 />
             </IconButton>
           )}
-        </div>
-      </div>
-
-      <div className="min-h-0 flex-1 overflow-y-auto">
+        </>}
+      >
+        <Input type="search" aria-label={tr("tools.history.searchLabel")} placeholder={tr("tools.history.searchPlaceholder")} value={query}
+          onChange={(e) => { setQuery(e.target.value); setSelected(new Set()); }} />
+      </PageHeader>
+      <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-6 pt-2">
         {error && (
           <div className="p-6 text-center text-sm text-destructive">
             操作失败：{error}
@@ -183,7 +192,7 @@ export function HistoryPage(): React.JSX.Element {
         {loading ? (
           <RowsSkeleton rows={10} />
         ) : !error && tracks.length === 0 ? (
-          <EmptyState title="还没有播放记录" />
+          <EmptyState title={query.trim() ? tr("tools.history.noMatch") : tr("tools.history.empty")} />
         ) : (
           <TrackList
             tracks={tracks}

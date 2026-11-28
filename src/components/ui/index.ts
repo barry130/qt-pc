@@ -11,10 +11,10 @@
  * 历史路径的兼容：`@/components/common/EmptyState`、`@/components/settings/controls`
  * 等旧入口仍然可用（内部转调本层），但**新代码请统一从 `@/components/ui` 导入**。
  */
-export { Button, buttonVariants, buttonClass, type ButtonProps } from "./button";
+export { Button, buttonVariants, buttonClass, CONTROL_TRACK, CONTROL_SURFACE, CONTROL_FOCUS, type ButtonProps } from "./button";
 export { Badge, badgeVariants, type BadgeProps } from "./badge";
 export { LoadingState, Spinner, type SpinnerSize } from "./spinner";
-export { Input, Textarea, Select, Checkbox, Field, type ControlSize } from "./form";
+export { Input, Textarea, Select, Checkbox, RadioChoice, Field, type ControlSize } from "./form";
 export { FormRow } from "./form-row";
 export { Switch } from "./switch";
 export { Segmented } from "./segmented";
@@ -28,7 +28,7 @@ export {
   HeroPlayButton,
   HeroTitle,
 } from "./hero";
-export { SectionHeader, Card } from "./section";
+export { PageHeader, SectionHeader, Card } from "./section";
 export { Skeleton, RowsSkeleton, GridSkeleton } from "./skeleton";
 
 /** 既有共享组件（尚未迁到 ui/ 目录，但语义同属本层） */

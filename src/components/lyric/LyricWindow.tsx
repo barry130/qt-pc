@@ -19,6 +19,8 @@ import { LyricOffsetControl } from "./LyricOffsetControl";
 import { useLyricOffset } from "@/hooks/useLyricOffset";
 import {
   getDesktopLyricState,
+  broadcastPause,
+  broadcastResume,
   getPlaybackState,
   getQueue,
   hideDesktopLyric,
@@ -36,7 +38,7 @@ import {
   setDesktopLyricLocked,
   setDesktopLyricStyle,
 } from "@/services/ipc";
-import { listen } from "@tauri-apps/api/event";
+import { emit, listen } from "@tauri-apps/api/event";
 import {
   karaokeFillRatio,
   mergeRomanization,
@@ -52,6 +54,7 @@ import { log } from "@/lib/logger";
 import { useSourceRegistryStore } from "@/stores/sourceRegistry";
 import type { PlayUrlLine } from "@/source-engine/client";
 import { desktopActiveIndex, desktopSubtitleLines, PODCAST_SUBTITLE_UPDATE, requestPodcastSubtitles, type DesktopSubtitleLine, type PodcastSubtitleSnapshot } from "@/lib/podcast-subtitle-sync";
+import { BROADCAST_CAPTION_REQUEST, BROADCAST_CAPTION_UPDATE, type BroadcastCaptionSnapshot } from "@/lib/broadcast-caption-sync";
 
 /**
  * 桌面歌词窗口视图（DESIGN §10.2 R4）：
@@ -125,6 +128,11 @@ export function LyricWindow(): React.JSX.Element {
   const [currentTrack, setCurrentTrack] = useState<Track | null>(null);
   const [podcastMessage, setPodcastMessage] = useState("正在等待播客字幕…");
   const [songMessage, setSongMessage] = useState("正在加载歌词…");
+  const [broadcastActive, setBroadcastActive] = useState(false);
+  const [broadcastCaption, setBroadcastCaption] = useState("正在等待广播字幕…");
+  const [broadcastStationName, setBroadcastStationName] = useState("");
+  const [broadcastState, setBroadcastState] = useState("idle");
+  const displayPaused = broadcastActive ? broadcastState !== "playing" : paused;
   const podcastRevision = useRef(-1);
   // 工具条：悬停即现；右键可固定（再次右键收起）
   const [hovered, setHovered] = useState(false);
@@ -296,6 +304,27 @@ export function LyricWindow(): React.JSX.Element {
     }).catch(() => {});
     return () => { disposed = true; off?.(); };
   }, [applyLines]);
+
+  // 广播使用独立音路，但实时字幕事件与音乐字幕共用同一 Tauri 事件总线。
+  // 广播播放时优先展示最新识别文本，停止后清空广播状态并恢复歌曲歌词。
+  useEffect(() => {
+    let disposed = false;
+    let revision = -1;
+    let unsubscribe: (() => void) | undefined;
+    void listen<BroadcastCaptionSnapshot>(BROADCAST_CAPTION_UPDATE, ({ payload }) => {
+      if (disposed || payload.revision <= revision) return;
+      revision = payload.revision;
+      setBroadcastActive(payload.state !== "idle");
+      setBroadcastState(payload.state);
+      setBroadcastCaption(payload.text);
+      setBroadcastStationName(payload.stationName ?? "");
+    }).then(off => {
+      if (disposed) { off(); return; }
+      unsubscribe = off;
+      void emit(BROADCAST_CAPTION_REQUEST).catch(() => {});
+    }).catch(() => {});
+    return () => { disposed = true; unsubscribe?.(); };
+  }, []);
 
   // 先监听、后读快照；实时事件优先于迟到的初始化响应。
   useEffect(() => {
@@ -577,8 +606,13 @@ export function LyricWindow(): React.JSX.Element {
   }, []);
 
   const togglePlay = useCallback((): void => {
+    if (broadcastActive) {
+      if (broadcastState === "playing") void broadcastPause().catch(() => {});
+      else if (broadcastState === "paused") void broadcastResume().catch(() => {});
+      return;
+    }
     void (paused ? resume() : pause()).catch(() => {});
-  }, [paused]);
+  }, [paused, broadcastActive, broadcastState]);
 
   const bumpFont = useCallback(
     (delta: number): void => {
@@ -597,16 +631,22 @@ export function LyricWindow(): React.JSX.Element {
   const nextLine = safeIdx >= 0 && safeIdx + 1 < lines.length ? lines[safeIdx + 1] : null;
   const showSecond = ui.lineMode === "two-lines";
   const showThird = ui.lineMode === "three-lines";
-  const mainText = hasTrack ? (current?.text || (currentTrack?.platform === "podcast" ? podcastMessage : songMessage)) : "轻听 · 桌面歌词";
+  const mainText = broadcastActive
+    ? broadcastCaption
+    : hasTrack
+      ? (current?.text || (currentTrack?.platform === "podcast" ? podcastMessage : songMessage))
+      : "轻听 · 桌面歌词";
   // 第二行：有罗马音（日文歌假名注音）就显示罗马音，否则仍是译文，都没有才退下一句
-  const secondText = hasTrack
+  const secondText = broadcastActive
+    ? broadcastStationName
+    : hasTrack
     ? current?.romanization ||
       current?.translation ||
       (showSecond ? nextLine?.text : undefined) ||
       ""
     : "播放音乐时显示逐行歌词";
-  const prevText = hasTrack ? (prev?.text ?? "") : "";
-  const thirdText = hasTrack ? (nextLine?.text ?? "") : "";
+  const prevText = broadcastActive ? "" : hasTrack ? (prev?.text ?? "") : "";
+  const thirdText = broadcastActive ? "" : hasTrack ? (nextLine?.text ?? "") : "";
 
   const alignItems =
     ui.align === "left" ? "flex-start" : ui.align === "right" ? "flex-end" : "center";
@@ -628,7 +668,7 @@ export function LyricWindow(): React.JSX.Element {
   // 分界点随词时间轴推进（fillRatio 来自 rAF），未唱部分走 inactiveColor ——
   // 网易云桌面歌词的卡拉 OK 观感；非逐字行保持整行渐变（老行为不变）。
   const karaokeActive =
-    hasTrack && current !== null && current.words !== undefined && current.words.length > 0;
+    !broadcastActive && hasTrack && current !== null && current.words !== undefined && current.words.length > 0;
   const fillPct = Math.round(fillRatio * 1000) / 10;
   const currentStyle: React.CSSProperties = {
     ...baseText,
@@ -687,18 +727,18 @@ export function LyricWindow(): React.JSX.Element {
           <div className="relative">
           <div className="flex items-center gap-0.5 rounded-full bg-black/75 px-2 py-1 shadow-raised">
             <ToolButton
-              title={paused ? "播放" : "暂停"}
+              title={displayPaused ? "播放" : "暂停"}
               onClick={togglePlay}
               testid="lyric-toolbar-play"
             >
-              {paused ? <Play size={15} /> : <Pause size={15} />}
+              {displayPaused ? <Play size={15} /> : <Pause size={15} />}
             </ToolButton>
-            <ToolButton title="上一曲" onClick={() => void previous().catch(() => {})}>
+            {!broadcastActive ? <><ToolButton title="上一曲" onClick={() => void previous().catch(() => {})}>
               <SkipBack size={15} />
             </ToolButton>
             <ToolButton title="下一曲" onClick={() => void next().catch(() => {})}>
               <SkipForward size={15} />
-            </ToolButton>
+            </ToolButton></> : null}
             <span className="mx-0.5 h-4 w-px bg-white/20" />
             <ToolButton title="缩小字号" onClick={() => bumpFont(-2)}>
               <span className="flex items-center text-2xs font-semibold leading-none">
@@ -720,11 +760,11 @@ export function LyricWindow(): React.JSX.Element {
             >
               {ui.locked ? <Lock size={15} /> : <LockOpen size={15} />}
             </ToolButton>
-            <LyricOffsetControl
+            {!broadcastActive ? <LyricOffsetControl
               offset={lyricOffset}
               compact
               className="pointer-events-auto"
-            />
+            /> : null}
             <ToolButton title="歌词设置" onClick={() => void openLyricSettings().catch(() => {})}>
               <Settings size={15} />
             </ToolButton>
@@ -767,7 +807,7 @@ export function LyricWindow(): React.JSX.Element {
           className="px-4"
           testid="lyric-main-line"
           marquee
-          playing={!paused}
+          playing={!displayPaused}
         />
 
         {showSecond && secondText && (
@@ -791,7 +831,7 @@ export function LyricWindow(): React.JSX.Element {
           />
         )}
 
-        {paused && hasTrack && (
+        {displayPaused && (hasTrack || broadcastActive) && (
           <div className="px-4 text-2xs text-white/50" style={{ textAlign }}>
             已暂停
           </div>

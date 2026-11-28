@@ -1,12 +1,25 @@
+import { useT } from "@/lib/i18n";
 import { useEffect, useState } from "react";
-import { Button, Checkbox, Field, Select } from "@/components/ui";
+import { Button, Checkbox, Field, Input, Select } from "@/components/ui";
 import { cancelLocalTranslationInstall, installLocalTranslation, localTranslationStatus, type LocalTranslationStatus, type TranscribePreference } from "@/services/podcastSubtitles";
 import { errMsg } from "@/lib/utils";
+import { aiLocalConfig } from "@/services/ipc";
+import type { AiProfileView } from "@/types";
 
 export function TranslationSettings({ value, onChange }: { value: TranscribePreference; onChange: (value: TranscribePreference) => void }): React.JSX.Element {
+  const tr = useT();
   const [status, setStatus] = useState<LocalTranslationStatus | null>(null);
   const [error, setError] = useState("");
   const [starting, setStarting] = useState(false);
+  const [profiles, setProfiles] = useState<AiProfileView[]>([]);
+  useEffect(() => {
+    if (value.translationMode === "local") return;
+    let disposed = false;
+    setError("");
+    void aiLocalConfig().then(config => { if (!disposed) setProfiles(config.profiles); })
+      .catch(e => { if (!disposed) setError(errMsg(e)); });
+    return () => { disposed = true; };
+  }, [value.translationMode]);
   useEffect(() => {
     if (value.translationMode !== "local") return;
     let disposed = false;
@@ -29,7 +42,7 @@ export function TranslationSettings({ value, onChange }: { value: TranscribePref
   };
   return <div className="space-y-3 border-t border-border pt-4">
     <Field label="中文翻译方式"><Select value={value.translationMode} onChange={(e) => onChange({ ...value, translationMode: e.target.value as TranscribePreference["translationMode"] })}>
-      <option value="online">在线 · 使用 AI 设置中的当前模型</option><option value="local">本地 · 轻量英译中（Argos）</option>
+      <option value="online">{tr("tools.translate.online")}</option><option value="local">{tr("tools.translate.local")}</option>
     </Select></Field>
     {value.translationMode === "local" ? <>
       <p className="text-xs leading-relaxed text-muted-foreground">专用英译中模型约 71 MB，含运行组件共约 117 MB，使用 CPU，无需另装 Python 或启动服务。下载一次后可断网使用；中文原文保留，其他语言请使用在线翻译。</p>
@@ -43,6 +56,21 @@ export function TranslationSettings({ value, onChange }: { value: TranscribePref
       </div> : <p role="status" className="text-xs text-muted-foreground">{status && !status.supported ? "目前支持 Windows x64。" : status?.problem}</p>}
       <Checkbox label="边播边识别时，自动本地翻译新字幕" checked={value.autoTranslate} onChange={(e) => onChange({ ...value, autoTranslate: e.target.checked })} />
       {error || progress?.error ? <p role="alert" className="text-xs text-destructive">{error || progress?.error}</p> : null}
-    </> : <p className="text-xs leading-relaxed text-muted-foreground">点击「翻译中文」后，字幕文本发送给「设置 → AI」当前模型；与语音识别模型独立。</p>}
+    </> : <>
+      <Field label={tr("tools.translate.provider")} hint={tr("tools.translate.providerHint")}>
+        <Select value={value.translationProfileId ?? ""} onChange={e => {
+          const profile = profiles.find(item => item.id === e.target.value);
+          onChange({ ...value, translationProfileId: e.target.value, translationModel: profile?.model ?? "" });
+        }}>
+          <option value="">{tr("tools.translate.followAi")}</option>
+          {profiles.map(profile => <option key={profile.id} value={profile.id}>{profile.name || profile.baseUrl}</option>)}
+          {value.translationProfileId && !profiles.some(profile => profile.id === value.translationProfileId) ? <option value={value.translationProfileId}>{tr("tools.translate.providerRemoved")}</option> : null}
+        </Select>
+      </Field>
+      {value.translationProfileId ? <Field label={tr("tools.translate.model")}><Input value={value.translationModel ?? ""} placeholder={tr("tools.translate.modelPlaceholder")}
+        onChange={e => onChange({ ...value, translationModel: e.target.value })} /></Field> : null}
+      <p className="text-xs leading-relaxed text-muted-foreground">{tr("tools.translate.description")}</p>
+      {error ? <p role="alert" className="text-xs text-destructive">{error}</p> : null}
+    </>}
   </div>;
 }

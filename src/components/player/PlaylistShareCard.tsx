@@ -3,9 +3,8 @@ import { Download, ImageDown } from "lucide-react";
 import { qtresCoverUrl } from "@/lib/lrc";
 import * as ipc from "@/services/ipc";
 import type { Track } from "@/types";
-import { cn } from "@/lib/utils";
 import { toastSuccess } from "@/stores/toast";
-import { Spinner } from "@/components/ui";
+import { Button } from "@/components/ui";
 import { drawShareQr } from "@/components/player/share-qr";
 import {
   CARD_W,
@@ -275,38 +274,26 @@ export function PlaylistShareCard(props: {
       ) : null}
 
       <div className="mt-2 flex gap-2">
-        <button
-          type="button"
+        <Button
+          variant="primary"
           disabled={busy || !coverReady}
+          loading={busy}
+          icon={<ImageDown className="h-3.5 w-3.5" />}
           onClick={() => void copyImage()}
-          className={cn(
-            "flex flex-1 items-center justify-center gap-1 rounded-md bg-primary/90 px-2 py-1.5 text-xs text-primary-foreground transition-colors",
-            busy || !coverReady ? "opacity-50" : "hover:bg-primary",
-          )}
+          className="flex-1"
         >
-          {busy ? (
-            <Spinner size="sm" className="h-3.5 w-3.5" />
-          ) : (
-            <ImageDown className="h-3.5 w-3.5" />
-          )}
           复制图片
-        </button>
-        <button
-          type="button"
+        </Button>
+        <Button
+          variant="outline"
           disabled={busy || !coverReady}
+          loading={busy}
+          icon={<Download className="h-3.5 w-3.5" />}
           onClick={() => void saveImage()}
-          className={cn(
-            "flex flex-1 items-center justify-center gap-1 rounded-md border border-border px-2 py-1.5 text-xs text-foreground transition-colors",
-            busy || !coverReady ? "opacity-50" : "hover:bg-secondary/60",
-          )}
+          className="flex-1"
         >
-          {busy ? (
-            <Spinner size="sm" className="h-3.5 w-3.5" />
-          ) : (
-            <Download className="h-3.5 w-3.5" />
-          )}
           保存为图片
-        </button>
+        </Button>
       </div>
       <div className="mt-1.5 text-center text-2xs text-muted-foreground">
         复制后可直接粘贴到聊天窗口

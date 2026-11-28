@@ -13,7 +13,6 @@ import { cn } from "@/lib/utils";
  *
  * 两档外观：
  * - `plain` 纯居中文字，嵌在列表 / 表格内部（不额外画框，避免行内出现套框）；
- * - `block` 虚线卡片，占据卡片位或整页留白（首页推荐位、详情页空列表）。
  */
 type EmptyStateProps = {
   /** 可选的图标（lucide 组件），不带则只渲染文字。 */
@@ -45,9 +44,9 @@ export function EmptyState(props: EmptyStateProps): React.JSX.Element {
       role={props.role}
       className={cn(
         "flex flex-col items-center justify-center text-center",
-        size === "sm" ? "gap-1.5 py-6" : "gap-2 py-10",
+        size === "sm" ? "gap-2 px-4 py-6" : "gap-3 px-6 py-12",
         variant === "block" &&
-          "rounded-xl border border-dashed border-border/80 px-4",
+          "rounded-xl bg-muted/35",
         tone === "destructive" ? "text-destructive" : "text-muted-foreground",
         props.className,
       )}
@@ -55,7 +54,8 @@ export function EmptyState(props: EmptyStateProps): React.JSX.Element {
       {Icon ? (
         <Icon
           className={cn(
-            "opacity-45",
+            "mb-1",
+            tone === "destructive" ? "text-destructive" : "text-muted-foreground/70",
             size === "sm" ? "h-5 w-5" : "h-7 w-7",
           )}
           aria-hidden
@@ -66,17 +66,17 @@ export function EmptyState(props: EmptyStateProps): React.JSX.Element {
           "font-medium",
           size === "sm" ? "text-xs" : "text-sm",
           // 主文案比说明亮一档：空态里最该被读到的是「空的是什么」。
-          tone === "destructive" ? "" : "text-foreground/75",
+          tone === "destructive" ? "" : "text-foreground",
         )}
       >
         {props.title}
       </span>
       {props.description ? (
-        <span className="max-w-sm text-xs text-muted-foreground/80">
+        <span className="max-w-sm text-xs leading-relaxed text-muted-foreground">
           {props.description}
         </span>
       ) : null}
-      {props.action ? <div className="pt-1">{props.action}</div> : null}
+      {props.action ? <div className="flex flex-wrap justify-center gap-2 pt-2">{props.action}</div> : null}
     </div>
   );
 }

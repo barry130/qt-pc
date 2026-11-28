@@ -15,7 +15,7 @@ const boundary = vi.hoisted(() => ({
   pages: [] as Array<Record<string, unknown>>, queue: [] as Track[], queueRevision: 7, ticket: 0, committed: new Set<number>(),
   authResult: { ok: true, user: { id: "123456789", nickname: "合成咪咕用户", avatar: "", vip: false, vipLabel: "" } } as Record<string, unknown>,
   authError: "", fmError: "", rejectSettingKey: "", deferredFm: null as Promise<Record<string, unknown>> | null,
-  engineAuth: new Map<string, string>(), acceptQueue: true, acceptAppend: true,
+  engineAuth: new Map<string, string>(), acceptQueue: true, acceptAppend: true, fmOptions: false,
   applyQueue: null as ((tracks: Track[], revision: number) => void) | null,
 }));
 function publish(payload: Record<string, unknown>): void {
@@ -37,6 +37,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: async (command: string, args: R
   }
   if (command === "abandon_play_intent") { boundary.committed.add(Number(args.playIntent)); return; }
   if (command === "set_play_mode") return;
+  if (command === "next") { boundary.committed.add(Number(args.playIntent)); return; }
   if (command === "play_queue") {
     const applied = boundary.acceptQueue && args.playIntent === boundary.ticket && !boundary.committed.has(boundary.ticket) && (args.expectedRevision === undefined || args.expectedRevision === boundary.queueRevision);
     boundary.committed.add(Number(args.playIntent));
@@ -72,7 +73,10 @@ vi.mock("@tauri-apps/api/event", () => ({
     if (request.entry === "sourceRegistry") result = { sources: [
       { id: "wyy", name: "网易云音乐", short: "网易", color: "fixture", accountRecommendations: { daily: true, fm: true } },
       { id: "qq", name: "QQ音乐", short: "QQ", color: "fixture", accountRecommendations: { fm: true } },
-      { id: "kg", name: "酷狗音乐", short: "酷狗", color: "fixture", auth: { methods: ["qrcode", "cookie"], domains: ["kugou.com"] }, accountRecommendations: { daily: true, fm: true } },
+      { id: "kg", name: "酷狗音乐", short: "酷狗", color: "fixture", ...(boundary.fmOptions ? { accountFmOptions: { defaultMode: "normal", modes: [
+        { id: "normal", name: "平台常规", description: "来自平台的常规说明", defaultScene: "taste", sceneLabel: "平台场景", scenes: [{ id: "taste", name: "平台口味" }, { id: "style", name: "平台风格" }] },
+        { id: "small", name: "平台小众", description: "来自平台的小众说明" }, { id: "radio", name: "平台广播" },
+      ] } } : {}), auth: { methods: ["qrcode", "cookie"], domains: ["kugou.com"] }, accountRecommendations: { daily: true, fm: true } },
       { id: "kw", name: "酷我音乐", short: "酷我", color: "fixture" },
       { id: "bili", name: "哔哩哔哩", short: "B站", color: "fixture" },
       { id: "migu", name: "咪咕音乐", short: "咪咕", color: "fixture", auth: { methods: ["cookie"], domains: ["migu.cn", "musicapp.migu.cn"] }, accountRecommendations: { fm: true } },
@@ -112,6 +116,7 @@ function page(source: "kg" | "migu", ids: string[]): Record<string, unknown> {
 }
 beforeEach(() => {
   vi.resetModules();
+  localStorage.removeItem("qt.account-fm.v1.kg"); boundary.fmOptions = false;
   boundary.settings.clear(); boundary.listeners.clear(); boundary.requests.length = 0; boundary.commands.length = 0; boundary.pages = [];
   boundary.queue = []; boundary.queueRevision = 7; boundary.ticket = 0; boundary.committed.clear(); boundary.applyQueue = null;
   boundary.engineAuth.clear(); boundary.acceptQueue = true; boundary.acceptAppend = true;
@@ -137,9 +142,12 @@ async function mountAccountAndControls() {
   const registry = await getSourceRegistry();
   useSourceRegistryStore.setState({ ready: true, generation: 1, sources: registry!.sources, catalog: registry!.sources });
   boundary.applyQueue = tracks => usePlayerStore.getState().applyQueue({ tracks, index: 0 });
-  const root = createRootRoute({ component: Outlet });
-  const route = createRoute({ getParentRoute: () => root, path: "/", component: () => <><SourceAccountsPage /><RecommendationSourceControl feature="daily" /><RadioPage /></> });
-  const router = createRouter({ routeTree: root.addChildren([route]), history: createMemoryHistory({ initialEntries: ["/"] }) });
+  // Keep the directory controls mounted, like AppShell's KeepAliveOutlet, while
+  // starting FM navigates to its dedicated player. This harness tests account UI.
+  const root = createRootRoute({ component: () => <><SourceAccountsPage /><RecommendationSourceControl feature="daily" /><RadioPage /><Outlet /></> });
+  const route = createRoute({ getParentRoute: () => root, path: "/", component: () => null });
+  const playing = createRoute({ getParentRoute: () => root, path: "/radio/playing", component: () => null });
+  const router = createRouter({ routeTree: root.addChildren([route, playing]), history: createMemoryHistory({ initialEntries: ["/"] }) });
   render(<RouterProvider router={router} />);
   const fm = await screen.findByRole("combobox", { name: "私人 FM 平台" });
   // 2026-11-14 卡头多了拖拽把手 + 左侧包裹层：按钮祖先层数变了，
@@ -172,6 +180,162 @@ function forbiddenFallbackCommands(): Array<{ command: string; args: Record<stri
 }
 
 describe("remaining FM at actual desktop account/save/control/store boundary", () => {
+  it("shows only declared account FM choices and validates source-local preferences against the live mode catalog", async () => {
+    boundary.fmOptions = true;
+    localStorage.setItem("qt.account-fm.v1.kg", JSON.stringify({ mode: "removed", scene: "unknown", cookie: "must-not-copy" }));
+    const { fm } = await mountAccountAndControls();
+    expect(screen.queryByRole("radiogroup", { name: "平台 FM 模式" })).toBeNull();
+    fireEvent.change(fm, { target: { value: "kg" } });
+    const modes = await screen.findByRole("radiogroup", { name: "平台 FM 模式" });
+    expect(within(modes).getAllByRole("radio").map(button => button.textContent)).toEqual(["平台常规", "平台小众", "平台广播"]);
+    expect(within(modes).getByRole("radio", { name: "平台常规" }).getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByText("来自平台的常规说明")).toBeTruthy();
+    expect(screen.getByRole("radiogroup", { name: "平台场景" })).toBeTruthy();
+    fireEvent.click(within(modes).getByRole("radio", { name: "平台小众" }));
+    await vi.waitFor(() => expect(JSON.parse(localStorage.getItem("qt.account-fm.v1.kg")!)).toEqual({ mode: "small" }));
+    expect(screen.queryByRole("radiogroup", { name: "平台场景" })).toBeNull();
+    expect(screen.getByText("来自平台的小众说明")).toBeTruthy();
+    expect(boundary.requests.filter(request => request.entry === "accountFmNext")).toEqual([]);
+    fireEvent.change(fm, { target: { value: "__app__" } });
+    expect(screen.queryByRole("radiogroup", { name: "平台 FM 模式" })).toBeNull();
+  });
+
+  it("replaces an owned live FM queue with the selected batch and retains the original pre-FM stash", async () => {
+    boundary.fmOptions = true;
+    const { fm, useRadioStore, usePlayerStore } = await mountAccountAndControls();
+    const original: Track = { id: "before-fm", title: "Before FM", singer: "Fixture", album: "", picUrl: "", duration: 180, platform: "local" };
+    usePlayerStore.getState().applyQueue({ tracks: [original], index: 0 });
+    boundary.queue = [original];
+    usePlayerStore.getState().applySnapshot({ trackId: original.id, sourceId: "local", status: "paused", positionMs: 12000, durationMs: 180000, bufferedMs: 0,
+      volume: 1, muted: false, playMode: "random", quality: "128k", queueIndex: 0, queueLen: 1, isLocal: true, urlFetchedAt: null,
+      playUrl: null, error: null, sleepTimerMs: null, sleepAfterTrack: false, speed: 1, track: original, outputDevice: "", bitrateKbps: null });
+    boundary.pages.push({ ...page("kg", ["NormalA"]), selection: { mode: "normal", scene: "taste" } });
+    await selectAndStart("kg", fm, useRadioStore);
+    const stash = useRadioStore.getState().stash;
+    const restore = useRadioStore.getState().restorePlayMode;
+    expect(restore).toBe("random");
+    expect(stash).toMatchObject({ positionMs: 12000, playing: false });
+    boundary.pages.push({ ...page("kg", ["SmallA", "SmallB"]), selection: { mode: "small" } });
+    fireEvent.click(screen.getByRole("radio", { name: "平台小众" }));
+    await vi.waitFor(() => expect(usePlayerStore.getState().queue.map(track => track.id)).toEqual(["SmallA", "SmallB"]));
+    expect(useRadioStore.getState()).toMatchObject({ active: true, queueClaimed: true, receivedCount: 2, accountSelection: { mode: "small" }, error: null });
+    expect(useRadioStore.getState().stash).toBe(stash);
+    expect(stash?.queue).toEqual([original]);
+    expect(useRadioStore.getState().restorePlayMode).toBe(restore);
+    expect(boundary.requests.filter(request => request.entry === "accountFmNext").map(request => request.args)).toEqual([
+      { source: "kg", accountId: "123456", selection: { mode: "normal", scene: "taste" } },
+      { source: "kg", accountId: "123456", selection: { mode: "small" } },
+    ]);
+    expect(boundary.commands.filter(call => call.command === "play_queue").at(-1)?.args.expectedRevision).toBe(7);
+    expect(boundary.requests.some(request => /feedback/i.test(String(request.entry)))).toBe(false);
+  });
+
+  it("can change FM strategy after an accepted Next action within the same owned queue", async () => {
+    boundary.fmOptions = true;
+    const { fm, useRadioStore, usePlayerStore } = await mountAccountAndControls();
+    boundary.pages.push({ ...page("kg", ["NormalA", "NormalB"]), selection: { mode: "normal", scene: "taste" } });
+    await selectAndStart("kg", fm, useRadioStore);
+    await act(async () => { await usePlayerStore.getState().nextTrack(); });
+    boundary.pages.push({ ...page("kg", ["SmallAfterNext"]), selection: { mode: "small" } });
+    fireEvent.click(screen.getByRole("radio", { name: "平台小众" }));
+    await vi.waitFor(() => expect(usePlayerStore.getState().queue.map(track => track.id)).toEqual(["SmallAfterNext"]));
+    expect(useRadioStore.getState()).toMatchObject({ active: true, queueClaimed: true, accountSelection: { mode: "small" } });
+  });
+
+  it("uses a declared scene for replacement and keeps that selection scoped to its continuation cursor", async () => {
+    boundary.fmOptions = true;
+    const { fm, useRadioStore, usePlayerStore } = await mountAccountAndControls();
+    boundary.pages.push({ ...page("kg", ["NormalA"]), selection: { mode: "normal", scene: "taste" } });
+    await selectAndStart("kg", fm, useRadioStore);
+    boundary.pages.push({ ...page("kg", ["StyleA"]), cursor: "style-cursor", selection: { mode: "normal", scene: "style" } });
+    fireEvent.click(screen.getByRole("radio", { name: "平台风格" }));
+    await vi.waitFor(() => expect(usePlayerStore.getState().queue.map(track => track.id)).toEqual(["StyleA"]));
+    expect(JSON.parse(localStorage.getItem("qt.account-fm.v1.kg")!)).toEqual({ mode: "normal", scene: "style" });
+    boundary.pages.push({ ...page("kg", ["StyleB"]), selection: { mode: "normal", scene: "style" } });
+    fireEvent.click(screen.getByRole("button", { name: "补充推荐" }));
+    await vi.waitFor(() => expect(usePlayerStore.getState().queue.map(track => track.id)).toEqual(["StyleA", "StyleB"]));
+    expect(boundary.requests.filter(request => request.entry === "accountFmNext").at(-1)?.args).toEqual({ source: "kg", accountId: "123456", cursor: "style-cursor", selection: { mode: "normal", scene: "style" } });
+  });
+
+  it("discards a selected strategy response when the acknowledged account context is revoked", async () => {
+    boundary.fmOptions = true;
+    const { fm, auth, useRadioStore, usePlayerStore } = await mountAccountAndControls();
+    boundary.pages.push({ ...page("kg", ["NormalA"]), selection: { mode: "normal", scene: "taste" } });
+    await selectAndStart("kg", fm, useRadioStore);
+    let release!: (value: Record<string, unknown>) => void;
+    boundary.deferredFm = new Promise(resolve => { release = resolve; });
+    fireEvent.click(screen.getByRole("radio", { name: "平台小众" }));
+    await vi.waitFor(() => expect(boundary.requests.filter(request => request.entry === "accountFmNext")).toHaveLength(2));
+    await act(async () => { await auth.setSourceAuthToggle("kg", "meta", false); release({ ...page("kg", ["StaleAccount"]), selection: { mode: "small" } }); });
+    await vi.waitFor(() => expect(useRadioStore.getState()).toMatchObject({ active: false, queueClaimed: false, loading: false }));
+    expect(usePlayerStore.getState().queue.map(track => track.id)).toEqual(["NormalA"]);
+    expect(boundary.commands.filter(call => call.command === "play_queue")).toHaveLength(1);
+  });
+
+  it("discards a selected FM batch and stops without changing a queue chosen while its request was pending", async () => {
+    boundary.fmOptions = true;
+    const { fm, useRadioStore, usePlayerStore } = await mountAccountAndControls();
+    boundary.pages.push({ ...page("kg", ["NormalA"]), selection: { mode: "normal", scene: "taste" } });
+    await selectAndStart("kg", fm, useRadioStore);
+    let release!: (value: Record<string, unknown>) => void;
+    boundary.deferredFm = new Promise(resolve => { release = resolve; });
+    fireEvent.click(screen.getByRole("radio", { name: "平台小众" }));
+    await vi.waitFor(() => expect(boundary.requests.filter(request => request.entry === "accountFmNext")).toHaveLength(2));
+    const chosen: Track = { id: "user-chosen", title: "User chosen", singer: "Fixture", album: "", picUrl: "", duration: 180, platform: "local" };
+    boundary.queueRevision = 8; boundary.queue = [chosen];
+    usePlayerStore.getState().applyQueue({ tracks: [chosen], index: 0 });
+    await act(async () => { release({ ...page("kg", ["LateSmall"]), selection: { mode: "small" } }); });
+    await vi.waitFor(() => expect(useRadioStore.getState().loading).toBe(false));
+    expect(useRadioStore.getState()).toMatchObject({ active: false, queueClaimed: false });
+    expect(usePlayerStore.getState().queue).toEqual([chosen]);
+    expect(boundary.commands.filter(call => call.command === "play_queue")).toHaveLength(1);
+    expect(boundary.requests.some(request => /feedback/i.test(String(request.entry)))).toBe(false);
+  });
+
+  it.each(["stale-native-revision", "new-native-intent"])("does not claim a selected FM replacement over %s while the UI still shows its old queue", async race => {
+    boundary.fmOptions = true;
+    const { fm, useRadioStore, usePlayerStore } = await mountAccountAndControls();
+    boundary.pages.push({ ...page("kg", ["NormalA"]), selection: { mode: "normal", scene: "taste" } });
+    await selectAndStart("kg", fm, useRadioStore);
+    let release!: (value: Record<string, unknown>) => void;
+    boundary.deferredFm = new Promise(resolve => { release = resolve; });
+    fireEvent.click(screen.getByRole("radio", { name: "平台小众" }));
+    await vi.waitFor(() => expect(boundary.requests.filter(request => request.entry === "accountFmNext")).toHaveLength(2));
+    // Separate Native window has advanced, but deliberately withholds its UI event.
+    const originalTicket = boundary.ticket;
+    if (race === "stale-native-revision") boundary.queueRevision = 8;
+    else boundary.ticket += 1;
+    const nativeTicket = boundary.ticket;
+    const nativeQueue = [...boundary.queue];
+    expect(usePlayerStore.getState().queue.map(track => track.id)).toEqual(["NormalA"]);
+    await act(async () => { release({ ...page("kg", ["MustNotCommit"]), selection: { mode: "small" } }); });
+    await vi.waitFor(() => expect(useRadioStore.getState().loading).toBe(false));
+    expect(useRadioStore.getState()).toMatchObject({ active: false, queueClaimed: false });
+    expect(boundary.queue).toEqual(nativeQueue);
+    expect(boundary.ticket).toBe(nativeTicket);
+    expect(boundary.commands.filter(call => call.command === "play_queue")).toHaveLength(1);
+    expect(boundary.commands.filter(call => call.command === "begin_play_intent").at(-1)?.args).toEqual({ expectedRevision: 7 });
+    if (race === "new-native-intent") expect(boundary.committed.has(originalTicket + 1)).toBe(false);
+  });
+
+  it.each(["empty", "failed"])("keeps the current owned FM queue and reports a %s strategy fetch", async outcome => {
+    boundary.fmOptions = true;
+    const { fm, useRadioStore, usePlayerStore } = await mountAccountAndControls();
+    boundary.pages.push({ ...page("kg", ["NormalA"]), selection: { mode: "normal", scene: "taste" } });
+    await selectAndStart("kg", fm, useRadioStore);
+    const before = useRadioStore.getState();
+    if (outcome === "failed") boundary.fmError = "NETWORK";
+    else boundary.pages.push({ ...page("kg", []), exhausted: true, selection: { mode: "small" } });
+    fireEvent.click(screen.getByRole("radio", { name: "平台小众" }));
+    await screen.findByRole("alert");
+    await vi.waitFor(() => expect(useRadioStore.getState().loading).toBe(false));
+    expect(usePlayerStore.getState().queue.map(track => track.id)).toEqual(["NormalA"]);
+    expect(useRadioStore.getState()).toMatchObject({ active: true, queueClaimed: true, accountSelection: { mode: "normal", scene: "taste" }, queueRevision: before.queueRevision });
+    expect(useRadioStore.getState().stash).toBe(before.stash);
+    expect(useRadioStore.getState().restorePlayMode).toBe(before.restorePlayMode);
+    expect(boundary.commands.filter(call => call.command === "play_queue")).toHaveLength(1);
+  });
+
   it("新注册表露出酷狗/咪咕FM，咪咕Cookie真实导入保存并META注入后首批入队", async () => {
     const { fm, card, auth, useRadioStore, usePlayerStore, useRecommendationSourceStore } = await mountAccountAndControls();
     expect(within(fm).getAllByRole("option").map(option => option.textContent)).toEqual(["网易云音乐", "QQ音乐", "酷狗音乐", "咪咕音乐"]);
@@ -299,7 +463,7 @@ describe("remaining FM at actual desktop account/save/control/store boundary", (
     await selectAndStart("kg", fm, useRadioStore);
     let release!: (value: Record<string, unknown>) => void;
     boundary.deferredFm = new Promise(resolve => { release = resolve; });
-    fireEvent.click(screen.getByRole("button", { name: "换一批" }));
+    fireEvent.click(screen.getByRole("button", { name: "补充推荐" }));
     await vi.waitFor(() => expect(boundary.requests.filter(request => request.entry === "accountFmNext")).toHaveLength(2));
     fireEvent.change(fm, { target: { value: "migu" } });
     await screen.findByText("账号：合成咪咕用户（123456789）");
@@ -380,9 +544,9 @@ describe("remaining FM at actual desktop account/save/control/store boundary", (
       await selectAndStart(source, fm, useRadioStore);
       let release!: (value: Record<string, unknown>) => void;
       boundary.deferredFm = new Promise(resolve => { release = resolve; });
-      fireEvent.click(screen.getByRole("button", { name: "换一批" }));
+      fireEvent.click(screen.getByRole("button", { name: "补充推荐" }));
       await vi.waitFor(() => expect(boundary.requests.filter(request => request.entry === "accountFmNext")).toHaveLength(2));
-      fireEvent.click(screen.getByRole("button", { name: "停止 FM" }));
+      fireEvent.click(screen.getByRole("button", { name: "退出 FM" }));
       expect(useRadioStore.getState().active).toBe(false);
       await act(async () => { release(page(source, ["SyntheticLate"])); });
       await vi.waitFor(() => expect(useRadioStore.getState().loading).toBe(false));
@@ -400,7 +564,7 @@ describe("remaining FM at actual desktop account/save/control/store boundary", (
       await act(async () => { await auth.setSourceAuthToggle(source, "play", true); });
       let release!: (value: Record<string, unknown>) => void;
       boundary.deferredFm = new Promise(resolve => { release = resolve; });
-      fireEvent.click(screen.getByRole("button", { name: "换一批" }));
+      fireEvent.click(screen.getByRole("button", { name: "补充推荐" }));
       await vi.waitFor(() => expect(boundary.requests.filter(request => request.entry === "accountFmNext")).toHaveLength(2));
       await act(async () => { await auth.setSourceAuthToggle(source, "meta", false); release(page(source, ["SyntheticLate"])); });
       await vi.waitFor(() => expect(useRadioStore.getState().active).toBe(false));
@@ -420,7 +584,7 @@ describe("remaining FM at actual desktop account/save/control/store boundary", (
       const oldSavedAt = JSON.parse(boundary.settings.get(SOURCE_AUTH_ACCOUNTS_KEY)!)[source].savedAt;
       let release!: (value: Record<string, unknown>) => void;
       boundary.deferredFm = new Promise(resolve => { release = resolve; });
-      fireEvent.click(screen.getByRole("button", { name: "换一批" }));
+      fireEvent.click(screen.getByRole("button", { name: "补充推荐" }));
       await vi.waitFor(() => expect(boundary.requests.filter(request => request.entry === "accountFmNext")).toHaveLength(2));
       const user = { id: source === "kg" ? "123456" : "123456789", nickname: source === "kg" ? "合成酷狗用户" : "合成咪咕用户", avatar: "", vip: false, vipLabel: "" };
       await act(async () => { await auth.saveSourceAuthAccount(source, source === "kg" ? KG_COOKIE : MG_COOKIE, user); release(page(source, ["SyntheticLate"])); });
@@ -440,7 +604,7 @@ describe("remaining FM at actual desktop account/save/control/store boundary", (
       expect(usePlayerStore.getState().queue.map(track => [track.id, track.platform])).toEqual([["SyntheticB", source], ["SyntheticA", source]]);
       expect(useRadioStore.getState()).toMatchObject({ receivedCount: 2, queueRevision: 7, accountCursor: undefined });
       boundary.pages.push(page(source, ["SyntheticB", "SyntheticC", "SyntheticC"]));
-      fireEvent.click(screen.getByRole("button", { name: "换一批" }));
+      fireEvent.click(screen.getByRole("button", { name: "补充推荐" }));
       await vi.waitFor(() => expect(useRadioStore.getState().receivedCount).toBe(3));
       expect(usePlayerStore.getState().queue.map(track => track.id)).toEqual(["SyntheticB", "SyntheticA", "SyntheticC"]);
       expect(useRadioStore.getState()).toMatchObject({ active: true, queueClaimed: true, queueRevision: 8, accountCursor: undefined, exhausted: false });
@@ -460,7 +624,7 @@ describe("remaining FM at actual desktop account/save/control/store boundary", (
       await selectAndStart(source, fm, useRadioStore);
       const keys = [...useRadioStore.getState().usedKeys];
       boundary.pages.push(page(source, []), page(source, ["SyntheticB", "SyntheticA"]), page(source, []));
-      fireEvent.click(screen.getByRole("button", { name: "换一批" }));
+      fireEvent.click(screen.getByRole("button", { name: "补充推荐" }));
       await vi.waitFor(() => expect(useRadioStore.getState().exhausted).toBe(true));
       expect(useRadioStore.getState()).toMatchObject({ active: true, queueClaimed: true, queueRevision: 7, receivedCount: 2, accountCursor: undefined });
       expect([...useRadioStore.getState().usedKeys]).toEqual(keys);
@@ -468,7 +632,7 @@ describe("remaining FM at actual desktop account/save/control/store boundary", (
       expect(boundary.requests.filter(request => request.entry === "accountFmNext")).toHaveLength(4);
       expect(boundary.commands.filter(call => call.command === "queue_append_if_current")).toEqual([]);
       expect(boundary.pages).toEqual([]);
-      expect((screen.getByRole("button", { name: "换一批" }) as HTMLButtonElement).disabled).toBe(true);
+      expect((screen.getByRole("button", { name: "补充推荐" }) as HTMLButtonElement).disabled).toBe(true);
       await act(async () => { await useRadioStore.getState().refill(); });
       expect(boundary.requests.filter(request => request.entry === "accountFmNext")).toHaveLength(4);
       expect(forbiddenFallbackCommands()).toEqual([]);
@@ -495,7 +659,7 @@ describe("remaining FM at actual desktop account/save/control/store boundary", (
       boundary.pages.push(page(source, ["SyntheticB", "SyntheticA"]));
       await selectAndStart(source, fm, useRadioStore);
       boundary.acceptAppend = false; boundary.pages.push(page(source, ["SyntheticC"]));
-      fireEvent.click(screen.getByRole("button", { name: "换一批" }));
+      fireEvent.click(screen.getByRole("button", { name: "补充推荐" }));
       await vi.waitFor(() => expect(useRadioStore.getState().active).toBe(false));
       expect(useRadioStore.getState()).toMatchObject({ queueClaimed: false, receivedCount: 0, queueRevision: null, accountCursor: undefined });
       expect(useRadioStore.getState().usedKeys.size).toBe(0);

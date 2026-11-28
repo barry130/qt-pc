@@ -257,8 +257,8 @@ function PageShell(props: { children: React.ReactNode }): React.JSX.Element {
   const navigate = useNavigate();
   return (
     <div className="h-full min-w-0 overflow-y-auto">
-      <div className="px-5 pb-2 pt-6">
-        <div className="mb-4 flex items-center gap-2">
+      <div className="px-6 pb-6 pt-5">
+        <div className="mb-6 flex items-center gap-2">
           <button
             type="button"
             onClick={() => void navigate({ to: "/profile" })}
@@ -268,7 +268,7 @@ function PageShell(props: { children: React.ReactNode }): React.JSX.Element {
           >
             <ArrowLeft className="h-4 w-4" />
           </button>
-          <h1 className="text-xl font-bold tracking-tight">修改个人信息</h1>
+          <h1 className="text-xl font-semibold leading-tight tracking-tight">修改个人信息</h1>
         </div>
         {props.children}
       </div>

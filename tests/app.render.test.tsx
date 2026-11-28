@@ -19,6 +19,7 @@ vi.mock("@tauri-apps/api/window", () => ({
 }));
 vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn(async () => vi.fn()),
+  emitTo: vi.fn(async () => {}),
 }));
 
 // jsdom 未实现 matchMedia（useAppearanceEffect 的跟随系统模式需要）
@@ -59,5 +60,6 @@ describe("App 冒烟", () => {
     await act(async () => {
       await new Promise((r) => setTimeout(r, 0));
     });
-  });
+    // 整个 App 首次冷导入单跑就要约 5 秒，全量并发时更慢，默认 5 秒超时会误报
+  }, 30_000);
 });

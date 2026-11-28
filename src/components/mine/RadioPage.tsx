@@ -1,13 +1,19 @@
-import { Radio as RadioIcon, SkipForward, SlidersHorizontal, ThumbsDown, Play, Square } from "lucide-react";
+import { useMemo } from "react";
+import { useNavigate } from "@tanstack/react-router";
+import { Radio as RadioIcon, SkipForward, RefreshCw, ThumbsDown, Play, Pause, Square } from "lucide-react";
 import { DAILY_TASTE_HINT, DAILY_TASTE_LABEL } from "@/lib/daily-recommend";
 import { accountRecommendationContextIsCurrent } from "@/lib/account-recommendation";
 import type { DailyTaste } from "@/lib/recommend-types";
 import type { Track } from "@/types";
-import { useRadioStore } from "@/stores/radio";
+import { radioOwnsQueue, useRadioStore } from "@/stores/radio";
+import { useSourceRegistryStore } from "@/stores/sourceRegistry";
+import { readAccountFmSelection } from "@/lib/account-fm-selection";
 import { usePlayerStore } from "@/stores/player";
 import { useRecommendationSourceStore } from "@/stores/recommendation-source";
 import { RecommendationSourceControl } from "@/components/common/RecommendationSourceControl";
-import { Button, EmptyState, Segmented } from "@/components/ui";
+import { Button, EmptyState, PageHeader, Segmented } from "@/components/ui";
+import { CollectButton } from "@/components/player/CollectButton";
+import { useT } from "@/lib/i18n";
 
 /**
  * 私人 FM：页面只是旋钮，当前与接下来五首都读播放器的真实队列。
@@ -33,8 +39,11 @@ function Cover(props: { track: Track; className: string }): React.JSX.Element {
 }
 
 export function RadioPage(): React.JSX.Element {
-  const active = useRadioStore((s) => s.active);
-  const loading = useRadioStore((s) => s.loading);
+  const t = useT();
+  const navigate = useNavigate();
+  const active = useRadioStore(radioOwnsQueue);
+  const loading = useRadioStore((s) => s.loading || s.restoring);
+  const restoring = useRadioStore((s) => s.restoring);
   const error = useRadioStore((s) => s.error);
   const taste = useRadioStore((s) => s.taste);
   const exhausted = useRadioStore((s) => s.exhausted);
@@ -45,7 +54,25 @@ export function RadioPage(): React.JSX.Element {
   const setTaste = useRadioStore((s) => s.setTaste);
   const refill = useRadioStore((s) => s.refill);
   const dislike = useRadioStore((s) => s.dislike);
-  const accountMode = useRecommendationSourceStore((s) => s.fm.origin === "account");
+  const next = useRadioStore((s) => s.next);
+  const advancing = useRadioStore((s) => s.advancing);
+  const playing = usePlayerStore((s) => s.state?.status === "playing");
+  const toggle = usePlayerStore((s) => s.toggle);
+  const fmSource = useRecommendationSourceStore((s) => s.fm);
+  const accountMode = fmSource.origin === "account";
+  const catalog = useSourceRegistryStore((s) => s.sources);
+  const accountSelection = useRadioStore((s) => s.accountSelection);
+  const selectionRevision = useRadioStore((s) => s.selectionRevision);
+  const changeSelection = useRadioStore((s) => s.changeSelection);
+  const fmOptions = accountMode ? active && account?.sourceId === fmSource.sourceId
+    ? account.accountFmOptions : catalog.find(item => item.id === fmSource.sourceId)?.accountFmOptions : undefined;
+  const savedSelection = useMemo(() => {
+    // Preference saves invalidate this cached storage read without changing the catalog.
+    void selectionRevision;
+    return readAccountFmSelection(fmSource.sourceId, fmOptions);
+  }, [fmSource.sourceId, fmOptions, selectionRevision]);
+  const selected = active && account?.sourceId === fmSource.sourceId && accountSelection ? accountSelection : savedSelection;
+  const mode = fmOptions?.modes.find(item => item.id === selected?.mode);
 
   const queue = usePlayerStore((s) => s.queue);
   const queueIndex = usePlayerStore((s) => s.queueIndex);
@@ -54,69 +81,102 @@ export function RadioPage(): React.JSX.Element {
   const currentAccount = accountMode && account && accountRecommendationContextIsCurrent(account) ? account : null;
 
   return (
-    <div className="flex h-full flex-col overflow-y-auto px-6 py-4">
-      <header className="mb-4 flex flex-wrap items-center gap-3">
-        <div className="min-w-0 flex-1">
-          <h1 className="text-lg font-semibold">私人 FM</h1>
-          <p className="mt-0.5 text-xs text-muted-foreground">
-            {accountMode ? "按平台返回的顺序收听，不使用本地口味排序。"
-              : `按 ${DAILY_TASTE_LABEL[taste]} 一直听下去：每听几首自动补一批，同一位歌手一轮最多 3 首。`}
-          </p>
-        </div>
-        {!accountMode ? <Segmented value={taste} options={TASTE_OPTIONS} onChange={setTaste} label="推荐口味" /> : null}
-        {active ? (
-          <Button variant="outline" size="sm" icon={<Square />} onClick={() => stop()} title="退出 FM（原来的播放列表会接着放）">停止 FM</Button>
-        ) : (
-          <Button size="sm" icon={<Play />} loading={loading} onClick={() => void start(null)}>
-            {loading ? accountMode ? "正在读取平台 FM…" : "正在挑选…" : "开始收听"}
-          </Button>
-        )}
-      </header>
+    <div className="@container h-full min-w-0 overflow-y-auto px-6 pb-6">
+      <PageHeader
+        className="px-0 pb-6"
+        title="私人 FM"
+        description={accountMode ? "跟随你的平台口味，让喜欢的音乐接着播放。"
+          : "从收藏和听歌记录中挑选，熟悉的旋律也能换个听法。"}
+        actions={<>
+          {active ? <Button variant="primary" size="sm" icon={<RadioIcon />} onClick={() => void navigate({ to: "/radio/playing" })}>{t("listening.fm.open")}</Button> : null}
+          {active ? (
+            <Button variant="ghost" size="sm" icon={<Square />} onClick={() => stop()} title={t("listening.fm.exitHint")}>{t("listening.fm.exit")}</Button>
+          ) : restoring ? (
+            <Button variant="ghost" size="sm" onClick={() => stop(false)}>{t("listening.fm.cancelRestore")}</Button>
+          ) : (
+            <Button size="sm" icon={<Play />} loading={loading} onClick={() => {
+              void start(null);
+              void navigate({ to: "/radio/playing" });
+            }}>
+              {loading ? accountMode ? "正在读取平台 FM…" : "正在挑选…" : "开始收听"}
+            </Button>
+          )}
+        </>}
+      />
 
-      <RecommendationSourceControl feature="fm" className="mb-4">
-        {active && currentAccount ? (
-          <span aria-label="平台 FM 会话" className="hidden shrink-0 whitespace-nowrap text-xs text-muted-foreground @[32rem]:inline"
-            title={`${currentAccount.sourceName} · ${currentAccount.nickname}（${currentAccount.accountId}）· 平台原始顺序`}>
-            已接收 {receivedCount} 首
-          </span>
-        ) : null}
-      </RecommendationSourceControl>
+      <details open={!active} className="mb-6 rounded-xl border border-border/70 bg-card/70 px-4 py-3">
+        <summary className="cursor-pointer text-sm text-muted-foreground">{t("tools.fm.sourceAndMode")}</summary>
+        <div className="flex flex-col gap-3 py-3">
+          <RecommendationSourceControl feature="fm" value={fmSource}>
+            {active && currentAccount ? (
+              <span aria-label="平台 FM 会话" className="hidden shrink-0 whitespace-nowrap text-xs text-muted-foreground @[32rem]:inline"
+                title={`${currentAccount.sourceName} · ${currentAccount.nickname}（${currentAccount.accountId}）· 平台原始顺序`}>
+                已接收 {receivedCount} 首
+              </span>
+            ) : null}
+          </RecommendationSourceControl>
+          {!accountMode ? (
+            <div className="flex flex-col gap-2">
+              <div className="flex flex-wrap items-center gap-3">
+                <span className="text-xs text-muted-foreground">推荐口味</span>
+                <Segmented value={taste} options={TASTE_OPTIONS} onChange={setTaste} label="推荐口味" />
+              </div>
+              <p className="text-xs text-muted-foreground">{DAILY_TASTE_HINT[taste]}{active ? "。切换后，后续推荐使用新口味。" : ""}</p>
+            </div>
+          ) : fmOptions && selected ? (
+            <fieldset disabled={loading} className="flex flex-wrap items-center gap-3">
+              <legend className="sr-only">平台 FM 策略</legend>
+              <Segmented value={selected.mode} options={fmOptions.modes.map(item => ({ value: item.id, label: item.name, title: item.description }))}
+                onChange={value => void changeSelection({ mode: value })} label="平台 FM 模式" />
+              {mode?.scenes?.length ? <Segmented value={selected.scene ?? ""} options={mode.scenes.map(item => ({ value: item.id, label: item.name, title: item.description }))}
+                onChange={value => void changeSelection({ mode: selected.mode, scene: value })} label={mode.sceneLabel ?? "平台 FM 场景"} /> : null}
+              {mode?.description ? <p className="w-full text-xs text-muted-foreground">{mode.description}</p> : null}
+              {mode?.scenes?.find(item => item.id === selected.scene)?.description ? <p className="w-full text-xs text-muted-foreground">{mode.scenes.find(item => item.id === selected.scene)?.description}</p> : null}
+            </fieldset>
+          ) : null}
+        </div>
+      </details>
       {error !== null ? <p role="alert" className="mb-3 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">{error}</p> : null}
       {exhausted ? (
         <p role="status" className="mb-3 rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
-          {accountMode ? "平台本轮 FM 已没有新歌曲。可停止后重新开始；不会用应用曲库补齐。"
-            : "把曲库里能推的都排完了。换一批或切到别的口味能重新挑，也可以先把更多目录加进曲库。"}
+          {accountMode ? "平台暂时没有新推荐，队列里的歌曲仍可继续听。"
+            : "这一轮的歌曲已全部排好。多收藏一些歌曲，推荐会更丰富。"}
+          <Button size="xs" variant="ghost" disabled={loading} onClick={() => void start(null)}>{t("tools.fm.restart")}</Button>
         </p>
       ) : null}
 
       {!active ? (
-        <EmptyState icon={RadioIcon} title="私人 FM 还没开始" className="mt-6"
-          description={accountMode ? "登录所选平台并明确授权数据面后开始收听；歌曲由该账号的 FM 返回。" : "它会按你的口味画像挑歌，并且一直往后接，不用自己排队列。"} />
+        <EmptyState icon={RadioIcon} title={t(restoring ? "listening.fm.restoring" : loading ? "listening.fm.loading" : "listening.fm.inactive")}
+          description={t(restoring ? "listening.fm.restoringHint" : loading ? "listening.fm.loadingHint" : "listening.fm.inactiveHint")} />
       ) : current === undefined ? (
-        <EmptyState icon={RadioIcon} title="队列里还没有歌" description="点「换一批」让 FM 重新接收一批歌曲。" className="mt-6" />
+        <EmptyState icon={RadioIcon} title="正在准备推荐" description="歌曲准备好后会显示在这里。" />
       ) : (
         <>
-          <section data-testid="radio-current" className="flex items-center gap-4 rounded-lg border border-border bg-card/60 p-4">
-            <Cover track={current} className="h-24 w-24" />
+          <section data-testid="radio-current" className="flex flex-col items-center gap-6 rounded-xl border border-border/70 bg-card/70 p-6 @[36rem]:flex-row">
+            <Cover track={current} className="h-40 w-40 @[36rem]:h-48 @[36rem]:w-48" />
             <div className="min-w-0 flex-1">
-              <p className="text-xs text-muted-foreground">正在播放</p>
-              <p className="truncate text-base font-medium" title={current.title}>{current.title}</p>
+              <p className="text-xs text-muted-foreground">{playing ? "正在播放" : "已暂停"}</p>
+              <p className="my-2 break-words text-2xl font-semibold" title={current.title}>{current.title}</p>
               <p className="truncate text-xs text-muted-foreground" title={current.singer}>{current.singer}{current.album ? ` · ${current.album}` : ""}</p>
-            </div>
-            <div className="flex shrink-0 items-center gap-2">
-              {!accountMode ? (
-                <Button variant="ghost" size="sm" icon={<ThumbsDown />} title="不喜欢：加入屏蔽并立刻换一首" onClick={() => void dislike(current)}>不喜欢</Button>
-              ) : null}
-              <Button variant="outline" size="sm" icon={<SkipForward />} onClick={() => void usePlayerStore.getState().nextTrack().catch(() => undefined)} title="下一首">下一首</Button>
-              <Button variant="outline" size="sm" icon={<SlidersHorizontal />} loading={loading} disabled={exhausted} onClick={() => void refill()}
-                title={accountMode ? "从平台接收下一批并接在队尾" : "按当前口味重新挑一批接在队尾"}>换一批</Button>
+              <div className="mt-6 flex flex-wrap items-center gap-3">
+                <CollectButton track={current} />
+                <Button size="lg" icon={playing ? <Pause /> : <Play />} onClick={() => void toggle()}>{playing ? t("tools.fm.pause") : t("listening.fm.resume")}</Button>
+                <Button variant="outline" size="sm" icon={<SkipForward />} loading={advancing} onClick={() => void next()} title={t("tools.fm.skipHint")}>{t("tools.fm.next")}</Button>
+              </div>
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                {!accountMode ? (
+                  <Button variant="ghost" size="sm" icon={<ThumbsDown />} title="不喜欢：加入屏蔽并立刻换一首" onClick={() => void dislike(current)}>不喜欢</Button>
+                ) : null}
+                <Button variant="ghost" size="sm" icon={<RefreshCw />} loading={loading} disabled={exhausted} onClick={() => void refill()}
+                  title="补充后续推荐，当前歌曲继续播放">补充推荐</Button>
+              </div>
             </div>
           </section>
 
-          <section className="mt-5">
+          <section className="mt-6">
             <h2 className="mb-2 text-xs font-medium text-muted-foreground">接下来</h2>
             {upcoming.length === 0 ? (
-              <p className="text-xs text-muted-foreground">{exhausted ? "平台本轮没有更多歌曲。" : "队列已经见底，正在补下一批…"}</p>
+              <p className="text-xs text-muted-foreground">{exhausted ? t("tools.fm.exhaustedShort") : loading ? t("listening.fm.preparing") : t("listening.fm.emptyQueue")}</p>
             ) : (
               <ul data-testid="radio-upcoming" className="flex flex-col">
                 {upcoming.map((track, index) => (

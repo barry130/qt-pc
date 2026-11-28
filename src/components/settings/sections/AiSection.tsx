@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useState } from "react";
 import { AiProvidersDialog } from "@/components/settings/AiProvidersPanel";
+import { LocalSubtitleModelsSection } from "@/components/settings/sections/LocalSubtitleModelsSection";
 import { aiModeOptionsFor, readAiMode, resolveAiMode, type AiEngineMode } from "@/lib/ai-mode";
 import { DAILY_TASTE_ORDER, readTaste, saveMode, saveTaste, type DailyTaste } from "@/lib/daily-recommend";
 import { errMsg } from "@/lib/utils";
 import { isAdmin, isSessionValid, useAuthStore } from "@/stores/auth";
 import { toastError } from "@/stores/toast";
+import { useAiSettingsStore } from "@/stores/aiSettings";
 import { Segmented, SettingRow } from "../controls";
 import { useT, type MessageKey } from "@/lib/i18n";
+import { Button, CONTROL_TRACK } from "@/components/ui/button";
 
 // ---------- AI 设置（全局 AI 模式 + 客户端直连模型） ----------
 
@@ -121,6 +124,8 @@ export function AiSection(): React.JSX.Element {
   const tasteOptions = DAILY_TASTE_ORDER.map((value) => ({ value, label: tr(TASTE_LABEL_KEY[value]) }));
   /** 供应商配置弹窗：设置页只留一行入口，点开是一个弹窗（用户 2026-10-24 要求）。 */
   const [providersOpen, setProvidersOpen] = useState(false);
+  const settingsTab = useAiSettingsStore((state) => state.tab);
+  const setSettingsTab = useAiSettingsStore((state) => state.setTab);
 
   useEffect(() => {
     let disposed = false;
@@ -173,7 +178,24 @@ export function AiSection(): React.JSX.Element {
 
 
   return (
-    <div className="max-w-4xl divide-y divide-border">
+    <div className="max-w-4xl">
+      <div role="tablist" aria-label={tr("settings.ai.tabsAria")} className={`mb-4 inline-flex max-w-full gap-1 overflow-x-auto ${CONTROL_TRACK}`} onKeyDown={(event) => {
+        if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+        event.preventDefault();
+        const next = event.key === "Home" ? "general" : event.key === "End" ? "subtitle" : settingsTab === "general" ? "subtitle" : "general";
+        setSettingsTab(next);
+        event.currentTarget.querySelector<HTMLButtonElement>("#ai-tab-" + next)?.focus();
+      }}>
+        <Button variant="choice" selected={settingsTab === "general"} role="tab" id="ai-tab-general" aria-controls="ai-panel-general" aria-selected={settingsTab === "general"} tabIndex={settingsTab === "general" ? 0 : -1}
+          className="whitespace-nowrap focus-visible:ring-inset focus-visible:ring-offset-0"
+          onClick={() => setSettingsTab("general")}>{tr("settings.ai.tabGeneral")}</Button>
+        <Button variant="choice" selected={settingsTab === "subtitle"} role="tab" id="ai-tab-subtitle" aria-controls="ai-panel-subtitle" aria-selected={settingsTab === "subtitle"} tabIndex={settingsTab === "subtitle" ? 0 : -1}
+          className="whitespace-nowrap focus-visible:ring-inset focus-visible:ring-offset-0"
+          onClick={() => setSettingsTab("subtitle")}>{tr("settings.ai.tabLocalSubtitle")}</Button>
+      </div>
+      {settingsTab === "general" ? (
+        <div id="ai-panel-general" role="tabpanel" aria-labelledby="ai-tab-general" tabIndex={0} className="focus-visible:outline-none">
+          <div className="divide-y divide-border">
       <SettingRow
         title={tr("settings.ai.engineTitle")}
         description={tr("settings.ai.engineHint")}
@@ -204,13 +226,12 @@ export function AiSection(): React.JSX.Element {
           title={tr("settings.ai.modelsTitle")}
           description={tr("settings.ai.modelsHint")}
         >
-          <button
-            type="button"
+          <Button
+            variant="outline"
             onClick={() => setProvidersOpen(true)}
-            className="rounded-lg border border-border bg-background px-3 py-1.5 text-xs text-foreground transition-colors hover:bg-secondary"
           >
             {tr("settings.ai.manageModels")}
-          </button>
+          </Button>
         </SettingRow>
       ) : (
         <SettingRow
@@ -221,13 +242,12 @@ export function AiSection(): React.JSX.Element {
               : tr("settings.ai.modelsHintUnused", { mode: tr(MODE_LABEL_KEY[mode]) })
           }
         >
-          <button
-            type="button"
+          <Button
+            variant="outline"
             onClick={() => pickMode("local")}
-            className="rounded-lg border border-border bg-background px-3 py-1.5 text-xs text-foreground transition-colors hover:bg-secondary"
           >
             {tr("settings.ai.switchToLocal")}
-          </button>
+          </Button>
         </SettingRow>
       )}
 
@@ -249,6 +269,13 @@ export function AiSection(): React.JSX.Element {
         {mode !== null ? tr("settings.ai.footnoteMode", { mode: tr(MODE_LABEL_KEY[mode]) }) : ""}
         {taste !== null ? tr("settings.ai.footnoteTaste", { taste: tr(TASTE_LABEL_KEY[taste]) }) : ""}
       </p>
+          </div>
+        </div>
+      ) : (
+        <div id="ai-panel-subtitle" role="tabpanel" aria-labelledby="ai-tab-subtitle" tabIndex={0} className="focus-visible:outline-none">
+          <LocalSubtitleModelsSection />
+        </div>
+      )}
     </div>
   );
 }

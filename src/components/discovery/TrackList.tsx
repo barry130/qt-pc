@@ -1,6 +1,7 @@
+import { useT } from "@/lib/i18n";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
-import { Ban, Copy, Disc3, Download, Heart, ListEnd, Play, RefreshCw, Star, Tag, User, X } from "lucide-react";
+import { Ban, Copy, Disc3, Download, Heart, ListEnd, MoreHorizontal, Play, RefreshCw, Star, Tag, User, X } from "lucide-react";
 import type { Track } from "@/types";
 import { qtresCoverUrl, formatTime } from "@/lib/lrc";
 import { usePlayerStore } from "@/stores/player";
@@ -130,6 +131,7 @@ export function TrackList(props: {
   const plainRow = local?.plainRow === true;
   const play = usePlayerStore((s) => s.play);
   const currentTrackId = usePlayerStore((s) => s.state?.trackId ?? null);
+  const currentPlatform = usePlayerStore((s) => s.state?.track?.platform ?? s.state?.sourceId ?? null);
   const downloaded = useDownloadsStore((s) => s.downloaded);
   const active = useDownloadsStore((s) => s.active);
   const rulesVersion = useDislikesStore((s) => s.version);
@@ -246,7 +248,7 @@ export function TrackList(props: {
             key={rowKeys[i]}
             track={t}
             index={i}
-            active={currentTrackId === t.id}
+            active={currentTrackId === t.id && currentPlatform === t.platform}
             downloaded={isDownloaded}
             downloading={!isDownloaded && active.has(dbId)}
             disliked={dislikeFlags[i] === true}
@@ -352,6 +354,7 @@ const TrackRow = memo(function TrackRow(props: TrackRowProps): React.JSX.Element
     reason,
   } = props;
   const navigate = useNavigate();
+  const tr = useT();
   const cover = qtresCoverUrl(t.picUrl);
   /** 右键菜单的位置（鼠标坐标）；`null` = 没开 */
   const [ctx, setCtx] = useState<{ x: number; y: number } | null>(null);
@@ -522,6 +525,7 @@ const TrackRow = memo(function TrackRow(props: TrackRowProps): React.JSX.Element
       role="button"
       data-track-row="true"
       tabIndex={0}
+      aria-current={activeRow ? "true" : undefined}
       aria-pressed={selectable ? selected : undefined}
       aria-keyshortcuts={selectable ? "Control+Space Meta+Space Shift+Space Control+A Meta+A Escape" : undefined}
       onClick={(e) => {
@@ -554,8 +558,8 @@ const TrackRow = memo(function TrackRow(props: TrackRowProps): React.JSX.Element
         e.preventDefault();
         setCtx({ x: e.clientX, y: e.clientY });
       }}
-      className={`cv-row group flex w-full cursor-pointer items-center gap-3 px-4 py-2 text-left transition-colors hover:bg-secondary focus-visible:bg-secondary focus-visible:outline-none ${
-        selected ? "bg-primary/10 ring-1 ring-inset ring-primary/25" : activeRow ? "bg-secondary/60" : ""
+      className={`cv-row group flex min-h-14 w-full cursor-pointer items-center gap-3 rounded-lg px-4 py-2 text-left transition-colors hover:bg-secondary/60 focus-visible:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring codex:rounded-none codex:border-b codex:border-border/50 ${
+        selected ? "bg-primary/10 ring-1 ring-inset ring-primary/25" : activeRow ? "bg-primary/5" : ""
         // 被屏蔽的行压暗：还能点、还能播（规则只是「别自动出现」），
         // 但要让人一眼看出它不在常规轮换里
       } ${disliked ? "opacity-40" : ""}`}
@@ -606,7 +610,7 @@ const TrackRow = memo(function TrackRow(props: TrackRowProps): React.JSX.Element
         )}
       </span>
       {!plainRow && (
-        <div className="h-9 w-9 shrink-0 overflow-hidden rounded bg-secondary">
+        <div className="h-9 w-9 shrink-0 overflow-hidden rounded-md bg-secondary">
           {t.platform === "local" ? (
             <LocalCover path={t.id} className="h-full w-full object-cover" />
           ) : cover ? (
@@ -616,7 +620,7 @@ const TrackRow = memo(function TrackRow(props: TrackRowProps): React.JSX.Element
       )}
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-1.5">
-          <span className="truncate text-sm">{t.title}</span>
+          <span className={`truncate text-sm ${activeRow ? "font-medium text-primary" : ""}`}>{t.title}</span>
           {/* 平台简称：本地曲目由 SourceTag 自己判空（本地没有"平台"可言） */}
           <SourceTag platform={t.platform} size="xs" />
           {!plainRow && isDownloaded && (
@@ -640,6 +644,7 @@ const TrackRow = memo(function TrackRow(props: TrackRowProps): React.JSX.Element
             ) : (
               <button
                 type="button"
+                aria-label={tr("tools.track.viewSinger", { name: t.singer })}
                 onClick={(e) => {
                   e.stopPropagation();
                   openArtist();
@@ -658,6 +663,7 @@ const TrackRow = memo(function TrackRow(props: TrackRowProps): React.JSX.Element
               ) : (
                 <button
                   type="button"
+                  aria-label={tr("tools.track.viewAlbum", { name: t.album })}
                   onClick={(e) => {
                     e.stopPropagation();
                     openAlbum();
@@ -759,6 +765,18 @@ const TrackRow = memo(function TrackRow(props: TrackRowProps): React.JSX.Element
         >
           <Ban className="h-3.5 w-3.5" />
         </button>
+        <IconButton
+          label={tr("tools.track.more", { name: t.title })}
+          ariaHasPopup="menu"
+          ariaExpanded={ctx !== null}
+          onClick={(e) => {
+            e.stopPropagation();
+            const rect = e.currentTarget.getBoundingClientRect();
+            setCtx({ x: rect.left, y: rect.bottom });
+          }}
+        >
+          <MoreHorizontal />
+        </IconButton>
       </div>
       <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
         {t.duration > 0 ? formatTime(t.duration * 1000) : ""}

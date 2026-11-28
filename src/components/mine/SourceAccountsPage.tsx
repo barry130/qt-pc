@@ -7,14 +7,15 @@ import {
   readSourceAuthAccounts,
   readSourceAuthAccountsSync,
   readSourceAuthTogglesFor,
+  refreshAllSourceAccounts,
   removeSourceAuthAccount,
   saveSourceAuthAccount,
   setSourceAuthToggle,
+  SOURCE_AUTH_ACCOUNTS_CHANGED_EVENT,
   type SourceAuthAccount,
   type SourceAuthToggles,
 } from "@/lib/source-auth";
 import {
-  authCheckUser,
   authImportCookie,
   authLoginByPassword,
   authLoginByPhone,
@@ -38,14 +39,13 @@ import {
   sourcePlayQualityOf,
 } from "@/lib/source-quality";
 import type { Quality } from "@/types";
-import { buttonClass, Modal } from "@/components/ui";
+import { Button, buttonClass, Modal, PageHeader, Select, Switch } from "@/components/ui";
 import {
   movePolicySource,
   policyOrder,
   saveSourcePolicy,
   sourceEnabled,
   sourcePolicyError,
-  sourcePolicyRevision,
   sourcePolicySnapshot,
   togglePolicySource,
   waitSourcePolicy,
@@ -106,31 +106,6 @@ type SourceCard = {
   orphan?: boolean;
 };
 
-function Switch(props: { checked: boolean; onToggle: () => void; disabled?: boolean; label?: string }): React.JSX.Element {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={props.checked}
-      aria-disabled={props.disabled}
-      aria-label={props.label}
-      disabled={props.disabled}
-      onClick={() => {
-        if (!props.disabled) props.onToggle();
-      }}
-      className={`relative h-5 w-9 shrink-0 rounded-full transition-colors disabled:opacity-40 disabled:hover:cursor-not-allowed ${
-        props.checked ? "bg-primary" : "bg-muted-foreground/30"
-      }`}
-    >
-      <span
-        className={`absolute top-[0.125rem] h-4 w-4 rounded-full bg-background shadow transition-[left,transform] duration-base ${
-          props.checked ? "left-[1.125rem]" : "left-[0.125rem]"
-        }`}
-      />
-    </button>
-  );
-}
-
 export function SourceAccountsPage(): React.JSX.Element {
   const sources = useSourceRegistryStore((s) => s.catalog);
   const ensure = useSourceRegistryStore((s) => s.ensure);
@@ -142,8 +117,6 @@ export function SourceAccountsPage(): React.JSX.Element {
   const [loaded, setLoaded] = useState(false);
   /** 每源生效开关（source → { useMeta, usePlay }） */
   const [toggles, setToggles] = useState<Record<string, SourceAuthToggles>>({});
-  /** 启动校验发现已失效的凭据（仍展示账号，标「已过期」引导重新登录） */
-  const [stale, setStale] = useState<Record<string, boolean>>({});
   /** 扫码弹窗：非 null = 开着（含会话 key、二维码图与当前轮询状态） */
   const [qr, setQr] = useState<{
     source: string;
@@ -222,41 +195,32 @@ export function SourceAccountsPage(): React.JSX.Element {
   ];
 
   useEffect(() => {
+    let cancelled = false;
+    const updateAccounts = (): void => setAccounts({ ...readSourceAuthAccountsSync() });
+    window.addEventListener(SOURCE_AUTH_ACCOUNTS_CHANGED_EVENT, updateAccounts);
     void ensure();
     void (async () => {
       await waitSourcePolicy();
       const acc = await readSourceAuthAccounts();
-      setAccounts(acc);
+      if (cancelled) return;
+      updateAccounts();
       setLoaded(true);
       // 每源读生效开关（未物化的源走解析链：旧全局键 → 数据开/播放关）
       const entries = await Promise.all(
         [...sources.map((s) => s.id), ...Object.keys(acc)].map(async (id) => [id, await readSourceAuthTogglesFor(id)] as const),
       );
+      if (cancelled) return;
       setToggles(Object.fromEntries(entries));
       // 各平台独立音质：先确保缓存装好（AppShell 启动也拉，这里幂等兜底）
       await loadSourceQualities();
+      if (cancelled) return;
       setQualityTick((t) => t + 1);
-      // 已存凭据有效性：失效只标记不打扰（凭据保留，用户可选择重新登录）。
-      // credential 非空 = 包侧已用 refresh_key 轮换出新 cookie（QQ 短期
-      // musickey 保活），落库更新让官方线路/后续校验拿到新 keyst；轮换应答
-      // 随行下发的 refresh_token（bili 等源）并入 extras 一并落库。
-      for (const [source, account] of Object.entries(acc)) {
-        if (!sourceEnabled(source)) continue;
-        const policyToken = sourcePolicyRevision();
-        authCheckUser(source, account.cookie, account.extras)
-          .then((r) => {
-            if (policyToken !== sourcePolicyRevision() || !sourceEnabled(source)) return;
-            if (r.credential !== null && r.user !== null) {
-              const extras = mergeCredentialExtras(account.extras, r.refreshToken);
-              void saveSourceAuthAccount(source, r.credential, r.user, extras).catch(
-                () => undefined,
-              );
-            }
-            setStale((prev) => ({ ...prev, [source]: !r.ok }));
-          })
-          .catch(() => undefined);
-      }
+      void refreshAllSourceAccounts("音源平台管理").catch(() => undefined);
     })();
+    return () => {
+      cancelled = true;
+      window.removeEventListener(SOURCE_AUTH_ACCOUNTS_CHANGED_EVENT, updateAccounts);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 注册表 sources 只影响登录入口显隐，开关/账号初始读取只跑一次
   }, [ensure]);
 
@@ -355,6 +319,25 @@ export function SourceAccountsPage(): React.JSX.Element {
       });
   };
 
+  const relogin = (item: SourceCard): void => {
+    if (item.methods.includes("qrcode")) {
+      startQr(item.id, item.name);
+    } else if (item.webLogin) {
+      startWebLogin(item);
+    } else if (item.methods.includes("sms")) {
+      setSms({ source: item.id, sourceName: item.name, stage: "phone", key: "", message: "" });
+      setPhoneText("");
+      setCodeText("");
+    } else if (item.methods.includes("password")) {
+      setPwd({ source: item.id, sourceName: item.name });
+      setAccountText("");
+      setPwdText("");
+    } else if (item.methods.includes("cookie")) {
+      setCookieSource(item.id);
+      setCookieText("");
+    }
+  };
+
   // 轮询按「会话 key」起停：状态更新不改依赖，只有换二维码/关弹窗才重置间隔
   const qrKey = qr?.key;
   const qrSource = qr?.source;
@@ -380,7 +363,6 @@ export function SourceAccountsPage(): React.JSX.Element {
                 const tg = await readSourceAuthTogglesFor(qrSource);
                 setToggles((prev) => ({ ...prev, [qrSource]: tg }));
                 refreshAccounts();
-                setStale((prev) => ({ ...prev, [qrSource]: false }));
                 setQr(null);
                 toast(`已登录${r.user.nickname}（${r.user.vip ? r.user.vipLabel || "会员" : "非会员"}）`);
                 // 落库成功的下一步：登录即自动拉差集（用户 2026-10-27 定稿：默认开启）
@@ -427,7 +409,6 @@ export function SourceAccountsPage(): React.JSX.Element {
           const tg = await readSourceAuthTogglesFor(source);
           setToggles((prev) => ({ ...prev, [source]: tg }));
           refreshAccounts();
-          setStale((prev) => ({ ...prev, [source]: false }));
           setCookieSource(null);
           setCookieText("");
           toast(`已导入${sourceName}登录：${user.nickname}`);
@@ -449,7 +430,6 @@ export function SourceAccountsPage(): React.JSX.Element {
       const tg = await readSourceAuthTogglesFor(source);
       setToggles((prev) => ({ ...prev, [source]: tg }));
       refreshAccounts();
-      setStale((prev) => ({ ...prev, [source]: false }));
       toast(`已登录${user.nickname}（${user.vip ? user.vipLabel || "会员" : "非会员"}）`);
       // 落库成功的下一步：登录即自动拉差集（用户 2026-10-27 定稿：默认开启）
       maybeAutoSync(source, sourceName);
@@ -738,16 +718,12 @@ export function SourceAccountsPage(): React.JSX.Element {
 
   return (
     <div className="flex h-full min-w-0 flex-col">
-      <div className="flex items-start justify-between gap-3 border-b border-border px-4 py-3">
-        <div className="min-w-0">
-          <h1 className="text-xl font-bold tracking-tight">音源平台管理</h1>
-          <p className="mt-1 text-xs text-muted-foreground">
-            每个音源一张卡片：登录、启用与优先级、聚合搜索、登录态与音质全部在此按源管理；拖动卡片左侧把手调整优先级；凭据只存本机。
-          </p>
-        </div>
-        {cards.length > 0 ? (
-          <button
-            type="button"
+      <PageHeader
+        title="音源平台管理"
+        description="每个音源一张卡片：登录、启用与优先级、聚合搜索、登录态与音质全部在此按源管理；拖动卡片左侧把手调整优先级；凭据只存本机。"
+        actions={cards.length > 0 ? (
+          <Button
+            variant="ghost"
             onClick={() => {
               // 有展开的 → 全部折叠（allCollapsed=true）；全折叠 → 全部展开
               // （allCollapsed=false）。顺带清掉单卡覆盖表。
@@ -755,7 +731,6 @@ export function SourceAccountsPage(): React.JSX.Element {
               setCollapsed({});
             }}
             title={anyCardExpanded ? "收起所有音源的平台设置" : "展开所有音源的平台设置"}
-            className="flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
           >
             {anyCardExpanded ? (
               <ChevronsDownUp aria-hidden="true" className="h-3.5 w-3.5" />
@@ -763,10 +738,10 @@ export function SourceAccountsPage(): React.JSX.Element {
               <ChevronsUpDown aria-hidden="true" className="h-3.5 w-3.5" />
             )}
             {anyCardExpanded ? "全部折叠" : "全部展开"}
-          </button>
+          </Button>
         ) : null}
-      </div>
-      <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
+      />
+      <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-6 pt-2">
         {policyMessage ? (
           <p role="status" className="mb-2 text-xs text-amber-600 dark:text-amber-400">
             {policyMessage}
@@ -796,7 +771,7 @@ export function SourceAccountsPage(): React.JSX.Element {
                       : "border-border"
                   } ${draggingId === item.id ? "opacity-70 ring-2 ring-primary/60" : ""}`}
                 >
-                  <div className="flex items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="flex min-w-0 items-center gap-1">
                     {!item.orphan ? (
                       <span
@@ -848,7 +823,7 @@ export function SourceAccountsPage(): React.JSX.Element {
                         </span>
                       ) : null}
                       {account ? (
-                        stale[item.id] ? (
+                        account.expired ? (
                           <span className="shrink-0 text-2xs text-amber-500 dark:text-amber-400">
                             凭据已过期
                           </span>
@@ -861,19 +836,30 @@ export function SourceAccountsPage(): React.JSX.Element {
                     </button>
                   </div>
                     {account ? (
-                      <span className="flex shrink-0 items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setSyncDialog({ source: item.id, sourceName: item.name })}
-                          title={
-                            tg.useMeta
-                              ? "拉取平台侧全部收藏歌单，与本地「我的歌单」对比"
-                              : "已登录，但「数据请求使用登录态」未开启：点开后会提示一键开启再同步"
-                          }
-                          className="rounded-md border border-border px-2 py-1 text-xs hover:bg-accent"
-                        >
-                          同步歌单
-                        </button>
+                      <span className="flex flex-wrap items-center gap-2">
+                        {account.expired && (item.methods.length > 0 || item.webLogin) ? (
+                          <Button
+                            variant="primary"
+                            onClick={() => relogin(item)}
+                            disabled={qrBusy || webLoginBusy !== null}
+                          >
+                            重新登录
+                          </Button>
+                        ) : (
+                          <Button
+                            onClick={() => setSyncDialog({ source: item.id, sourceName: item.name })}
+                            disabled={account.expired}
+                            title={
+                              account.expired
+                                ? "登录已失效，请重新登录"
+                                : tg.useMeta
+                                  ? "拉取平台侧全部收藏歌单，与本地「我的收藏」对比"
+                                  : "已登录，但「数据请求使用登录态」未开启：点开后会提示一键开启再同步"
+                            }
+                          >
+                            同步歌单
+                          </Button>
+                        )}
                         {avatarSrc ? (
                           <img
                             src={avatarSrc}
@@ -887,91 +873,78 @@ export function SourceAccountsPage(): React.JSX.Element {
                           {account.user.vip && account.user.vipLabel ? `（${account.user.vipLabel}）` : ""}
                         </span>
                         {armedLogout === item.id ? (
-                          <button
-                            type="button"
+                          <Button
+                            variant="danger"
                             onClick={() => {
                               setArmedLogout(null);
                               logout(item.id, item.name);
                             }}
-                            className="rounded-md border border-destructive/60 px-2 py-1 text-xs text-destructive hover:bg-destructive/10"
                           >
                             确认退出？
-                          </button>
+                          </Button>
                         ) : (
-                          <button
-                            type="button"
+                          <Button
                             onClick={() => {
                               setArmedLogout(item.id);
                               window.setTimeout(() => {
                                 setArmedLogout((prev) => (prev === item.id ? null : prev));
                               }, 3000);
                             }}
-                            className="rounded-md border border-border px-2 py-1 text-xs hover:bg-accent"
                           >
                             退出
-                          </button>
+                          </Button>
                         )}
                       </span>
                     ) : item.methods.length > 0 || item.webLogin ? (
-                      <span className="flex shrink-0 items-center gap-1.5">
+                      <span className="flex flex-wrap items-center gap-1.5">
                         {item.methods.includes("qrcode") ? (
-                          <button
-                            type="button"
+                          <Button
                             onClick={() => startQr(item.id, item.name)}
                             disabled={qrBusy}
-                            className="rounded-md border border-border px-2 py-1 text-xs hover:bg-accent disabled:opacity-50"
                           >
                             {qrBusy ? "创建中…" : "扫码登录"}
-                          </button>
+                          </Button>
                         ) : null}
                         {item.methods.includes("cookie") ? (
-                          <button
-                            type="button"
+                          <Button
                             onClick={() => {
                               setCookieSource(item.id);
                               setCookieText("");
                             }}
-                            className="rounded-md border border-border px-2 py-1 text-xs hover:bg-accent"
                           >
                             导入Cookie
-                          </button>
+                          </Button>
                         ) : null}
                         {item.methods.includes("sms") ? (
-                          <button
-                            type="button"
+                          <Button
                             onClick={() => {
                               setSms({ source: item.id, sourceName: item.name, stage: "phone", key: "", message: "" });
                               setPhoneText("");
                               setCodeText("");
                             }}
-                            className="rounded-md border border-border px-2 py-1 text-xs hover:bg-accent"
                           >
                             短信登录
-                          </button>
+                          </Button>
                         ) : null}
                         {item.methods.includes("password") ? (
-                          <button
-                            type="button"
+                          <Button
                             onClick={() => {
                               setPwd({ source: item.id, sourceName: item.name });
                               setAccountText("");
                               setPwdText("");
                             }}
-                            className="rounded-md border border-border px-2 py-1 text-xs hover:bg-accent"
                           >
                             密码登录
-                          </button>
+                          </Button>
                         ) : null}
                         {item.webLogin ? (
-                          <button
-                            type="button"
+                          <Button
                             title={item.webLogin.note || "打开官方登录页完成登录，宿主自动读取登录态"}
                             onClick={() => startWebLogin(item)}
                             disabled={webLoginBusy !== null}
-                            className="rounded-md border border-border px-2 py-1 text-xs hover:bg-accent disabled:opacity-50"
                           >
                             {webLoginBusy === item.id ? "登录中…" : "网页登录"}
-                          </button>
+                          </Button>
                         ) : null}
                       </span>
                     ) : null}
@@ -1071,18 +1044,18 @@ export function SourceAccountsPage(): React.JSX.Element {
                                   <p className="text-sm">{row.title}</p>
                                   <p className="mt-0.5 text-xs text-muted-foreground">{row.desc}</p>
                                 </div>
-                                <select
+                                <Select
                                   value={current}
                                   aria-label={`${item.name} ${row.title}`}
                                   onChange={(e) => row.change(item.id, e.target.value as Quality)}
-                                  className="shrink-0 rounded-md border border-input bg-background px-2 py-1.5 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                  wrapperClassName="w-48 max-w-[60%] shrink-0"
                                 >
                                   {opts.map((o) => (
                                     <option key={o.value} value={o.value}>
                                       {o.label}（{o.short}）
                                     </option>
                                   ))}
-                                </select>
+                                </Select>
                               </div>
                             );
                           })}
@@ -1336,6 +1309,13 @@ export function SourceAccountsPage(): React.JSX.Element {
           source={syncDialog.source}
           sourceName={syncDialog.sourceName}
           onClose={() => setSyncDialog(null)}
+          onRelogin={cards.some((item) => item.id === syncDialog.source &&
+            (item.methods.length > 0 || item.webLogin)) ? () => {
+              const item = cards.find((card) => card.id === syncDialog.source);
+              if (!item) return;
+              setSyncDialog(null);
+              relogin(item);
+            } : undefined}
           onDone={() => {
             // 收藏动作改的是「我的歌单」，页面本身只需保持账号缓存一致
             refreshAccounts();

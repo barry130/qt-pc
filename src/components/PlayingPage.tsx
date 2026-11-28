@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useLocation, useNavigate } from "@tanstack/react-router";
+import { useLocation, useNavigate, useRouter } from "@tanstack/react-router";
 import {
   Ban,
   Bug,
@@ -14,10 +14,12 @@ import {
   Image as ImageIcon,
   Link2,
   ListEnd,
+  LogOut,
   MonitorPlay,
   RefreshCw,
   RotateCcw,
   Search,
+  Settings2,
   Share2,
   ThumbsDown,
   User,
@@ -43,6 +45,7 @@ import { useNowPlayingCover } from "@/hooks/useNowPlayingLocalMedia";
 import { LyricFontSizeControl } from "@/components/lyric/LyricFontSizeControl";
 import { LyricOffsetControl } from "@/components/lyric/LyricOffsetControl";
 import { LyricSearchButton } from "@/components/lyric/LyricSearchButton";
+import { Button } from "@/components/ui";
 import {
   findActiveIndex,
   mergeRomanization,
@@ -59,6 +62,7 @@ import { RhythmLyrics } from "@/components/player/RhythmLyrics";
 import { FocusLyrics } from "@/components/player/FocusLyrics";
 import { PlayingStyleControl } from "@/components/player/PlayingStyleControl";
 import { PodcastSubtitles } from "@/components/podcast/PodcastSubtitles";
+import { PodcastTools } from "@/components/podcast/PodcastControls";
 import "@/components/player/playing-style.css";
 import { ShareCardPanel } from "@/components/player/ShareCardPanel";
 import { ContextMenu, FloatingPanel, type ContextMenuItem } from "@/components/common/ContextMenu";
@@ -67,6 +71,9 @@ import { replaceCurrentWithCandidate, SourceSwitchPanel } from "@/components/pla
 import { PlayNextIcon } from "@/components/common/PlayNextIcon";
 import { toastError, toastSuccess } from "@/stores/toast";
 import { useDislikesStore } from "@/stores/dislikes";
+import { useRadioStore } from "@/stores/radio";
+import { FmControls } from "@/components/player/FmControls";
+import { useT } from "@/lib/i18n";
 import * as ipc from "@/services/ipc";
 
 /**
@@ -74,8 +81,16 @@ import * as ipc from "@/services/ipc";
  * - 左上角：收回按钮（返回上一页）
  * - 右上角：风格切换 + 最小化 / 最大化 / 退出
  * - 歌词同步误差 ≤ 50ms（rAF 插值 + 高亮平滑）
+ * - `fm`：私人 FM 播放页复用整页（歌词、风格、背景、右键菜单一致），
+ *   封面与歌词仍按所选风格呈现；歌词工具条多出「不喜欢 / 接下来」，
+ *   右上角多出「推荐设置 / 退出 FM」
  */
-export function PlayingPage(): React.JSX.Element {
+export function PlayingPage(props: { fm?: boolean } = {}): React.JSX.Element {
+  const fm = props.fm === true;
+  const tr = useT();
+  const fmSourceName = useRadioStore((s) => s.account?.sourceName ?? null);
+  const fmTaste = useRadioStore((s) => s.taste);
+  const fmLabel = fm ? `${tr("nav.radio")} · ${fmSourceName ?? tr(`listening.fm.${fmTaste}`)}` : undefined;
   const track = usePlayerStore((s) => s.state?.track ?? null);
   const playUrl = usePlayerStore((s) => s.state?.playUrl ?? null);
   const quality = usePlayerStore((s) => s.state?.quality ?? null);
@@ -86,6 +101,7 @@ export function PlayingPage(): React.JSX.Element {
   const compact = podcast || style !== "classic";
   useEffect(() => { void loadStyle(); }, [loadStyle]);
   const navigate = useNavigate();
+  const router = useRouter();
   const pathname = useLocation().pathname;
 
   const [lrc, setLrc] = useState("");
@@ -383,33 +399,38 @@ export function PlayingPage(): React.JSX.Element {
             },
           ]
         : []),
-      {
-        key: "next-play",
-        label: "下一首播放",
-        icon: PlayNextIcon,
-        separatorBefore: true,
-        disabled: noTrack,
-        onSelect: () => {
-          if (t === null) return;
-          void ipc.queueAddNext(t).then(
-            () => toastSuccess(`已将「${t.title}」设为下一首播放`),
-            (err) => toastError(`加入下一首播放失败：${errMsg(err)}`),
-          );
-        },
-      },
-      {
-        key: "queue",
-        label: "加入播放队列",
-        icon: ListEnd,
-        disabled: noTrack,
-        onSelect: () => {
-          if (t === null) return;
-          void ipc.queueAppend([t]).then(
-            () => toastSuccess(`已将「${t.title}」加入播放队列`),
-            (err) => toastError(`加入播放队列失败：${errMsg(err)}`),
-          );
-        },
-      },
+      // 私人 FM 的队列由推荐自己续上，往里插歌会打乱接下来的推荐，FM 页不给这两项
+      ...(fm
+        ? []
+        : [
+            {
+              key: "next-play",
+              label: "下一首播放",
+              icon: PlayNextIcon,
+              separatorBefore: true,
+              disabled: noTrack,
+              onSelect: () => {
+                if (t === null) return;
+                void ipc.queueAddNext(t).then(
+                  () => toastSuccess(`已将「${t.title}」设为下一首播放`),
+                  (err) => toastError(`加入下一首播放失败：${errMsg(err)}`),
+                );
+              },
+            },
+            {
+              key: "queue",
+              label: "加入播放队列",
+              icon: ListEnd,
+              disabled: noTrack,
+              onSelect: () => {
+                if (t === null) return;
+                void ipc.queueAppend([t]).then(
+                  () => toastSuccess(`已将「${t.title}」加入播放队列`),
+                  (err) => toastError(`加入播放队列失败：${errMsg(err)}`),
+                );
+              },
+            },
+          ]),
       {
         key: "collect",
         label: "收藏到歌单…",
@@ -581,6 +602,11 @@ export function PlayingPage(): React.JSX.Element {
   }, [bumpLyricFontSize, resetLyricFontSize]);
 
   const handleBack = (): void => {
+    if (fm) {
+      if (router.history.canGoBack()) router.history.back();
+      else void navigate({ to: "/radio" });
+      return;
+    }
     if (pathname !== "/playing") return;
     if (window.history.length > 1) {
       window.history.back();
@@ -629,12 +655,13 @@ export function PlayingPage(): React.JSX.Element {
 
       {/* 窗口控制：AppShell 在播放页整页隐藏 TitleBar，没有这组按钮就没法最小化/关闭窗口 */}
       <div className="absolute right-4 top-3 z-30 flex items-center gap-2">
-        <PlayingStyleControl />
+        {fm ? <FmHeaderActions /> : null}
+        {!podcast && <PlayingStyleControl />}
         <WindowControls variant="floating" closeLabel="退出" />
       </div>
 
       <div className="flex min-h-0 w-full flex-1">
-        {/* 经典唱片和画廊分别使用旋转唱片、静态方形专辑。 */}
+        {/* 经典唱片和画廊分别使用旋转唱片、静态方形专辑；FM 同样跟随所选风格。 */}
         {!podcast && style === "classic" ? (
           <div className="flex w-[38%] shrink-0 items-center justify-center">
             <VinylCover track={track} playing={playing} />
@@ -645,10 +672,11 @@ export function PlayingPage(): React.JSX.Element {
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           {/* 标题在工具条下方，长标题与窄窗口也不会挤到风格/窗口按钮。 */}
           <div className={compact ? "qt-rhythm-header" : "pl-8 pr-12 pt-14 pb-4"}>
-            <TrackInfo track={track} cross={cross} compact={compact} />
+            <TrackInfo track={track} cross={cross} compact={compact} eyebrow={fmLabel} />
             {/* 偏移 + 搜索歌词：后者与换源同款（自绘 popover，点外面/Esc 收起），
                 常驻在这里——不只是「暂无歌词」时才能纠错，词挂错版本时也要能换 */}
-            {!podcast ? <div className="mt-2 flex justify-end gap-1">
+            {!podcast ? <div className="mt-2 flex flex-wrap items-center justify-end gap-1">
+              {fm && track ? <FmControls track={track} /> : null}
               <LyricSearchButton
                 track={track}
                 cross={cross}
@@ -658,7 +686,7 @@ export function PlayingPage(): React.JSX.Element {
               />
               <LyricFontSizeControl size={lyricFontSize} />
               <LyricOffsetControl offset={lyricOffset} />
-            </div> : <span className="text-xs text-muted-foreground">播客 · 字幕阅读</span>}
+            </div> : <PodcastTools />}
           </div>
           <div className="min-h-0 flex-1 overflow-hidden">
             {!track ? (
@@ -929,13 +957,34 @@ function VinylCover(props: { track: Track | null; playing: boolean }): React.JSX
   );
 }
 
-function TrackInfo(props: { track: Track | null; cross?: CrossSourceHit | null; compact?: boolean }): React.JSX.Element {
+/** FM 页右上角：回到推荐设置、退出 FM（退出后恢复进 FM 前的播放列表） */
+function FmHeaderActions(): React.JSX.Element {
+  const t = useT();
+  const navigate = useNavigate();
+  const stop = useRadioStore((s) => s.stop);
+  return (
+    <>
+      <Button variant="ghost" onClick={() => void navigate({ to: "/radio" })}>
+        <Settings2 className="h-3.5 w-3.5" aria-hidden />
+        {t("listening.settings")}
+      </Button>
+      <Button variant="ghost" title={t("listening.fm.exitHint")}
+        onClick={() => { stop(); void navigate({ to: "/radio" }); }}>
+        <LogOut className="h-3.5 w-3.5" aria-hidden />
+        {t("listening.fm.exit")}
+      </Button>
+    </>
+  );
+}
+
+function TrackInfo(props: { track: Track | null; cross?: CrossSourceHit | null; compact?: boolean; eyebrow?: string }): React.JSX.Element {
   const { track } = props;
   // 本次实际播出来的码率（不是「请求了什么」）。测不出来就是 null，此时不渲染这段，
   // 与播放条保持同一口径：宁可空着，也不写 0 kbps 冒充「码率极低」。
   const bitrateKbps = usePlayerStore((s) => s.state?.bitrateKbps ?? null);
   return (
     <div className="min-w-0">
+      {props.eyebrow ? <p className="mb-1.5 truncate text-xs text-muted-foreground">{props.eyebrow}</p> : null}
       <div className="flex min-w-0 items-center gap-x-2">
         <span className={cn("min-w-0 truncate tracking-tight", props.compact ? "text-base font-medium" : "text-2xl font-bold")}>
           {track ? track.title : "未在播放"}

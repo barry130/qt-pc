@@ -1,8 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ExternalLink } from "lucide-react";
 import { RichText } from "@/lib/richText";
 import * as ipc from "@/services/ipc";
 import { disclaimerVisible, useDisclaimerStore } from "@/stores/disclaimer";
+import { useViewportClamp } from "@/components/ui/modal";
+import { Button } from "@/components/ui/button";
 
 /**
  * 首次启动的免责声明 + 开源通知（DESIGN §5.6）。
@@ -28,6 +30,8 @@ export function FirstRunDisclaimer(): React.JSX.Element | null {
   const [left, setLeft] = useState(readSeconds);
 
   const open = disclaimerVisible({ pending, reopened, notice });
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  useViewportClamp(panelRef, open);
 
   // 每次打开都重新读秒：设置页「重新查看」也要重新读满
   useEffect(() => {
@@ -47,38 +51,36 @@ export function FirstRunDisclaimer(): React.JSX.Element | null {
   return (
     <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/40">
       <div
+        ref={panelRef}
         role="dialog"
         aria-modal="true"
         aria-label={notice.title || "使用前请先阅读"}
-        className="flex max-h-[85vh] w-[32rem] max-w-[92vw] flex-col rounded-2xl border border-white/20 bg-white/70 p-5 text-card-foreground shadow-overlay backdrop-blur-xl dark:border-white/10 dark:bg-black/40"
+        className="qt-popup-scroll flex w-[32rem] max-w-[92vw] flex-col rounded-2xl border border-white/20 bg-white/70 p-5 text-card-foreground shadow-overlay backdrop-blur-xl dark:border-white/10 dark:bg-black/40"
       >
-        <h2 className="text-base font-medium">{notice.title || "使用前请先阅读"}</h2>
-        {/* min-h-0 是关键：flex 子项默认 min-height:auto，正文一长它就不肯收缩，
-            整块内容从卡片底部溢出去（看着就是「弹窗比屏幕还大」）。 */}
-        <div className="mt-3 min-h-0 flex-1 overflow-y-auto overscroll-contain text-muted-foreground">
+        <h2 className="shrink-0 text-base font-medium">{notice.title || "使用前请先阅读"}</h2>
+        <div className="mt-3 min-h-12 flex-1 overflow-y-auto overscroll-contain text-muted-foreground">
           <RichText text={notice.content} />
           {url.length > 0 && (
             <p className="mt-3 text-sm">
-              <button
-                type="button"
+              <Button
+                variant="link"
                 onClick={() => void ipc.openExternalUrl(url).catch(() => undefined)}
-                className="inline-flex items-center gap-0.5 text-primary underline-offset-2 hover:underline"
+                iconRight={<ExternalLink className="h-3 w-3" />}
+                className="h-auto max-w-full whitespace-normal break-all text-left"
               >
                 {url}
-                <ExternalLink className="h-3 w-3" />
-              </button>
+              </Button>
             </p>
           )}
         </div>
-        <div className="mt-5 flex justify-end">
-          <button
-            type="button"
+        <div className="mt-5 flex shrink-0 justify-end">
+          <Button
+            variant="primary"
             disabled={left > 0}
             onClick={() => void accept()}
-            className="rounded-md bg-primary px-4 py-1.5 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
           >
             {left > 0 ? `请阅读（${left}s）` : "我知道了"}
-          </button>
+          </Button>
         </div>
       </div>
     </div>

@@ -25,7 +25,7 @@ import * as ipc from "@/services/ipc";
  */
 const LINKS = [
   {
-    label: "我的歌单",
+    label: "我的收藏",
     hint: "自建与收藏的歌单",
     to: "/my/playlists",
     icon: ListMusic,
@@ -81,7 +81,7 @@ export function ProfilePage(): React.JSX.Element {
 
   return (
     <div className="h-full min-w-0 overflow-y-auto">
-      <div className="px-5 pb-2 pt-6">
+      <div className="px-6 pb-2 pt-5">
         {/* 正文内容卡：与首页 hero 卡同一配方——不做实底（壁纸下会变成整块白板），
             用极淡品牌色渐变直接铺在壁纸上；卡内次级面用 bg-card/xx 半透明砖，
             与发现页胶囊（bg-card/60）同一表面语言。 */}
@@ -164,7 +164,7 @@ export function ProfilePage(): React.JSX.Element {
         </section>
       </div>
 
-      <section className="px-5 py-4">
+      <section className="px-6 py-4">
         <h2 className="mb-2.5 text-2xs font-medium uppercase tracking-wider text-muted-foreground">
           常用
         </h2>

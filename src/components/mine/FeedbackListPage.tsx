@@ -45,10 +45,10 @@ export function FeedbackListPage(): React.JSX.Element {
 
   return (
     <div className="h-full min-w-0 overflow-y-auto">
-      <div className="px-5 pb-4 pt-6">
-        <div className="mb-4 flex items-center gap-2">
+      <div className="px-6 pb-6 pt-5">
+        <div className="mb-6 flex items-center gap-2">
           <BackButton />
-          <h1 className="text-xl font-bold tracking-tight">意见反馈</h1>
+          <h1 className="text-xl font-semibold leading-tight tracking-tight">意见反馈</h1>
         </div>
 
         <div className="mx-auto flex w-full max-w-3xl flex-col gap-3">

@@ -98,15 +98,14 @@ export function QtNoticeDialog(): React.JSX.Element | null {
         role="dialog"
         aria-modal="true"
         aria-labelledby="qt-notice-title"
-        className="flex max-h-[min(680px,calc(100dvh-48px))] w-[560px] max-w-full flex-col overflow-hidden rounded-2xl border border-border bg-background shadow-overlay"
+        className="qt-popup-scroll flex w-[560px] max-w-full flex-col rounded-2xl border border-border bg-background shadow-overlay"
       >
         {notice.title && (
           <div className="shrink-0 px-6 pb-2 pt-6 text-center">
             <h2 id="qt-notice-title" className="text-lg font-semibold">{notice.title}</h2>
           </div>
         )}
-        {/* 公告正文长度由后台决定：正文区单独滚动，标题与按钮永远留在可视区内 */}
-        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-6 py-4">
+        <div className="min-h-12 flex-1 overflow-y-auto overscroll-contain px-6 py-4">
           <RichText text={notice.content} />
         </div>
         <div className="shrink-0 px-6 pb-5">

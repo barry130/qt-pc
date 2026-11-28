@@ -23,7 +23,7 @@
  * 否则 `activeIdx` 停在 -1，越界根本不会发生。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 
 const h = vi.hoisted(() => {
   /** 五路订阅：按 key 各存一个回调，用例直接 emit 驱动 */
@@ -44,6 +44,8 @@ const h = vi.hoisted(() => {
     track,
     getPlaybackState: vi.fn(async () => ({ status: "playing", positionMs: 0, track: track("a") })),
     getQueue: vi.fn(async () => ({ index: 0, tracks: [track("a")] })),
+    broadcastPause: vi.fn(async () => ({})),
+    broadcastResume: vi.fn(async () => ({})),
     on: (key: string) => (cb: (payload: unknown) => void): (() => void) => {
       listeners.set(key, cb);
       return () => listeners.delete(key);
@@ -100,6 +102,8 @@ vi.mock("@/services/ipc", async () => {
     getDesktopLyricState: async () => h.uiState,
     getPlaybackState: h.getPlaybackState,
     getQueue: h.getQueue,
+    broadcastPause: h.broadcastPause,
+    broadcastResume: h.broadcastResume,
     onQueueChanged: h.on("queue"),
     onPositionChanged: h.on("position"),
     onPlaybackStateChanged: h.on("playback"),
@@ -170,6 +174,33 @@ vi.mock("@tauri-apps/api/window", () => ({
 import { LyricWindow } from "@/components/lyric/LyricWindow";
 import { dropCachedLyric } from "@/lib/localOnline";
 import { PODCAST_SUBTITLE_UPDATE } from "@/lib/podcast-subtitle-sync";
+import { BROADCAST_CAPTION_UPDATE, BROADCAST_CAPTION_REQUEST } from "@/lib/broadcast-caption-sync";
+import { emit } from "@tauri-apps/api/event";
+
+it("广播字幕回放同步桌面窗口，旧快照不能回写，播放按钮控制广播", async () => {
+  const { container } = render(<LyricWindow />);
+  await settle();
+  await playToLine50();
+  expect(emit).toHaveBeenCalledWith(BROADCAST_CAPTION_REQUEST);
+  const publish = (revision: number, state: string, text: string): void => {
+    h.events.get(BROADCAST_CAPTION_UPDATE)?.({ payload: { revision, state, text, stationId: state === "idle" ? null : "radio", stationName: "城市广播" } });
+  };
+  act(() => publish(1, "playing", "广播中的新闻"));
+  expect(mainLine()).toBe("广播中的新闻");
+  expect(screen.getByTestId("lyric-second-line").textContent).toBe("城市广播");
+  fireEvent.contextMenu(container.firstElementChild!);
+  expect(screen.queryByTitle("下一曲")).toBeNull();
+  expect(screen.queryByTitle("上一曲")).toBeNull();
+  fireEvent.click(screen.getByTestId("lyric-toolbar-play"));
+  expect(h.broadcastPause).toHaveBeenCalledOnce();
+  act(() => publish(3, "paused", "已暂停"));
+  act(() => publish(2, "playing", "过期字幕"));
+  expect(mainLine()).toBe("已暂停");
+  fireEvent.click(screen.getByTestId("lyric-toolbar-play"));
+  expect(h.broadcastResume).toHaveBeenCalledOnce();
+  act(() => publish(4, "idle", ""));
+  expect(mainLine()).toBe("第 50 行");
+});
 
 const pad = (n: number): string => String(n).padStart(2, "0");
 /** 60 行、秒级一行：位置 50s 时活跃行就是第 50 行 */

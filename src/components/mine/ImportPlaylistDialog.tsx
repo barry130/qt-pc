@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { errMsg } from "@/lib/utils";
 import { qtresImageSrc } from "@/lib/lrc";
 import type { Playlist, Track } from "@/types";
@@ -11,7 +11,7 @@ import {
   importPlaylistSongs,
 } from "@/lib/playlist-import";
 import * as sourceApi from "@/source-scripts";
-import { Modal } from "@/components/ui";
+import { Button, Checkbox, CONTROL_TRACK, Field, Input, Modal, RadioChoice, Segmented, Select, Textarea } from "@/components/ui";
 import * as ipc from "@/services/ipc";
 
 /**
@@ -31,6 +31,7 @@ export function ImportPlaylistDialog(props: {
   const sources = useSourceRegistryStore((s) => s.sources);
   const ensureRegistry = useSourceRegistryStore((s) => s.ensure);
   const sourceLabel = useSourceLabelFn();
+  const targetGroupId = useId();
   const [mode, setMode] = useState<"songs" | "collect">("songs");
   const [text, setText] = useState("");
   const [platform, setPlatform] = useState<string>("");
@@ -220,63 +221,72 @@ export function ImportPlaylistDialog(props: {
     <Modal
       open
       onClose={props.onClose}
+      title="导入歌单"
+      closeLabel="关闭导入歌单"
       size="md"
-      tone="glass"
       closeOnBackdrop={!busy}
-      className="max-w-[30rem]"
-      bodyClassName="p-5"
+      dismissible={!busy}
+      className="max-w-[32rem]"
+      bodyClassName="space-y-5"
+      footer={
+        <>
+          <Button variant="ghost" onClick={props.onClose} disabled={busy}>
+            {result ? "完成" : "取消"}
+          </Button>
+          <Button
+            variant="primary"
+            onClick={() => void (mode === "songs" ? importSongs() : collect())}
+            disabled={primaryDisabled}
+          >
+            {busy ? "处理中…" : mode === "songs" ? "导入歌曲" : "收藏歌单"}
+          </Button>
+        </>
+      }
     >
-        <h2 className="text-base font-medium">导入歌单</h2>
-        <div className="mt-2 flex gap-1 rounded-md bg-muted p-0.5 text-xs">
-          {(
-            [
-              ["songs", "导入歌曲"],
-              ["collect", "收藏歌单"],
-            ] as const
-          ).map(([key, label]) => (
-            <button
-              key={key}
-              type="button"
-              disabled={busy}
-              onClick={() => {
-                setMode(key);
-                setPreview(null);
-                setResult(null);
-                setError(null);
-                setFileSource(null);
-              }}
-              className={
-                mode === key
-                  ? "flex-1 rounded bg-background px-3 py-1.5 font-medium shadow-sm"
-                  : "flex-1 rounded px-3 py-1.5 text-muted-foreground hover:text-foreground"
-              }
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-
-        <textarea
-          autoFocus
-          rows={3}
-          value={text}
-          onChange={(e) => setText(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.shiftKey) {
-              e.preventDefault();
-              void parse();
-            }
+        <Segmented<"songs" | "collect">
+          label="导入方式"
+          value={mode}
+          options={[
+            { value: "songs", label: "导入歌曲" },
+            { value: "collect", label: "收藏歌单" },
+          ]}
+          block
+          disabled={busy}
+          onChange={(value) => {
+            setMode(value);
+            setPreview(null);
+            setResult(null);
+            setError(null);
+            setFileSource(null);
           }}
-          placeholder={"例：https://music.163.com/#/playlist?id=123456\n或直接输入歌单 ID"}
-          className="mt-3 w-full resize-none rounded-md border border-input bg-background px-3 py-2 text-xs outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring"
         />
 
-        <div className="mt-2 flex items-center gap-2">
+        <Field label="歌单链接或 ID">
+          <Textarea
+            autoFocus
+            disabled={busy}
+            rows={3}
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.shiftKey) {
+                e.preventDefault();
+                void parse();
+              }
+            }}
+            placeholder={"例：https://music.163.com/#/playlist?id=123456\n或直接输入歌单 ID"}
+            className="resize-none"
+          />
+        </Field>
+
+        <div className="flex items-center gap-3">
           <span className="shrink-0 text-xs text-muted-foreground">平台</span>
-          <select
+          <Select
             value={sources.some((s) => s.id === platform) ? platform : ""}
             onChange={(e) => setPlatform(e.target.value)}
-            className="h-8 flex-1 rounded-md border border-input bg-background px-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            disabled={busy}
+            aria-label="导入歌单平台"
+            wrapperClassName="flex-1"
           >
             <option value="">自动识别（链接）</option>
             {sources.map((s) => (
@@ -284,37 +294,37 @@ export function ImportPlaylistDialog(props: {
                 {s.name}
               </option>
             ))}
-          </select>
-          <button
-            type="button"
+          </Select>
+          <Button
+            variant="outline"
             onClick={() => void parse()}
             disabled={!canParse}
-            className="h-8 rounded-md border border-border px-3 text-xs hover:bg-accent disabled:opacity-50"
           >
             {busy && mode === "songs" ? "解析中…" : "解析"}
-          </button>
+          </Button>
         </div>
 
         {/* 文件导入入口只给「导入歌曲」：收藏歌单是引用在线歌单，没有文件形态 */}
         {mode === "songs" ? (
-          <button
-            type="button"
+          <Button
+            variant="ghost"
             onClick={() => void loadFile()}
             disabled={busy}
-            className="mt-2 text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline disabled:opacity-50"
+            className="-ml-3"
+            title="选择本应用导出的 .json 歌单文件"
           >
-            或从本应用导出的 .json 歌单文件导入…
-          </button>
+            从歌单文件导入
+          </Button>
         ) : null}
 
         {mode === "songs" && preview && (
-          <div className="mt-3 rounded-md border border-border p-3">
+          <div className="space-y-4 rounded-xl border border-border/70 p-4">
             <div className="flex items-center gap-3">
               {qtresImageSrc(preview.picUrl, 112) ? (
                 <img
                   src={qtresImageSrc(preview.picUrl, 112) ?? ""}
                   alt=""
-                  className="h-14 w-14 shrink-0 rounded-md object-cover"
+                  className="h-14 w-14 shrink-0 rounded-lg object-cover"
                 />
               ) : null}
               <div className="min-w-0">
@@ -326,98 +336,66 @@ export function ImportPlaylistDialog(props: {
               </div>
             </div>
 
-            <div className="mt-3 space-y-2">
-              <label className="flex items-start gap-2 text-xs">
-                <input
-                  type="radio"
-                  checked={targetChoice === 0}
-                  onChange={() => setTargetChoice(0)}
-                  className="mt-0.5 accent-primary"
+            <div role="radiogroup" aria-label="导入到" className="space-y-4 border-t border-border/60 pt-4">
+              <div className="space-y-2">
+                  <RadioChoice
+                    label="新建歌单"
+                    name={targetGroupId}
+                    checked={targetChoice === 0}
+                    disabled={busy}
+                    onChange={() => setTargetChoice(0)}
+                    className={CONTROL_TRACK}
+                  />
+                <Input
+                  value={newName}
+                  onChange={(e) => setNewName(e.target.value)}
+                  disabled={busy || targetChoice !== 0}
+                  aria-label="新歌单名称"
+                  placeholder={`默认用「${preview.name}」`}
                 />
-                <span className="flex-1">
-                  新建歌单
-                  <input
-                    type="text"
-                    value={newName}
-                    onChange={(e) => setNewName(e.target.value)}
-                    placeholder={`默认用「${preview.name}」`}
-                    className="mt-1 w-full rounded-md border border-input bg-background px-2 py-1.5 text-xs outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring"
-                  />
-                </span>
-              </label>
+              </div>
               {myPlaylists.length > 0 && (
-                <label className="flex items-start gap-2 text-xs">
-                  <input
-                    type="radio"
-                    checked={targetChoice !== 0}
-                    onChange={() => setTargetChoice(1)}
-                    className="mt-0.5 accent-primary"
-                  />
-                  <span className="flex-1">
-                    导入现有歌单
-                    <select
-                      value={targetChoice > 0 ? targetChoice : ""}
-                      onChange={(e) =>
-                        setTargetChoice(Number(e.target.value) || 1)
-                      }
-                      disabled={targetChoice === 0}
-                      className="mt-1 w-full rounded-md border border-input bg-background px-2 py-1.5 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
-                    >
-                      <option value="" disabled>
-                        选择歌单
+                <div className="space-y-2">
+                    <RadioChoice
+                      label="导入现有歌单"
+                      name={targetGroupId}
+                      checked={targetChoice !== 0}
+                      disabled={busy}
+                      onChange={() => setTargetChoice(1)}
+                      className={CONTROL_TRACK}
+                    />
+                  <Select
+                    value={targetChoice > 0 ? targetChoice : ""}
+                    onChange={(e) =>
+                      setTargetChoice(Number(e.target.value) || 1)
+                    }
+                    disabled={busy || targetChoice === 0}
+                    aria-label="目标歌单"
+                  >
+                    <option value="" disabled>
+                      选择歌单
+                    </option>
+                    {myPlaylists.map((pl, idx) => (
+                      <option key={pl.id} value={idx + 1}>
+                        {pl.name}
                       </option>
-                      {myPlaylists.map((pl, idx) => (
-                        <option key={pl.id} value={idx + 1}>
-                          {pl.name}
-                        </option>
-                      ))}
-                    </select>
-                  </span>
-                </label>
+                    ))}
+                  </Select>
+                </div>
               )}
             </div>
           </div>
         )}
 
         {mode === "songs" && !fileSource && preview && (
-          <label className="mt-3 flex items-start gap-2 text-xs text-muted-foreground">
-            <input type="checkbox" checked={follow} disabled={busy || preview.complete !== true}
+          <div className="space-y-1.5">
+            <Checkbox label="跟随原歌单更新" checked={follow} disabled={busy || preview.complete !== true}
               onChange={event => setFollow(event.target.checked)} />
-            <span>跟随原歌单更新<br />{preview.complete === true ? "本设备每天检查，保留你手动添加和删除的歌曲。" : "来源未确认列表完整，更新数据包后可开启。"}</span>
-          </label>
+            <p className="text-2xs leading-relaxed text-muted-foreground">{preview.complete === true ? "本设备每天检查，保留你手动添加和删除的歌曲。" : "来源未确认列表完整，更新数据包后可开启。"}</p>
+          </div>
         )}
-        {result && <p className="mt-2 text-xs text-primary">{result}</p>}
-        {error && <p className="mt-2 text-xs text-destructive">{error}</p>}
-
-        <div className="mt-4 flex justify-end gap-2">
-          <button
-            type="button"
-            onClick={props.onClose}
-            disabled={busy}
-            className="h-8 rounded-md border border-border px-3 text-xs hover:bg-accent disabled:opacity-50"
-          >
-            {result ? "完成" : "取消"}
-          </button>
-          {mode === "songs" ? (
-            <button
-              type="button"
-              onClick={() => void importSongs()}
-              disabled={primaryDisabled}
-              className="h-8 rounded-md bg-primary px-4 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-50"
-            >
-              {busy ? "导入中…" : "导入歌曲"}
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={() => void collect()}
-              disabled={primaryDisabled}
-              className="h-8 rounded-md bg-primary px-4 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-50"
-            >
-              {busy ? "导入中…" : "收藏歌单"}
-            </button>
-          )}
-        </div>
-          </Modal>
+        {result && <p role="status" className="text-xs leading-relaxed text-primary">{result}</p>}
+        {error && <p role="alert" className="text-xs leading-relaxed text-destructive">{error}</p>}
+    </Modal>
   );
 }

@@ -97,7 +97,7 @@ describe("从 .json 歌单文件导入", () => {
 
     fireEvent.click(
       screen.getByRole("button", {
-        name: "或从本应用导出的 .json 歌单文件导入…",
+        name: "从歌单文件导入",
       }),
     );
 
@@ -106,9 +106,7 @@ describe("从 .json 歌单文件导入", () => {
     expect(screen.getByText(/2 首/)).toBeTruthy();
     expect(parsePlaylistJson).toHaveBeenCalledWith("C:/tmp/导出的歌单.json");
 
-    // 「导入歌曲」既是顶部 tab 名也是提交按钮，取最后一个（页脚那颗）
-    const submits = screen.getAllByRole("button", { name: "导入歌曲" });
-    fireEvent.click(submits[submits.length - 1]);
+    fireEvent.click(screen.getByRole("button", { name: "导入歌曲" }));
 
     await waitFor(() => expect(addTracksToPlaylist).toHaveBeenCalled());
     // 名字留空 = 用文件里的歌单名（与链接导入的"默认用远程歌单名"一致）
@@ -132,7 +130,7 @@ describe("从 .json 歌单文件导入", () => {
 
     fireEvent.click(
       screen.getByRole("button", {
-        name: "或从本应用导出的 .json 歌单文件导入…",
+        name: "从歌单文件导入",
       }),
     );
 
@@ -147,7 +145,7 @@ describe("从 .json 歌单文件导入", () => {
 
     fireEvent.click(
       screen.getByRole("button", {
-        name: "或从本应用导出的 .json 歌单文件导入…",
+        name: "从歌单文件导入",
       }),
     );
 

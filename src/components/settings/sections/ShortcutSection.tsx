@@ -3,6 +3,7 @@ import { useT, type MessageKey } from "@/lib/i18n";
 import { errMsg } from "@/lib/utils";
 import * as ipc from "@/services/ipc";
 import { Switch } from "../controls";
+import { Button } from "@/components/ui";
 
 /** 快捷键动作 id → 词条键（模块级常量：原先定义在组件体内，每次渲染都重建一遍） */
 const LABEL_KEYS: Record<string, MessageKey> = {
@@ -174,18 +175,17 @@ export function ShortcutSection(): React.JSX.Element {
                 }
               />
               {changed && (
-                <button
-                  type="button"
+                <Button
+                  variant="ghost"
                   onClick={() =>
                     setDraft((prev) => ({
                       ...prev,
                       [e.id]: { key: e.accelerator, enabled: e.enabled },
                     }))
                   }
-                  className="rounded px-2 py-1 text-xs text-muted-foreground transition-colors hover:text-foreground"
                 >
                   {tr("settings.shortcut.revert")}
-                </button>
+                </Button>
               )}
             </div>
           </div>
@@ -195,25 +195,23 @@ export function ShortcutSection(): React.JSX.Element {
       {error && <p className="py-2 text-xs text-destructive">{error}</p>}
 
       <div className="flex items-center justify-end gap-2 py-3">
-        <button
-          type="button"
+        <Button
+          variant="outline"
           onClick={() => void reset()}
           disabled={saving}
-          className="rounded-md border border-border px-3 py-1.5 text-xs transition-colors hover:bg-accent disabled:opacity-50"
         >
           {tr("common.restoreDefault")}
-        </button>
-        <button
-          type="button"
+        </Button>
+        <Button
+          variant="primary"
           onClick={() => void save()}
           disabled={saving || !entries.some((e) => {
             const d = draft[e.id];
             return d && (d.key !== e.accelerator || d.enabled !== e.enabled);
           })}
-          className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-50"
         >
           {saving ? tr("settings.shortcut.saving") : tr("settings.shortcut.save")}
-        </button>
+        </Button>
       </div>
     </div>
   );

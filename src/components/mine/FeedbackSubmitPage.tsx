@@ -3,6 +3,7 @@ import { errMsg } from "@/lib/utils";
 import * as ipc from "@/services/ipc";
 import { toastError, toastSuccess } from "@/stores/toast";
 import { BackButton } from "@/components/layout/BackButton";
+import { Button, Segmented } from "@/components/ui";
 
 /**
  * 意见反馈提交页（路由 /feedback/submit，入口在反馈列表页右上「写反馈」）。
@@ -46,32 +47,17 @@ export function FeedbackSubmitPage(): React.JSX.Element {
 
   return (
     <div className="h-full min-w-0 overflow-y-auto">
-      <div className="px-5 pb-4 pt-6">
-      <div className="mb-4 flex items-center gap-2">
+      <div className="px-6 pb-6 pt-5">
+      <div className="mb-6 flex items-center gap-2">
         <BackButton />
-        <h1 className="text-xl font-bold tracking-tight">意见反馈</h1>
+        <h1 className="text-xl font-semibold leading-tight tracking-tight">意见反馈</h1>
       </div>
 
       {/* 表单装进玻璃卡：壁纸页不做实底，与个人中心/资料编辑同一表面语言 */}
       <div className="max-w-xl space-y-4 rounded-2xl border border-border bg-card/60 p-5">
         <div>
           <div className="mb-1 text-xs text-muted-foreground">反馈类型</div>
-          <div className="flex gap-2">
-            {KINDS.map((k) => (
-              <button
-                key={k.value}
-                type="button"
-                onClick={() => setKind(k.value)}
-                className={`h-8 rounded-md border px-3 text-xs transition-colors ${
-                  kind === k.value
-                    ? "border-primary bg-primary/10 text-primary"
-                    : "border-border hover:bg-secondary"
-                }`}
-              >
-                {k.label}
-              </button>
-            ))}
-          </div>
+          <Segmented label="反馈类型" value={kind} options={[...KINDS]} onChange={setKind} />
         </div>
 
         <div>
@@ -111,14 +97,14 @@ export function FeedbackSubmitPage(): React.JSX.Element {
           </div>
         )}
 
-        <button
-          type="button"
+        <Button
+          variant="primary"
+          size="md"
           onClick={() => void submit()}
-          disabled={submitting}
-          className="h-9 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-50"
+          loading={submitting}
         >
           {submitting ? "提交中…" : "提交反馈"}
-        </button>
+        </Button>
       </div>
       </div>
     </div>

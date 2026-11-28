@@ -7,12 +7,19 @@ import {
   Clock,
   Compass,
   Download,
+  Antenna,
+  House,
   KeyRound,
   ListMusic,
+  Mic,
   Music,
+  PanelLeftClose,
+  PanelLeftOpen,
   Podcast,
   Radio,
   RadioTower,
+  Search,
+  Settings,
   Sparkles,
 } from "lucide-react";
 import { useMusicSourceStore } from "@/stores/musicSource";
@@ -21,12 +28,10 @@ import { useSourceLabel, useSourceSupports, useAnySourceSupports } from "@/store
 import { cn } from "@/lib/utils";
 import { migrateLegacyStorageKey } from "@/lib/legacy-storage";
 import { useT, type MessageKey } from "@/lib/i18n";
-
-/**
- * 侧边栏（DESIGN §5.4）：两组导航，可折叠为 64px 图标条（持久化）。
- * 音源是全局状态，这里只展示当前音源名，不提供切换入口。
- * 消息中心 / 设置 / 账号已上移到标题栏（DESIGN §5.3），不再放这里。
- */
+import { avatarUrl, displayName, useAuthStore } from "@/stores/auth";
+import { qtresCoverUrl } from "@/lib/lrc";
+import { useTitleBarDrag } from "@/hooks/useFramelessWindow";
+import { buttonClass, IconButton } from "@/components/ui";
 
 type Item = {
   /** 词条键（B6）：文案在 lib/i18n 里，渲染时才按当前语言取 */
@@ -58,6 +63,8 @@ const MINE_ITEMS: Item[] = [
   { labelKey: "nav.radio", to: "/radio", icon: RadioTower },
   // 播客是本地订阅（RSS），不依赖任何在线音源，同样归「我的」
   { labelKey: "nav.podcast", to: "/podcast", icon: Podcast },
+  // 网络广播（LX-FM 模式）：云听官方 + 公网电台 + 央视伴音，独立音路不占音乐队列
+  { labelKey: "nav.broadcast", to: "/broadcast", icon: Antenna },
   { labelKey: "nav.library", to: "/library", icon: Music },
   { labelKey: "nav.downloads", to: "/downloads", icon: Download },
   { labelKey: "nav.history", to: "/history", icon: Clock },
@@ -97,10 +104,16 @@ function writeCollapsed(collapsed: boolean): void {
 
 export function Sidebar(): React.JSX.Element {
   const [collapsed, setCollapsed] = useState(readCollapsed);
+  const codex = useAppearanceStore((state) => state.preference.uiTheme === "codex");
+  const session = useAuthStore((state) => state.session);
+  const profile = useAuthStore((state) => state.profile);
+  const avatar = avatarUrl(profile);
+  const avatarSrc = avatar ? qtresCoverUrl(avatar) : null;
+  const { ref: headerRef, onDoubleClick } = useTitleBarDrag();
   const activeSourceId = useMusicSourceStore((s) => s.activeSourceId);
   // 有背景图时侧栏底色半透明（见 --sidebar-surface），此时去掉 backdrop-blur-sm：
   // 那层 8px 模糊会把侧栏里的壁纸糊掉，与内容区之间出现一条明显的模糊分界。
-  const hasBgImage = useAppearanceStore((s) => Boolean(s.preference.bgImage));
+  const hasBgImage = useAppearanceStore((s) => s.preference.uiTheme !== "codex" && Boolean(s.preference.bgImage));
   const sourceName = useSourceLabel(activeSourceId);
 
   // 导航始终保留相同顺序，本地模式和不支持的功能显示禁用态，避免切源时布局跳动。
@@ -135,41 +148,121 @@ export function Sidebar(): React.JSX.Element {
   return (
     <aside
       className={cn(
-        "flex h-full shrink-0 select-none flex-col border-r border-border bg-[color:var(--sidebar-surface)] transition-[width]",
+        "flex h-full min-h-0 shrink-0 select-none flex-col border-r border-border bg-[color:var(--sidebar-surface)] transition-[width] codex:col-start-1 codex:row-start-1 codex:row-span-3 codex:border-sidebar-border codex:backdrop-blur-none",
         !hasBgImage && "backdrop-blur-sm",
-        collapsed ? "w-[64px]" : "w-[208px]",
+        collapsed ? "w-[64px]" : "w-[208px] codex:w-[232px]",
       )}
     >
+      <div
+        ref={headerRef}
+        onDoubleClick={onDoubleClick}
+        className={cn(
+          "hidden h-14 shrink-0 items-center codex:flex",
+          collapsed ? "justify-center px-2" : "justify-between px-4",
+        )}
+      >
+        {!collapsed && (
+          <Link to="/" onDoubleClick={(event) => event.stopPropagation()} className="flex items-center gap-2.5 rounded-md text-sm font-semibold">
+            <img src="/app-icon.png" alt="" className="h-6 w-6 rounded-md" draggable={false} />
+            <span>轻听</span>
+          </Link>
+        )}
+        <div onDoubleClick={(event) => event.stopPropagation()}>
+          <IconButton label={t(collapsed ? "sidebar.expand" : "sidebar.collapse")} size="lg" hover="secondary" onClick={() => setCollapsed((value) => !value)}>
+            {collapsed ? <PanelLeftOpen /> : <PanelLeftClose />}
+          </IconButton>
+        </div>
+      </div>
+      <div className="hidden shrink-0 px-3 pb-4 codex:block">
+        <Link
+          to="/search"
+          search={{ q: "", type: "song" }}
+          aria-label={t("sidebar.search")}
+          title={collapsed ? t("sidebar.search") : undefined}
+          className={buttonClass({
+            variant: "outline",
+            size: "md",
+            className: cn("w-full gap-2 border-sidebar-border bg-background text-xs", collapsed ? "px-0" : "justify-start px-2.5"),
+          })}
+        >
+          <Search className="h-4 w-4 shrink-0" aria-hidden />
+          {!collapsed && (
+            <>
+              <span className="truncate">{t("sidebar.search")}</span>
+              <kbd className="ml-auto shrink-0 text-3xs text-muted-foreground">Ctrl K</kbd>
+            </>
+          )}
+        </Link>
+      </div>
       {/* flex-1：导航整体撑满侧边栏高度，折叠按钮跟在「我的」最后一项后面，
           不再单独一节 + 横向隔离线。内容超出时靠 overflow 滚动。 */}
-      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-2 py-3">
-        <NavGroup
-          title={
-            isLocal
-              ? t("sidebar.group.onlineUnavailable")
-              : t("sidebar.group.online", { source: sourceName })
-          }
-          collapsed={collapsed}
-        >
-          {onlineItems.map((item) => (
-            <NavLink key={item.to} item={item} collapsed={collapsed} disabledReason={item.disabledReason} />
-          ))}
-        </NavGroup>
-        <NavGroup title={t("sidebar.group.mine")} collapsed={collapsed}>
-          {MINE_ITEMS.map(withLabel).map((item) => (
-            <NavLink key={item.to} item={item} collapsed={collapsed} />
-          ))}
-        </NavGroup>
-        <NavGroup title={t("sidebar.group.assistant")} collapsed={collapsed}>
-          {ASSISTANT_ITEMS.map(withLabel).map((item) => (
-            <NavLink key={item.to} item={item} collapsed={collapsed} />
-          ))}
-        </NavGroup>
+      <div
+        className={cn(
+          "flex min-h-0 flex-1 flex-col overflow-y-auto px-3 py-4 codex:py-0",
+          collapsed && "px-1 [scrollbar-gutter:stable_both-edges]",
+        )}
+      >
+        {codex ? (
+          <>
+            <NavGroup title={t("sidebar.group.listen")} collapsed={collapsed}>
+              {onlineItems.filter((item) => item.to === "/").map((item) => (
+                <NavLink key={item.to} item={{ ...item, icon: House }} collapsed={collapsed} disabledReason={item.disabledReason} />
+              ))}
+              {MINE_ITEMS.filter((item) => ["/radio", "/broadcast", "/podcast"].includes(item.to)).map(withLabel).map((item) => (
+                <NavLink key={item.to} item={item} collapsed={collapsed} />
+              ))}
+              <NavLink item={withLabel({ labelKey: "recognition.title", to: "/recognition", icon: Mic })} collapsed={collapsed} />
+            </NavGroup>
+            <NavGroup title={t("sidebar.group.discover")} collapsed={collapsed}>
+              {onlineItems.filter((item) => item.to !== "/").map((item) => (
+                <NavLink key={item.to} item={item} collapsed={collapsed} disabledReason={item.disabledReason} />
+              ))}
+            </NavGroup>
+            <NavGroup title={t("sidebar.group.library")} collapsed={collapsed}>
+              {MINE_ITEMS.filter((item) => !["/radio", "/broadcast", "/podcast", "/source-accounts"].includes(item.to)).map(withLabel).map((item) => (
+                <NavLink key={item.to} item={item} collapsed={collapsed} />
+              ))}
+            </NavGroup>
+            <NavGroup title={t("sidebar.group.assistant")} collapsed={collapsed}>
+              {ASSISTANT_ITEMS.map(withLabel).map((item) => (
+                <NavLink key={item.to} item={item} collapsed={collapsed} />
+              ))}
+            </NavGroup>
+          </>
+        ) : (
+          <>
+            <NavGroup
+              title={
+                isLocal
+                  ? t("sidebar.group.onlineUnavailable")
+                  : t("sidebar.group.online", { source: sourceName })
+              }
+              collapsed={collapsed}
+            >
+              {onlineItems.map((item) => (
+                <NavLink key={item.to} item={item} collapsed={collapsed} disabledReason={item.disabledReason} />
+              ))}
+            </NavGroup>
+            <NavGroup title={t("sidebar.group.mine")} collapsed={collapsed}>
+              {MINE_ITEMS.map(withLabel).map((item) => (
+                <NavLink key={item.to} item={item} collapsed={collapsed} />
+              ))}
+            </NavGroup>
+            <NavGroup title={t("sidebar.group.assistant")} collapsed={collapsed}>
+              {ASSISTANT_ITEMS.map(withLabel).map((item) => (
+                <NavLink key={item.to} item={item} collapsed={collapsed} />
+              ))}
+            </NavGroup>
+          </>
+        )}
         <button
           type="button"
           onClick={() => setCollapsed((c) => !c)}
           aria-label={collapsed ? t("sidebar.expand") : t("sidebar.collapse")}
-          className="mt-1 flex w-full items-center gap-3 rounded-md px-2 py-1.5 text-sm text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+          className={cn(
+            "mt-1 flex w-full items-center gap-3 rounded-md px-2 py-1.5 text-sm text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground codex:hidden",
+            collapsed && "justify-center px-0",
+          )}
         >
           {collapsed ? (
             <ChevronsRight className="h-4 w-4 shrink-0" />
@@ -181,6 +274,21 @@ export function Sidebar(): React.JSX.Element {
           )}
         </button>
       </div>
+      {codex && (
+        <div className="shrink-0 border-t border-sidebar-border px-3 py-2">
+          <NavLink item={withLabel({ labelKey: "nav.sourceAccounts", to: "/source-accounts", icon: KeyRound })} collapsed={collapsed} />
+          <NavLink item={withLabel({ labelKey: "settings.title", to: "/settings/$section", params: { section: "general" }, icon: Settings })} collapsed={collapsed} />
+          <Link
+            to={session ? "/profile" : "/login"}
+            aria-label={session ? t("sidebar.account") : t("sidebar.login")}
+            title={session ? displayName(profile, t("sidebar.account")) : t("sidebar.login")}
+            className={cn("mt-1 flex min-h-11 items-center gap-2.5 rounded-lg px-2 py-2 text-xs transition-colors hover:bg-sidebar-accent", collapsed && "justify-center px-0")}
+          >
+            <img src={avatarSrc ?? "/app-icon.png"} alt="" className="h-7 w-7 shrink-0 rounded-full object-cover" draggable={false} />
+            {!collapsed && <span className="truncate font-medium">{session ? displayName(profile, t("sidebar.account")) : t("sidebar.login")}</span>}
+          </Link>
+        </div>
+      )}
     </aside>
   );
 }
@@ -195,9 +303,9 @@ function NavGroup(props: {
     return <div className="mb-3 border-b border-border pb-3 last:border-b-0">{props.children}</div>;
   }
   return (
-    <div className="mb-3">
-      <div className="mb-1 flex items-center justify-between px-2">
-        <span className="text-2xs font-medium uppercase tracking-wide text-muted-foreground">
+    <div className="mb-5 codex:mb-4">
+      <div className="mb-2 flex items-center justify-between px-2.5 codex:mb-1.5">
+        <span className="text-2xs font-medium text-muted-foreground">
           {props.title}
         </span>
         {props.action}
@@ -211,7 +319,7 @@ function NavLink(props: { item: NavItem; collapsed: boolean; disabledReason?: st
   const { item, collapsed, disabledReason } = props;
   const Icon = item.icon;
   const className = cn(
-    "flex items-center gap-3 rounded-lg px-2.5 py-2 text-sm transition-colors",
+    "flex min-h-10 items-center gap-3 rounded-lg px-2.5 py-2 text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset codex:min-h-8 codex:gap-2.5 codex:py-1.5 codex:text-xs",
     collapsed && "justify-center px-0",
   );
   if (disabledReason) {
@@ -240,7 +348,7 @@ function NavLink(props: { item: NavItem; collapsed: boolean; disabledReason?: st
       // 选中态用主色轻量 tint（浅底胶囊）而非实心主色：侧边栏是常驻区，
       // 实心靛蓝视觉权重过大，会让主色稀释到每屏多处；
       // hover 类挂在 inactiveProps 上，避免 hover 灰底盖过选中态的主色 tint
-      activeProps={{ className: "bg-primary/10 text-primary font-medium" }}
+      activeProps={{ className: "bg-primary/10 text-primary font-medium codex:bg-sidebar-accent codex:text-sidebar-accent-foreground" }}
       inactiveProps={{
         className: "text-foreground/80 hover:bg-secondary/60 hover:text-foreground",
       }}

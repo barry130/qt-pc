@@ -22,12 +22,7 @@ export interface ContextMenuItem {
 /** 浮层与视口边缘之间至少留这么多像素 */
 const MARGIN = 8;
 
-/**
- * 跟随面板的高度上限：到顶到脚各留 `MARGIN`，超出的部分由面板自己滚。
- * 夹坐标只能把「顶边」按进视口，面板比视口还高时底部仍会被切掉（用户 m10460
- * 「展示不全」正是这个：分享卡的大封面把面板撑到比可视区还高）。
- */
-const PANEL_MAX_HEIGHT = `calc(100vh - ${MARGIN * 2}px)`;
+const PANEL_MAX_HEIGHT = "60vh";
 
 /**
  * 先按鼠标位置渲染，量到真实尺寸后把坐标夹回视口内 —— 在屏幕右下角右键时，
@@ -125,12 +120,23 @@ export function ContextMenu(props: {
   const pos = useClampedPoint(boxRef, x, y, items.length);
   useDismissOnOutside(boxRef, true, onClose);
   useCloseOnViewportChange(boxRef, onClose, closeOnScroll);
+  // 更多按钮也可从键盘打开：把焦点交给菜单，关闭后还给仍在页面上的入口。
+  useEffect(() => {
+    const trigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const box = boxRef.current;
+    box?.querySelector<HTMLButtonElement>("button[role='menuitem']:not(:disabled)")?.focus({ preventScroll: true });
+    return () => {
+      if (trigger?.isConnected && (document.activeElement === document.body || box?.contains(document.activeElement))) {
+        trigger.focus({ preventScroll: true });
+      }
+    };
+  }, []);
 
   return createPortal(
     <div
       ref={boxRef}
       role="menu"
-      style={{ left: pos.left, top: pos.top }}
+      style={{ left: pos.left, top: pos.top, maxHeight: PANEL_MAX_HEIGHT }}
       // 菜单自己右键：吃掉事件，别让它冒泡到行上再开一层
       onContextMenu={(e) => {
         e.preventDefault();
@@ -140,7 +146,25 @@ export function ContextMenu(props: {
       // （`div[role=button]`，点一下即播放）的子节点，不拦住的话点「加入队列」
       // 会顺手把这首播了。
       onClick={(e) => e.stopPropagation()}
-      className="fixed z-[60] min-w-[180px] max-w-[260px] rounded-xl border border-border bg-popover/95 p-1 backdrop-blur-xl shadow-raised"
+      onKeyDown={(e) => {
+        e.stopPropagation();
+        const buttons = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>("button[role='menuitem']:not(:disabled)"));
+        if (buttons.length === 0) return;
+        const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
+        if (["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) {
+          e.preventDefault();
+          const next = e.key === "Home" ? 0 : e.key === "End" ? buttons.length - 1
+            : (index + (e.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length;
+          buttons[next].focus({ preventScroll: true });
+          buttons[next].scrollIntoView?.({ block: "nearest" });
+        } else if (e.key === "Escape") {
+          e.preventDefault();
+          onClose();
+        } else if (e.key === "Tab") {
+          onClose();
+        }
+      }}
+      className="qt-popup-scroll fixed z-[60] min-w-[180px] max-w-[260px] rounded-xl border border-border bg-popover/95 p-1 backdrop-blur-xl shadow-raised"
     >
       {items.map((it) => {
         const Icon = it.icon;

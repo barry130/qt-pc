@@ -14,7 +14,7 @@
  * 4. 带 `?q=` 进来时只渲染结果，落地内容全部收起来。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, waitFor } from "@testing-library/react";
+import { fireEvent, render, waitFor, within } from "@testing-library/react";
 
 /** 路由：SearchPage 只读 q / type，navigate 用来断言「发起了一次搜索」 */
 const router = vi.hoisted(() => ({
@@ -92,6 +92,64 @@ afterEach(() => {
 });
 
 describe("搜索首页", () => {
+  it("方向键选择建议、回车提交；输入焦点始终留在搜索框", async () => {
+    historyStore.current = ["夜曲现场", "夜曲钢琴版"];
+    const { getByRole } = render(<SearchPage />);
+    await waitFor(() => expect(getByRole("button", { name: "夜曲现场" })).toBeTruthy());
+    const input = getByRole("combobox");
+    fireEvent.change(input, { target: { value: "夜曲" } });
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    const options = within(getByRole("listbox")).getAllByRole("option");
+    expect(options[0].getAttribute("aria-selected")).toBe("true");
+    expect(input.getAttribute("aria-activedescendant")).toBe(options[0].id);
+    expect(document.activeElement).toBe(input);
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(router.navigate).toHaveBeenCalledWith({ to: "/search", search: { q: "夜曲钢琴版", type: "song" } });
+    expect(historyStore.add).toHaveBeenCalledTimes(1);
+    expect(input.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("输入法选词不移动建议或发起搜索，Escape 后回车使用原输入", async () => {
+    historyStore.current = ["夜曲现场"];
+    const { getByRole } = render(<SearchPage />);
+    await waitFor(() => expect(getByRole("button", { name: "夜曲现场" })).toBeTruthy());
+    const input = getByRole("combobox");
+    fireEvent.change(input, { target: { value: "夜曲" } });
+    fireEvent.keyDown(input, { key: "ArrowDown", isComposing: true });
+    expect(input.hasAttribute("aria-activedescendant")).toBe(false);
+    fireEvent.keyDown(input, { key: "Enter", keyCode: 229 });
+    expect(router.navigate).not.toHaveBeenCalled();
+    fireEvent.keyDown(input, { key: "ArrowUp" });
+    expect(getByRole("option").getAttribute("aria-selected")).toBe("true");
+    fireEvent.keyDown(input, { key: "Escape" });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(router.navigate).toHaveBeenCalledWith({ to: "/search", search: { q: "夜曲", type: "song" } });
+  });
+
+  it("改输入后取消旧建议选择；click 可直接提交建议", async () => {
+    historyStore.current = ["夜曲现场", "晴天现场"];
+    const { getByRole } = render(<SearchPage />);
+    await waitFor(() => expect(getByRole("button", { name: "夜曲现场" })).toBeTruthy());
+    const input = getByRole("combobox");
+    fireEvent.change(input, { target: { value: "夜" } });
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    fireEvent.change(input, { target: { value: "晴" } });
+    expect(input.hasAttribute("aria-activedescendant")).toBe(false);
+    fireEvent.click(getByRole("option", { name: "晴天现场" }));
+    expect(router.navigate).toHaveBeenCalledWith({ to: "/search", search: { q: "晴天现场", type: "song" } });
+    expect(historyStore.add).toHaveBeenCalledTimes(1);
+  });
+
+  it("路由关键词变化后输入框同步，不保留上一次搜索词", async () => {
+    router.search = { q: "夜曲" };
+    const { getByRole, rerender } = render(<SearchPage />);
+    expect((getByRole("combobox") as HTMLInputElement).value).toBe("夜曲");
+    router.search = { q: "稻香" };
+    rerender(<SearchPage />);
+    expect((getByRole("combobox") as HTMLInputElement).value).toBe("稻香");
+  });
+
   it("历史与热搜都在，且不显示页签栏、不出现热门歌单", async () => {
     const { getByText, queryByText, getAllByText } = render(<SearchPage />);
 

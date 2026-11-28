@@ -7,9 +7,8 @@ import { getPlaybackLyric } from "@/lib/localOnline";
 import { parseLrc, qtresCoverUrl } from "@/lib/lrc";
 import * as ipc from "@/services/ipc";
 import type { Track } from "@/types";
-import { cn } from "@/lib/utils";
 import { toastSuccess } from "@/stores/toast";
-import { Spinner } from "@/components/ui";
+import { Button, Segmented } from "@/components/ui";
 import { drawShareQr } from "@/components/player/share-qr";
 import {
   CARD_W,
@@ -261,28 +260,14 @@ export function ShareCardPanel(props: { track: Track }): React.JSX.Element {
         <span className="min-w-0 flex-1 truncate">分享「{props.track.title}」</span>
       </div>
 
-      <div className="mb-2 flex gap-1 rounded-md bg-secondary/60 p-0.5">
-        {(
-          [
-            [0, "歌曲卡片"],
-            [1, "歌词卡片"],
-          ] satisfies [Mode, string][]
-        ).map(([v, label]) => (
-          <button
-            key={v}
-            type="button"
-            onClick={() => setMode(v)}
-            className={cn(
-              "flex-1 rounded px-2 py-1 text-xs transition-colors",
-              mode === v
-                ? "bg-background text-foreground shadow-sm"
-                : "text-muted-foreground hover:text-foreground",
-            )}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
+      <Segmented<Mode>
+        label="分享卡片"
+        value={mode}
+        options={[{ value: 0, label: "歌曲卡片" }, { value: 1, label: "歌词卡片" }]}
+        onChange={setMode}
+        block
+        className="mb-2"
+      />
 
       {/* 预览：canvas 本身就是导出源，所见即所得 */}
       <div className="flex justify-center rounded-md bg-secondary/40 p-2">
@@ -299,38 +284,26 @@ export function ShareCardPanel(props: { track: Track }): React.JSX.Element {
       ) : null}
 
       <div className="mt-2 flex gap-2">
-        <button
-          type="button"
+        <Button
+          variant="primary"
           disabled={busy || !coverReady}
+          loading={busy}
+          icon={<Share2 className="h-3.5 w-3.5" />}
           onClick={() => void copyImage()}
-          className={cn(
-            "flex flex-1 items-center justify-center gap-1 rounded-md bg-primary/90 px-2 py-1.5 text-xs text-primary-foreground transition-colors",
-            busy || !coverReady ? "opacity-50" : "hover:bg-primary",
-          )}
+          className="flex-1"
         >
-          {busy ? (
-            <Spinner size="sm" className="h-3.5 w-3.5" />
-          ) : (
-            <Share2 className="h-3.5 w-3.5" />
-          )}
           复制图片
-        </button>
-        <button
-          type="button"
+        </Button>
+        <Button
+          variant="outline"
           disabled={busy || !coverReady}
+          loading={busy}
+          icon={<Download className="h-3.5 w-3.5" />}
           onClick={() => void saveImage()}
-          className={cn(
-            "flex flex-1 items-center justify-center gap-1 rounded-md border border-border px-2 py-1.5 text-xs text-foreground transition-colors",
-            busy || !coverReady ? "opacity-50" : "hover:bg-secondary/60",
-          )}
+          className="flex-1"
         >
-          {busy ? (
-            <Spinner size="sm" className="h-3.5 w-3.5" />
-          ) : (
-            <Download className="h-3.5 w-3.5" />
-          )}
           保存为图片
-        </button>
+        </Button>
       </div>
       <div className="mt-1.5 text-center text-3xs text-muted-foreground">
         复制后可直接粘贴到聊天窗口

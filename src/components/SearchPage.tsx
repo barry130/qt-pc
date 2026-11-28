@@ -1,4 +1,5 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useT } from "@/lib/i18n";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Play, Search, SearchX, Trash2, X } from "lucide-react";
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import type { Album, Artist, Playlist, Track } from "@/types";
@@ -18,7 +19,6 @@ import {
   getSearchHistory,
   removeSearchHistoryItem,
 } from "@/lib/search-history";
-import { qtresCoverUrl, formatTime } from "@/lib/lrc";
 import { readAggregateSources } from "@/lib/aggregate-sources";
 import { songKey } from "@/lib/song-key";
 import { formatPlayCount } from "@/lib/format";
@@ -26,10 +26,10 @@ import { CoverCard, CoverGrid } from "./discovery/CoverCard";
 import { ListLoadProgress, TrackRowsSkeleton } from "./discovery/Skeletons";
 import { BackButton } from "@/components/layout/BackButton";
 import { IconButton } from "@/components/common/IconButton";
-import { SourceTag } from "@/components/common/SourceTag";
+import { TrackList } from "@/components/discovery/TrackList";
 import { isComposingEnter } from "@/lib/keyboard";
 
-import { EmptyState } from "@/components/ui";
+import { Button, EmptyState, Segmented } from "@/components/ui";
 /**
  * 搜索页（路由 /search?q=，DESIGN §5.2：关键字走 URL query，前进 / 后退可复现）。
  *
@@ -98,6 +98,7 @@ function asArray<T>(value: T[] | null | undefined): T[] {
 }
 
 export function SearchPage(): React.JSX.Element {
+  const tr = useT();
   const urlParams = useSearch({ strict: false }) as { q?: string; type?: string };
   const navigate = useNavigate();
   const activeSourceId = useMusicSourceStore((s) => s.activeSourceId);
@@ -125,24 +126,21 @@ export function SearchPage(): React.JSX.Element {
   const [history, setHistory] = useState<string[]>([]);
   const [hotWords, setHotWords] = useState<string[]>([]);
   const [suggestOpen, setSuggestOpen] = useState(false);
+  const [suggestedWord, setSuggestedWord] = useState<string | null>(null);
+  const suggestionsId = useId();
   const inputRef = useRef<HTMLInputElement | null>(null);
-  const play = usePlayerStore((s) => s.play);
   const playQueue = usePlayerStore((s) => s.playQueue);
-  const currentTrackId = usePlayerStore((s) => s.state?.trackId ?? null);
-
-  /** 稳定回调：搜索结果行 memo 的前提（行内只把 track 递回来） */
-  const playTrack = useCallback(
-    (track: Track): void => {
-      void play(track);
-    },
-    [play],
-  );
 
   // URL 上的 q / type 是本次搜索的唯一真源（前进 / 后退 / 从详情页返回可复现，
   // DESIGN §5.2）。**页签不能用 useState**：本页不常驻，返回时会重新挂载，
   // 本地 state 会被初始化成默认值 —— 从「歌单」进详情再返回就变回歌曲列表。
   const q = urlParams.q?.trim() ?? "";
   const tab = parseSearchType(urlParams.type);
+  useEffect(() => {
+    setKeyword(q);
+    setSuggestOpen(false);
+    setSuggestedWord(null);
+  }, [q]);
 
   /**
    * 每页条数必须**等于音源包自述的 searchPageMax**：搜索类接口没有 total/hasMore
@@ -313,6 +311,7 @@ export function SearchPage(): React.JSX.Element {
       if (!trimmed) return;
       setKeyword(trimmed);
       setSuggestOpen(false);
+      setSuggestedWord(null);
       // 历史只记「主动发起的搜索」：前进/后退复现 URL 不算，避免污染历史
       void addSearchHistory(trimmed).then(() => getSearchHistory()).then(setHistory).catch(() => {});
       // 正常只负责导航：q 变了 resetKey 就变，usePagedList 自己回第一页重拉，
@@ -345,6 +344,10 @@ export function SearchPage(): React.JSX.Element {
     }
     return out;
   }, [keyword, history, hotWords]);
+  const suggestionsVisible = suggestOpen && suggestions.length > 0;
+  const suggestionIndex = suggestionsVisible && suggestedWord !== null
+    ? suggestions.indexOf(suggestedWord)
+    : -1;
 
   /**
    * 切页签 = 改 URL（replace，不新增历史条目）。用 replace 的理由：页签是
@@ -434,25 +437,46 @@ export function SearchPage(): React.JSX.Element {
 
   return (
     <div className="flex h-full min-w-0 flex-col">
-      <div className="relative flex items-center gap-2 border-b border-border px-4 py-3">
+      <div className="relative flex shrink-0 items-center gap-2 border-b border-border/70 px-6 pb-4 pt-5">
         <BackButton />
         <Search className="h-4 w-4 text-muted-foreground" />
         <div className="relative flex-1">
           <input
             ref={inputRef}
+            role="combobox"
+            aria-label={tr("tools.search.inputLabel")}
+            aria-autocomplete="list"
+            aria-expanded={suggestionsVisible}
+            aria-controls={suggestionsVisible ? suggestionsId : undefined}
+            aria-activedescendant={suggestionIndex >= 0 ? `${suggestionsId}-${suggestionIndex}` : undefined}
             value={keyword}
             onChange={(e) => {
               setKeyword(e.target.value);
               setSuggestOpen(true);
+              setSuggestedWord(null);
             }}
             onFocus={() => setSuggestOpen(true)}
             onBlur={() => {
-              // 延迟收起：给联想项的 mousedown 一拍时间先触发
-              window.setTimeout(() => setSuggestOpen(false), 120);
+              setSuggestOpen(false);
+              setSuggestedWord(null);
             }}
             onKeyDown={(e) => {
-              if (e.key === "Enter" && !isComposingEnter(e)) submit(keyword);
-              if (e.key === "Escape") setSuggestOpen(false);
+              // 方向键和回车在输入法选词期间均交给输入法。
+              if (isComposingEnter(e)) return;
+              if ((e.key === "ArrowDown" || e.key === "ArrowUp") && suggestions.length > 0) {
+                e.preventDefault();
+                setSuggestOpen(true);
+                const next = suggestionIndex < 0
+                  ? e.key === "ArrowDown" ? 0 : suggestions.length - 1
+                  : (suggestionIndex + (e.key === "ArrowDown" ? 1 : -1) + suggestions.length) % suggestions.length;
+                setSuggestedWord(suggestions[next]);
+              } else if (e.key === "Enter") {
+                e.preventDefault();
+                submit(suggestionIndex >= 0 ? suggestions[suggestionIndex] : keyword);
+              } else if (e.key === "Escape") {
+                setSuggestOpen(false);
+                setSuggestedWord(null);
+              }
             }}
             placeholder="搜索歌曲 / 歌单 / 歌手 / 专辑"
             className="h-9 w-full rounded-md border border-input bg-background pl-3 pr-9 text-sm outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring"
@@ -465,6 +489,7 @@ export function SearchPage(): React.JSX.Element {
               onClick={() => {
                 setKeyword("");
                 setSuggestOpen(false);
+                setSuggestedWord(null);
                 inputRef.current?.focus();
               }}
               className="absolute right-2 top-1/2 flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded-full text-muted-foreground/70 transition-colors hover:bg-secondary hover:text-foreground"
@@ -473,27 +498,29 @@ export function SearchPage(): React.JSX.Element {
             </button>
           )}
         </div>
-        <button
-          type="button"
+        <Button
+          variant="primary"
+          size="md"
           onClick={() => submit(keyword)}
           disabled={searching || !keyword.trim()}
-          className="h-9 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-50"
         >
           {searching ? "搜索中…" : "搜索"}
-        </button>
+        </Button>
 
-        {suggestOpen && suggestions.length > 0 && (
-          <div className="absolute left-14 right-32 top-full z-20 mt-1 overflow-hidden rounded-xl border border-border bg-popover/95 backdrop-blur-xl py-1 text-popover-foreground shadow-raised">
-            {suggestions.map((w) => (
+        {suggestionsVisible && (
+          <div id={suggestionsId} role="listbox" aria-label={tr("tools.search.suggestions")} className="qt-popup-scroll absolute left-14 right-32 top-full z-20 mt-1 rounded-xl border border-border bg-popover/95 backdrop-blur-xl py-1 text-popover-foreground shadow-raised">
+            {suggestions.map((w, index) => (
               <button
                 key={w}
+                id={`${suggestionsId}-${index}`}
                 type="button"
-                // mousedown 抢在输入框 onBlur 之前完成填充，避免点击落空
-                onMouseDown={(e) => {
-                  e.preventDefault();
-                  submit(w);
-                }}
-                className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-sm transition-colors hover:bg-secondary"
+                role="option"
+                tabIndex={-1}
+                aria-selected={index === suggestionIndex}
+                // 保持输入焦点；真正的 click 同时支持鼠标、触摸与辅助技术。
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => submit(w)}
+                className={`flex w-full items-center gap-2 px-3 py-1.5 text-left text-sm transition-colors hover:bg-secondary ${index === suggestionIndex ? "bg-secondary" : ""}`}
               >
                 <Search className="h-3 w-3 shrink-0 text-muted-foreground" />
                 <span className="truncate">{w}</span>
@@ -506,48 +533,35 @@ export function SearchPage(): React.JSX.Element {
       {/* 页签栏只在**搜过之后**出现：落地页（历史 / 热搜）上没有结果可
           切，摆一排灰按钮只会让人以为「搜索已经开始但没结果」。 */}
       {searched && (
-      <div className="flex items-center gap-1 border-b border-border px-4 py-2">
-        {tabs.map((t) => (
-          <button
-            key={t.key}
-            type="button"
-            onClick={() => switchTab(t.key)}
-            className={`h-7 rounded-md px-3 text-xs transition-colors ${
-              tab === t.key
-                ? "bg-secondary text-foreground"
-                : "text-muted-foreground hover:text-foreground"
-            }`}
-          >
-            {t.label}
-          </button>
-        ))}
+      <div className="flex shrink-0 flex-wrap items-center gap-1 border-b border-border/70 px-6 py-2">
+        <Segmented
+          label="搜索类型"
+          value={tab}
+          options={tabs.map((item) => ({ value: item.key, label: item.label }))}
+          onChange={switchTab}
+        />
         {tab === "song" && (
-          <button
-            type="button"
+          <Button
+            variant="choice"
+            selected={aggregateMode}
             onClick={() => setAggregateMode(!aggregateMode)}
-            aria-pressed={aggregateMode}
             title="同时搜索全部音源，自动去重后合并成一条列表"
-            className={`ml-auto flex h-7 items-center gap-1.5 rounded-md px-3 text-xs transition-colors ${
-              aggregateMode
-                ? "bg-primary text-primary-foreground"
-                : "text-muted-foreground hover:text-foreground"
-            }`}
+            className="ml-auto"
           >
             聚合搜索
-          </button>
+          </Button>
         )}
         {tab === "song" && songs.length > 0 && (
           // 搜索进页即拉全量（all 模式），补页期间 songs 还在涨，所以文案与
           // title 都写清条数，避免用户以为只放了屏幕里那几首。
-          <button
-            type="button"
+          <Button
+            variant="ghost"
+            icon={<Play className="h-3.5 w-3.5 fill-current" />}
             onClick={() => void playQueue(songs, 0)}
             title={`把已加载的 ${songs.length} 首加入队列，从第一首开始播放`}
-            className="flex h-7 items-center gap-1.5 rounded-md px-3 text-xs text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
           >
-            <Play className="h-3.5 w-3.5 fill-current" />
             播放全部
-          </button>
+          </Button>
         )}
       </div>
       )}
@@ -568,7 +582,7 @@ export function SearchPage(): React.JSX.Element {
             </p>
           </div>
         )}
-        {!error && searching && empty && <TrackRowsSkeleton rows={6} />}
+        {!error && searching && empty && <div className="px-2 pb-6 pt-2"><TrackRowsSkeleton rows={6} /></div>}
 
         {/* 落地页 = 搜索首页：历史 / 热门搜索（只在还没搜过时展示） */}
         {!searched && !searching && (
@@ -583,19 +597,12 @@ export function SearchPage(): React.JSX.Element {
 
         {/* 歌曲页签：单源与聚合都是一条列表，每行歌名右侧标出平台简称
             （聚合去重后「它来自哪个源」仍然是有用信息） */}
-        {showResults &&
-          tab === "song" &&
-          songs.map((t) => (
-            <TrackRow
-              key={`${t.platform}:${t.id}`}
-              track={t}
-              active={currentTrackId === t.id}
-              onPlayTrack={playTrack}
-            />
-          ))}
+        {showResults && tab === "song" && songs.length > 0 && (
+          <div className="px-2 pb-6 pt-2"><TrackList tracks={songs} showCollect showDownload /></div>
+        )}
 
         {tab === "playlist" && playlists.length > 0 && (
-          <div className="p-4">
+          <div className="px-6 pb-6 pt-2">
             <CoverGrid>
               {playlists.map((p) => (
                 <CoverCard
@@ -612,7 +619,7 @@ export function SearchPage(): React.JSX.Element {
         )}
 
         {tab === "artist" && artists.length > 0 && (
-          <div className="p-4">
+          <div className="px-6 pb-6 pt-2">
             <CoverGrid>
               {artists.map((a) => (
                 <CoverCard
@@ -628,7 +635,7 @@ export function SearchPage(): React.JSX.Element {
         )}
 
         {tab === "album" && albums.length > 0 && (
-          <div className="p-4">
+          <div className="px-6 pb-6 pt-2">
             <CoverGrid>
               {albums.map((a) => (
                 <CoverCard
@@ -781,55 +788,3 @@ function LandingSection(props: {
     </section>
   );
 }
-
-/**
- * 搜索结果里的单曲行（#11 / #34）。
- *
- * memo + 稳定回调：输入框每次击键都会重渲整个页面，若行内联 `onPlay={() => play(t)}`
- * 则每行都是新 props，数百行结果跟着全量重渲。改为父级传稳定函数、行内自己把
- * `track` 递回去，比较器就能挡住无关重渲（与 `TrackList` 同一套 latest-ref 写法）。
- *
- * `cv-row`：复用曲目列表的 `content-visibility: auto`（见 index.css），视口外的行
- * 跳过布局与绘制，长结果列表滚动更稳。
- */
-const TrackRow = memo(function TrackRow(props: {
-  track: Track;
-  active: boolean;
-  onPlayTrack: (track: Track) => void;
-}): React.JSX.Element {
-  const { track, active, onPlayTrack } = props;
-  const cover = qtresCoverUrl(track.picUrl);
-  return (
-    <button
-      type="button"
-      onClick={() => onPlayTrack(track)}
-      className={`cv-row flex w-full items-center gap-3 px-4 py-2 text-left transition-colors hover:bg-secondary ${
-        active ? "bg-secondary/60" : ""
-      }`}
-    >
-      <span className="flex h-5 w-6 shrink-0 items-center justify-center text-muted-foreground">
-        {active ? (
-          <Play className="h-3 w-3 fill-current text-primary" aria-hidden />
-        ) : null}
-      </span>
-      <div className="h-9 w-9 shrink-0 overflow-hidden rounded bg-secondary">
-        {cover && (
-          <img src={cover} alt="" className="h-full w-full object-cover" loading="lazy" />
-        )}
-      </div>
-      <div className="min-w-0 flex-1">
-        <div className="flex min-w-0 items-center gap-2">
-          <span className="truncate text-sm">{track.title}</span>
-          <SourceTag platform={track.platform} size="xs" />
-        </div>
-        <div className="truncate text-xs text-muted-foreground">
-          {track.singer}
-          {track.album ? ` · ${track.album}` : ""}
-        </div>
-      </div>
-      <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
-        {track.duration > 0 ? formatTime(track.duration * 1000) : ""}
-      </span>
-    </button>
-  );
-});

@@ -1,5 +1,7 @@
 import { cloneElement, useId } from "react";
+import { ChevronDown } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { buttonClass } from "./button";
 
 /**
  * 表单控件：`Field` 负责「标签 + 说明 + 错误」三行式结构，`Input` / `Textarea` /
@@ -15,16 +17,16 @@ import { cn } from "@/lib/utils";
  */
 
 const CONTROL_BASE = [
-  "w-full border border-input bg-background text-foreground outline-none",
+  "w-full min-w-0 border border-input bg-card text-foreground outline-none",
   "placeholder:text-muted-foreground/70",
-  "transition-colors focus-visible:ring-2 focus-visible:ring-ring/60",
+  "transition-colors duration-fast hover:border-ring/35 focus-visible:border-ring/60 focus-visible:ring-2 focus-visible:ring-ring/20",
   "disabled:cursor-not-allowed disabled:opacity-50",
   "aria-[invalid=true]:border-destructive aria-[invalid=true]:focus-visible:ring-destructive/40",
 ].join(" ");
 
 const CONTROL_SIZE = {
   xs: "h-[1.625rem] rounded-md px-2 text-xs",
-  sm: "h-8 rounded-md px-2.5 text-xs",
+  sm: "h-8 rounded-lg px-2.5 text-xs",
   md: "h-9 rounded-lg px-3 text-sm",
 } as const;
 
@@ -42,23 +44,33 @@ export function Input(props: InputProps): React.JSX.Element {
 export function Textarea(
   props: React.TextareaHTMLAttributes<HTMLTextAreaElement> & { className?: string },
 ): React.JSX.Element {
+  const { className, ...rest } = props;
   return (
     <textarea
-      className={cn(CONTROL_BASE, "min-h-20 rounded-md px-2.5 py-2 text-xs leading-relaxed", props.className)}
-      {...props}
+      className={cn(CONTROL_BASE, "min-h-20 rounded-lg px-3 py-2.5 text-xs leading-relaxed", className)}
+      {...rest}
     />
   );
 }
 
 export function Select(
-  props: React.SelectHTMLAttributes<HTMLSelectElement> & { controlSize?: ControlSize },
+  props: React.SelectHTMLAttributes<HTMLSelectElement> & { controlSize?: ControlSize; wrapperClassName?: string },
 ): React.JSX.Element {
-  const { controlSize = "sm", className, ...rest } = props;
+  const { controlSize = "sm", className, wrapperClassName, ...rest } = props;
+  if (props.multiple || (props.size ?? 0) > 1) {
+    return <select className={cn(CONTROL_BASE, "rounded-lg px-3 py-2 text-sm", wrapperClassName, className)} {...rest} />;
+  }
   return (
-    <select
-      className={cn(CONTROL_BASE, CONTROL_SIZE[controlSize], "cursor-pointer pr-6", className)}
-      {...rest}
-    />
+    <span className={cn("relative inline-flex w-full min-w-0 align-middle", wrapperClassName)}>
+      <select
+        className={cn(CONTROL_BASE, CONTROL_SIZE[controlSize], "cursor-pointer appearance-none truncate pr-9", className)}
+        {...rest}
+      />
+      <ChevronDown aria-hidden="true" className={cn(
+        "pointer-events-none absolute right-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground",
+        props.disabled && "opacity-50",
+      )} />
+    </span>
   );
 }
 
@@ -87,6 +99,23 @@ export function Checkbox(
     <label className={cn("inline-flex cursor-pointer items-center gap-1.5 text-xs text-foreground", labelClassName)}>
       {input}
       {label}
+    </label>
+  );
+}
+
+export function RadioChoice(props: Omit<React.InputHTMLAttributes<HTMLInputElement>, "type" | "size"> & {
+  label: React.ReactNode;
+  className?: string;
+}): React.JSX.Element {
+  const { label, className, disabled, checked, ...rest } = props;
+  return (
+    <label className={cn("relative inline-flex min-w-0", disabled ? "cursor-not-allowed opacity-50" : "cursor-pointer", className)}>
+      <input type="radio" className="peer sr-only" disabled={disabled} checked={checked} {...rest} />
+      <span className={buttonClass({
+        variant: "choice",
+        selected: checked === true,
+        className: "h-auto min-h-8 w-full justify-start whitespace-normal py-1.5 peer-focus-visible:ring-2 peer-focus-visible:ring-ring/40 peer-focus-visible:ring-offset-2 peer-focus-visible:ring-offset-background",
+      })}>{label}</span>
     </label>
   );
 }

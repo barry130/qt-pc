@@ -1,6 +1,8 @@
 import { useRef, useState } from "react";
 import { Cast, RefreshCw } from "lucide-react";
 import { Popover } from "@/components/common/Popover";
+import { IconButton } from "@/components/common/IconButton";
+import { Button } from "@/components/ui";
 import { connectDlna, discoverDlna, disconnectDlna } from "@/services/ipc";
 import { usePlayerStore } from "@/stores/player";
 import type { DlnaDevice } from "@/types";
@@ -63,20 +65,19 @@ export function DlnaButton(): React.JSX.Element {
       open={open}
       onOpenChange={setOpen}
       trigger={() => (
-        <button
-          type="button"
-          aria-label={deviceName ? `投屏：${deviceName}` : "DLNA 投屏"}
-          aria-expanded={open}
-          title={deviceName ? `投屏到 ${deviceName}` : "DLNA 投屏"}
+        <IconButton
+          size="lg"
+          label={deviceName ? `投屏：${deviceName}` : "DLNA 投屏"}
+          ariaExpanded={open}
+          ariaHasPopup="dialog"
           onClick={() => {
             if (open) setOpen(false);
             else { setOpen(true); void scan(); }
           }}
-          className={cn("flex h-8 w-8 items-center justify-center rounded-full transition-colors duration-fast hover:bg-secondary",
-            deviceId ? "text-primary" : "text-muted-foreground")}
+          className={deviceId ? "text-primary" : undefined}
         >
           <Cast className="h-4 w-4" />
-        </button>
+        </IconButton>
       )}
     >
       {() => (
@@ -86,30 +87,27 @@ export function DlnaButton(): React.JSX.Element {
               <h3 className="text-sm font-semibold">DLNA 投屏</h3>
               <p className="mt-1 text-xs text-muted-foreground">{deviceName ? `正在投放到 ${deviceName}` : "电视或音箱需开启 DLNA 并连接同一局域网"}</p>
             </div>
-            <button type="button" aria-label="刷新投屏设备" disabled={busy} onClick={() => void scan()}
-              className="rounded-md p-2 transition-colors duration-fast hover:bg-secondary disabled:opacity-40">
+            <IconButton size="lg" label="刷新投屏设备" disabled={busy} onClick={() => void scan()}>
               <RefreshCw className={cn("h-4 w-4", busy && "animate-spin")} />
-            </button>
+            </IconButton>
           </div>
           <div className="mt-3 max-h-64 overflow-y-auto">
             {busy && devices.length === 0 ? <p role="status" className="py-5 text-center text-sm text-muted-foreground">正在搜索设备…</p>
               : devices.length === 0 ? <p className="py-5 text-center text-sm text-muted-foreground">未发现设备，请确认设备已开启 DLNA</p>
               : devices.map((device) => (
-                <button key={device.id} type="button" disabled={busy} aria-pressed={deviceId === device.id}
+                <Button key={device.id} variant="choice" selected={deviceId === device.id} disabled={busy}
                   onClick={() => void choose(device.id)}
-                  className={cn("mb-1 flex w-full items-center gap-3 rounded-lg px-3 py-3 text-left text-sm transition-colors duration-fast hover:bg-secondary disabled:opacity-50",
-                    deviceId === device.id && "bg-primary/10 text-primary")}>
-                  <Cast className="h-4 w-4 shrink-0" /><span className="truncate">{device.name || "DLNA 播放设备"}</span>
-                </button>
+                  icon={<Cast className="h-4 w-4 shrink-0" />}
+                  className="mb-1 h-auto w-full justify-start gap-3 px-3 py-3 text-sm">
+                  <span className="truncate">{device.name || "DLNA 播放设备"}</span>
+                </Button>
               ))}
           </div>
           {error ? <p role="alert" className="mt-2 text-xs text-destructive">{error}</p> : null}
           {deviceId ? (
             <div className="mt-3 flex gap-2 border-t border-border pt-3">
-              <button type="button" disabled={busy} onClick={() => void disconnect(false)}
-                className="flex-1 rounded-lg bg-secondary px-3 py-2 text-xs transition-colors duration-fast hover:bg-secondary/80 disabled:opacity-50">断开投屏</button>
-              <button type="button" disabled={busy} onClick={() => void disconnect(true)}
-                className="flex-1 rounded-lg bg-primary px-3 py-2 text-xs text-primary-foreground transition-colors duration-fast hover:bg-primary/90 disabled:opacity-50">切回本机播放</button>
+              <Button disabled={busy} onClick={() => void disconnect(false)} className="flex-1">断开投屏</Button>
+              <Button variant="primary" disabled={busy} onClick={() => void disconnect(true)} className="flex-1">切回本机播放</Button>
             </div>
           ) : null}
         </section>

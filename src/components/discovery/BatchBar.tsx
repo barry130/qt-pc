@@ -635,15 +635,14 @@ export function BatchBar(props: {
                 placeholder="新建歌单并收藏"
                 className="h-7 min-w-0 flex-1 rounded border border-input bg-background px-2 text-xs outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring"
               />
-              <button
-                type="button"
+              <Button
                 disabled={!newName.trim() || menuBusy}
                 onClick={() => void createAndCollect()}
                 aria-label="新建歌单并收藏"
-                className="flex h-7 w-7 shrink-0 items-center justify-center rounded border border-border transition-colors hover:bg-secondary disabled:opacity-40"
+                className="w-8 p-0"
               >
                 <Plus className="h-3.5 w-3.5" />
-              </button>
+              </Button>
             </div> : null}
 
             {menuError && (

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useFocusTrap } from "@/hooks/useFocusTrap";
+import { useViewportClamp } from "@/components/ui/modal";
 import { isComposingEnter } from "@/lib/keyboard";
 import { useNavigate } from "@tanstack/react-router";
 import {
@@ -70,7 +71,7 @@ const PAGES: PageEntry[] = [
   { label: "每日新歌", to: "/daily", icon: Clock, keywords: "daily new" },
   { label: "歌单广场", to: "/playlists", icon: ListMusic, keywords: "playlist" },
   { label: "排行榜", to: "/charts", icon: BarChart3, keywords: "chart rank" },
-  { label: "我的歌单", to: "/my/playlists", icon: ListMusic, keywords: "mine 收藏" },
+  { label: "我的收藏", to: "/my/playlists", icon: ListMusic, keywords: "mine favorites 收藏 我的歌单" },
   { label: "音源平台管理", to: "/source-accounts", icon: KeyRound, keywords: "account login source policy aggregate" },
   { label: "本地音乐", to: "/library", icon: Music, keywords: "local" },
   { label: "下载管理", to: "/downloads", icon: Download, keywords: "download task" },
@@ -138,6 +139,7 @@ export function CommandPalette(): React.JSX.Element | null {
   // Esc / Tab 循环提到 dialog 层：面板自报 aria-modal，就得让焦点真的关在里面，
   // 关闭后焦点回到打开它的元素（评审 2026-10-29）。
   useFocusTrap(dialogRef, open, close);
+  useViewportClamp(dialogRef, open);
 
   // 全局开关键：Ctrl+K / Cmd+K。用 capture 阶段监听，避免被页面里的输入框
   // （搜索页、歌词拖拽等）先吃掉 —— 但输入框内的 Ctrl+K 依然要能关掉面板，
@@ -343,9 +345,9 @@ export function CommandPalette(): React.JSX.Element | null {
         aria-modal="true"
         aria-label="命令面板"
         onClick={(event) => event.stopPropagation()}
-        className="w-full max-w-xl overflow-hidden rounded-xl border border-border/60 bg-popover/95 shadow-raised backdrop-blur-xl"
+        className="qt-popup-scroll flex w-full max-w-xl flex-col rounded-xl border border-border/60 bg-popover/95 shadow-raised backdrop-blur-xl"
       >
-        <div className="flex items-center gap-2 border-b border-border/50 px-3.5">
+        <div className="flex shrink-0 items-center gap-2 border-b border-border/50 px-3.5">
           <Search className="h-4 w-4 shrink-0 text-muted-foreground" />
           <input
             ref={inputRef}
@@ -395,7 +397,7 @@ export function CommandPalette(): React.JSX.Element | null {
           id="qt-command-list"
           role="listbox"
           aria-label="命令结果"
-          className="max-h-[46vh] overflow-y-auto p-1.5"
+          className="min-h-12 flex-1 overflow-y-auto overscroll-contain p-1.5"
         >
           {results.length === 0 ? (
             <div className="px-3 py-6 text-center text-sm text-muted-foreground">
@@ -433,7 +435,7 @@ export function CommandPalette(): React.JSX.Element | null {
           )}
         </div>
 
-        <div className="flex items-center justify-between border-t border-border/50 px-3 py-2 text-3xs text-muted-foreground">
+        <div className="flex shrink-0 items-center justify-between border-t border-border/50 px-3 py-2 text-3xs text-muted-foreground">
           <span>↑↓ 选择 · ↵ 打开 · Esc 关闭</span>
           <span>{results.length} 项</span>
         </div>

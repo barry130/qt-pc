@@ -18,11 +18,48 @@
 
 ## 1. 组件清单
 
+2026-11-28 按钮与选择状态统一：以外观页「主题」选择器为基准，所有普通控件共用中性底槽、独立选中表面、轻阴影与主题色文字。`CONTROL_TRACK` / `CONTROL_SURFACE` / `CONTROL_FOCUS` 由 `ui/button.tsx` 统一提供；默认、Codex 和深浅色均使用同一套组件，页面不再复制选中样式。
+
+`Button variant="choice" selected` 承载可选按钮与卡片，`Segmented` 的每个选项直接复用它；原生跨行单选使用 `RadioChoice`，保留 `name`、键盘与表单语义。`IconButton` 和 `Switch` 内部也复用 `Button`，开关用中性轨道、浅色滑块与开启状态点区分状态。普通 `primary` 使用浅表面和主色文字；媒体播放键、收藏状态等保留各自的业务表达，危险操作保留危险色。
+
+外观/播放/下载/网络/AI/数据包设置、账号登录、搜索与歌单筛选、反馈类型、播放风格、音质与倍速菜单、投屏、分享卡片、导入和确认操作均接入公共控件。分段器支持整组与单项禁用，方向键及 Home/End 切换时跳过禁用项；窄容器保持横向滚动，选项标签不互相挤压。原有业务回调、弹窗 60% 限高与内部滚动保持。本次仅人工核对源码并同步已有回归源码，未运行测试、类型检查、构建或界面验收。
+
+2026-11-28：「听歌上报」（Last.fm / ListenBrainz）暂时隐藏，设置分类不再展示或挂载该分节；旧地址 `/settings/scrobble` 替换跳转到通用设置。分节源码、已有连接配置与后台逻辑保留，便于后续恢复。听歌报告继续保留。qt-uniappx 当前没有对应的上报功能或入口，无需隐藏。此次仅人工核对源码和差异，未运行测试或构建。
+
+2026-11-28 可选 Codex 主题：右上角「皮肤 → 主题」提供「默认 / Codex」。主题偏好 `uiTheme` 与既有 `skinId` 独立保存，旧配置缺少该字段时使用默认主题。Codex 同时切换布局和控件外观：
+
+- 应用框架采用贯穿窗口的侧栏，展开宽度 232px、折叠 64px。品牌、折叠与搜索放在侧栏顶部；导航分为收听、发现、音乐库、助手；设置、音源平台管理和账号固定在侧栏底部。主区顶部保留返回、音源、辅助工具、通知、皮肤与窗口操作。
+- 折叠侧栏的导航滚动区采用 `scrollbar-gutter: stable both-edges` 与窄内边距，让图标始终对齐顶部按钮及底部账号的中心线；滚动条出现或消失不改变对齐，保留鼠标拖动与滚轮操作。默认主题的折叠导航也采用此规则。
+- 首页发现入口改为小封面横卡，按所在容器宽度显示 1/2/3 列，FM 和广播沿用原来的播放状态与控制动作；其余歌单、曲目和榜单内容保持原入口与能力判定，使用更克制的分隔与表面。
+- 设置正文所在主区达到 42rem 时，分类在左、正文在右，分别滚动；不足时退回横向分类。使用 `@container/workspace` 判断实际内容宽度，侧栏和播放队列占用的空间也计入适配。
+- 常规音乐/FM 播放栏与主区底部衔接，以一条细分隔线收边。左侧为 44px 封面与两行歌曲信息，用户启用的工具按原配置分列在播放键两侧，与投屏、音量保持同行；不再设置三个点入口或额外的工具展开行。进度条位于中间控制区下方。根据实际底栏宽度收紧按钮间距、图标按钮尺寸和音量轨道，歌名过长时省略显示；弹层继续向上打开，不在工具外层增加滚动或裁切。广播播放栏采用相同的纯色底栏与封面尺寸。专属播放页继续使用沉浸布局和原播放栏结构。
+- Codex 主界面使用固定的浅/深中性表面、黑白主按钮和细边框，不叠加全局壁纸或封面取色。外观设置中的封面取色、皮肤配色、自定义颜色及壁纸控件在该主题下禁用，并提示仅默认主题可用；原保存值不被清空或覆盖，切回默认主题后恢复。亮暗模式、字号、减弱动效以及专属播放页的背景与播放风格继续使用各自偏好。
+
+专属令牌与 `codex:` 变体限定于 `data-ui-theme="codex"`。切换主题不切换音源、队列或音频引擎，也不创建第二套播放状态。此次仅人工核对源码和差异，未运行测试、构建或界面验收。
+
+2026-11-28 全站版式统一：首页、侧栏、列表、详情、设置、FM 与广播共用更克制的层级。普通页面标题采用 `text-xl font-semibold`，首页小节采用 `text-lg`；主要内容横向留白 24px，小节间距 24–32px。封面是内容焦点，减少装饰叠层、厚阴影和重复描边；内容卡片使用 12px 圆角与轻边框，封面和控件按用途保留 8px 圆角。
+
+普通页面共用 `PageHeader`：顶部留白 20px，标题和说明间距 6px，页头底部 16px 与正文顶部 8px 合成 24px 的内容间隔。若页头与正文在同一个带内边距的容器内，页头使用 `px-0`，由父容器提供同样的 24px 横向留白，并合并相邻间距。工具栏在标题说明后间隔 16px，无工具栏时不占位；操作区允许换行，长标题随可用宽度换行。默认与 Codex 主题遵循相同的间距，不再分别叠加页头留白。
+
+首页、私人 FM、广播、播客、排行榜、歌单广场、我的收藏、本地音乐、最近播放、下载管理、音源平台管理、听歌报告及设置页已接入该页头；搜索、文件夹、合辑、反馈和个人资料页按同一边距对齐。私人 FM 移除空状态上方额外叠加的留白。曲目行自身的 16px 内边距由列表外层补 8px，加载骨架与实际内容对齐，避免重复缩进。专辑、歌手、歌单等封面详情和沉浸播放页保留独立版式。本次仅人工核对源码、滚动层级和差异，未运行测试、构建或设备验收；已有设置间距回归用例已适配新的页头结构，未执行。
+
+`PageContainer` 固定标题与正文之间保留小间距，默认主题的设置导航保持单行横向滚动并显示当前页签。共享曲目行统一封面、标题和次要信息间距；广播目录复用 `IconButton`、列表骨架和可重试 `EmptyState`。默认播放栏主按钮使用实色主题主色与 `shadow-surface`，FM/广播播放页保持清楚的主操作和次级工具层级。`EmptyState` 采用中性底色，错误态仍有独立语义；骨架屏尊重减少动态效果偏好。
+
+本轮为源码与文档调整，人工核对尺寸、主题引用、滚动容器和既有业务入口；按用户要求未运行测试、构建或界面验收。主题、壁纸、播放偏好与账号能力判定沿用原实现。
+
+2026-11-28：常规按钮、输入和下拉框统一 8px 圆角与轻边框，次级操作保持中性底色，分段选择采用浅底与选中表面；对话框统一内边距，普通 `card` 使用实色主题表面，显式 `glass` 保留玻璃外观。图标按钮与文字按钮共用焦点环。广播筛选、播放/下载/音效/桌面歌词设置、音源音质、歌词搜索、导入歌单和实时字幕均复用共享 `Select`。
+
+`Select` 保留原生选项、键盘、禁用和表单语义，只统一触发器外观与箭头。`className` 仍作用于真实 select；新增 `wrapperClassName` 负责外层宽度、间距及 flex 布局，行内下拉使用它限制宽度。`multiple` / `size > 1` 保留列表形式，不绘制下拉箭头。此次按用户要求未运行测试或构建。
+
+歌单导入与账号歌单同步统一使用主题实色 `Modal`、标准标题区和固定页脚，正文只保留一个滚动区。导入方式复用 `Segmented`，平台、目标、歌单名称及链接复用共享表单控件；输入、次级解析与主要提交动作保持清楚层级。同步列表统一封面、行间距、复选框和收藏徽标。处理中禁用相关输入与选择，并禁止关闭弹窗，防止提交目标变化。
+
+`Segmented` 支持整组 `disabled`，禁用时保留选中值；`Textarea` 合并调用方 `className`，不再由原生属性展开覆盖基础边框、焦点和禁用样式。本地曲库的搜索、视图切换和批量标签操作也复用同一套控件。本轮只人工核对源码与差异，相关回归源码同步更新，未运行测试、构建或界面验收。
+
 ### 1.1 按钮与状态
 
 | 组件 | 用途 | 关键点 |
 | --- | --- | --- |
-| `Button` | 唯一的文字按钮 | `variant`：`primary` 一屏一个主操作 / `secondary`（默认）/ `outline` 次级 / `ghost` 工具条 / `danger` 破坏性 / `link` 文字链；`size`：`xs` 26px 表格行内、`sm` 32px 默认、`md` 36px、`lg` 40px 表单主按钮；`shape`：`rect` / `pill` 浮层 / `block` 撑满；`loading` 自动禁用+转圈；图标走 `icon` / `iconRight`，别在 children 里塞 `<svg>` |
+| `Button` | 唯一的文字按钮 | `variant`：`primary` 浅表面主操作 / `secondary`（默认）/ `outline` 次级 / `ghost` 工具条 / `danger` 破坏性 / `link` 文字链 / `choice` 配合 `selected` 的选项；`size`：`xs` 26px、`sm` 32px、`md` 36px、`lg` 40px；`shape`：`rect` / `pill` / `block`；`loading` 自动禁用+转圈；图标走 `icon` / `iconRight` |
 | `buttonClass()` | 给 `<a>` / 路由 `<Link>` 套同一套外观 | `buttonClass({ variant: "outline" })`；**不要**手抄类名 |
 | `IconButton`（common） | 纯图标按钮 | 必须给 `label`（读屏 + 悬浮提示）；`size` `sm/md/lg`；`danger` 悬停变红 |
 | `Badge` | 标签 / 计数 / 状态 | `tone`：`neutral` / `primary` / `success` / `danger` / `outline`；可带 `icon` |
@@ -42,15 +79,20 @@
 | `Field` | 表单行的标签 + 提示 + 错误 | 自动用 `useId` 生成 id 并注入给子控件（`aria-describedby` / `aria-invalid`），不要再手写 `htmlFor` |
 | `Input` / `Textarea` / `Select` / `Checkbox` | 唯一的输入控件 | `controlSize`：`xs` 26px / `sm` 32px / `md` 36px；`Checkbox` 可带 `label`（点文字也能勾） |
 | `FormRow` | 设置项「左标题+说明、右控件」 | 右列已约束 `max-w-[60%]`；设置页里历史名字叫 `SettingRow`（同一实现） |
-| `Switch` | 开关 | `role="switch"` + `aria-checked`；`label` 用于读屏 |
-| `Segmented` | 分段选择 | `role="radiogroup"`；`block` 撑满；选项是 `{value,label}[]` |
+| `RadioChoice` | 跨行原生单选 | `label`、`name`、`checked`、`disabled`、`onChange`；选中外观复用 Button choice，焦点落在原生 radio |
+| `Switch` | 开关 | `role="switch"` + `aria-checked`；`label` 用于读屏；中性轨道、滑块位置与开启状态点 |
+| `Segmented` | 分段选择 | `role="radiogroup"`；`block` 撑满；`disabled` 禁用整组；选项 `{value,label,title?,disabled?}[]`；方向键和 Home/End 切换可用项 |
 | `DirPicker` / `NumberField` / `ExternalLinkButton`（settings/controls） | 目录选择、数字输入、外链按钮 | 设置页专用，已基于 `Button` / `Input` |
 
 ### 1.3 弹层
 
+2026-11-28：所有应用内对话框与浮层的**整个面板**最多占当前可视窗口高度的 60%，包括标题、正文、操作区、内边距与边框。短内容自然收缩，长内容在面板内滚动。`Modal`、公告、免责声明和命令面板使用 `useViewportClamp`，随窗口及可视区域缩放重新计算像素上限；普通菜单、消息、筛选和鼠标跟随浮层也受相同的高度规则约束。
+
+普通对话框优先滚动正文，标题和操作区保持可见；窗口过矮或标题、按钮因大字号占满空间时，面板整体仍能滚动，所有内容和操作均可到达。不得再用更大的业务 `max-height` 绕过公共上限。焦点、关闭权限与异步业务不变。已有弹窗与浮层回归源码已同步调整；本轮仅人工核对源码及差异，未运行测试、构建或界面验收。
+
 | 组件 | 用途 | 关键点 |
 | --- | --- | --- |
-| `Modal` | **唯一的对话框外壳** | `useFocusTrap` 管 Tab 循环 / Esc（Esc 同时挂到 document，焦点跑到外面也能关）/ 关闭后归还焦点；`createPortal` 到 `body`（不会被滚动容器的 `overflow` / `transform` 裁切）；`size` `sm` 24rem / `md` 28rem / `lg` 42rem / `xl` 56rem；`tone` `card`（跟随主题）/ `glass`（半透明玻璃，导入歌单、更新弹窗用）；`dismissible={false}` 关掉 Esc 与 ×；`closeOnBackdrop` 控制点遮罩；`title` / `description` / `icon` 走标准 header，`footer` 固定在底部，children 是滚动区；`closeLabel` 定制读屏文案；`headerLeft` 放返回键之类（一层层往里钻的弹层），`footerClassName` 覆写底部布局（`justify-between` 做「左统计右翻页」） |
+| `Modal` | **唯一的对话框外壳** | `useFocusTrap` 管 Tab 循环 / Esc（Esc 同时挂到 document，焦点跑到外面也能关）/ 关闭后归还焦点；`createPortal` 到 `body`（不会被滚动容器的 `overflow` / `transform` 裁切）；`size` `sm` 24rem / `md` 28rem / `lg` 42rem / `xl` 56rem；`tone` `card`（跟随主题）/ `glass`（半透明玻璃）；`dismissible={false}` 关掉 Esc 与 ×；`closeOnBackdrop` 控制点遮罩；`title` / `description` / `icon` 走标准 header，children 优先滚动，极矮窗口允许整面板滚动；`closeLabel` 定制读屏文案；`headerLeft` 放返回键之类，`footerClassName` 覆写底部布局 |
 | `ConfirmDialog` | 二次确认（删除、退出、覆盖安装） | 只有取消 / 确认两个出口；`tone="danger"` 用于破坏性操作且**不会**自动聚焦确认键（防手快回车） |
 | `Popover` | 锚定浮层（菜单、筛选、消息列表） | 支持受控 `open` / `onOpenChange`，可程序化打开 |
 
@@ -58,7 +100,8 @@
 
 | 组件 | 用途 |
 | --- | --- |
-| `PageContainer`（layout） | 页面骨架：`flex h-full min-w-0 flex-col` + 固定标题 + `stickyHeader` + 可滚动内容区 |
+| `PageContainer`（layout） | 页面骨架：固定标题 + `stickyHeader` + 可滚动内容区；`headerLayout="side"` 在主区容器达到 42rem 时将 header 放到左侧独立滚动列，默认 `top` 保留原纵向布局 |
+| `PageHeader` | 普通页面的共享页头：`title` / `description` / `actions`；`children` 放工具栏。统一页面边距、h1 字号和自适应操作区，不限制页面采用整体滚动或固定页头 |
 | `DetailHero` + `HeroBackdrop` / `HeroCover` / `HeroEyebrow` / `HeroTitle` / `HeroMeta` / `HeroPlayButton` | 详情页 Hero（专辑 / 歌手 / 日报 / 歌单）：模糊封面铺底、封面块、小字、标题、统计行、播放键一次给齐；`DetailHero` 本身**不裁切**（批量条要 absolute 展开） |
 | `SectionHeader` | 区块标题（`eyebrow` 小字 / `title` / `description` / `actions`；`size` `page` 与 `section`） |
 | `Card` | 带边框的容器（`padding` `none` / `sm` / `md`；`as` 换语义标签） |
@@ -72,7 +115,7 @@
 **列表页**
 
 ```
-PageContainer title="我的歌单"
+PageContainer title="我的收藏"
   ├─ 工具条：Input（搜索）+ Segmented（排序）+ Button variant="outline"（筛选）
   ├─ 首次加载：RowsSkeleton（网格页用 GridSkeleton）
   ├─ 有空数据但正在换档：保留旧内容 + 压暗 + LoadBar，别清空重画（清空会在滚动容器里闪一下）
@@ -82,6 +125,8 @@ PageContainer title="我的歌单"
 
 **详情页头部**：背景图 + `SectionHeader`（`size="page"`）+ 操作按钮组（`Button shape="pill"`）；
 不要再手写 `absolute inset-0 blur-3xl saturate-150` 那一整块渐变。
+
+默认主题与 Codex 主题的侧栏、个人中心、命令面板和收藏页统一使用“我的收藏”，导航与页面标题的英文词条为 `My favorites`。沿用 `/my/playlists` 路由及原有自建、导入、在线收藏能力；“新建歌单”“歌单名称”等内容类型名称不变。
 
 **设置页**：`PageContainer` + `Card padding="none"` 包裹多个 `FormRow`；行内控件用 `Switch` / `Segmented` / `NumberField`。
 
@@ -115,11 +160,9 @@ PageContainer title="我的歌单"
 | 听歌报告排序切换 | `Segmented`（原 `aria-pressed` 改为 `radiogroup` / `radio`，读屏念法更准） |
 | 听歌趋势的两组档位 | 用共享 `Segmented`（此前是页面内私有实现）；换档不再清空内容，改为「旧内容压暗 + 顶部 `LoadBar`」，消除屏闪 |
 
-尚未迁移（下一批做，改动前先看清业务差异）：
+2026-11-28 审查补齐：排序与音源选择、每日推荐口味、歌词搜索/字号/偏移、FM 工具、登录操作、AI 供应商与音乐助手、曲库维护、音源检查和重试按钮复用 `Button` / `buttonClass`；互斥及选中态使用 `choice` 和公共轨道令牌。保留既有禁用条件、按钮名称、菜单角色与点击行为；音源账号操作区允许换行以适应窄窗口。
 
-| 位置 | 现状 | 计划 |
-| --- | --- | --- |
-| 其余 `<button>` 外观 | 仍有若干一次性类名（列表行、标签切换） | 逐页换 `Button` / `buttonClass`，不要新增 |
+歌曲行、封面卡、窗口系统按钮及播放器主播放键保留对应布局与语义，不机械替换成普通表单按钮。后续业务新增操作必须优先使用共享控件。本次只做源码及 Git 差异检查，没有执行测试、类型检查、构建或设备验收。
 
 ## 5. 加新组件的流程
 

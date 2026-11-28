@@ -6,6 +6,7 @@ import type { PlaybackState, Track } from "@/types";
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => ({})) }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => vi.fn()) }));
 vi.mock("@tanstack/react-router", () => ({
+  Link: ({ to, children, className }: { to: string; children: React.ReactNode; className?: string }) => <a href={to} className={className}>{children}</a>,
   useNavigate: () => vi.fn(),
   useLocation: () => ({ pathname: "/playing" }),
   useRouter: () => ({ history: { canGoBack: () => false, back: vi.fn() } }),

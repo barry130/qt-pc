@@ -18,6 +18,7 @@ const location = vi.hoisted(() => ({ pathname: "/playing" }));
 vi.mock("@tanstack/react-router", () => ({
   useNavigate: () => navigate,
   useLocation: () => location,
+  useRouter: () => ({ history: { canGoBack: () => false, back: vi.fn() } }),
 }));
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => ({})) }));
@@ -49,6 +50,13 @@ vi.mock("@/services/ipc", () => ({
 }));
 
 const banSong = vi.hoisted(() => vi.fn(async () => true));
+// 播放页为 FM 模式引入了 radio store；这里只测普通播放页的右键菜单，给一份空闲的 FM 状态即可
+vi.mock("@/stores/radio", () => {
+  const store = { active: false, queueClaimed: false, account: null, taste: "heart", stop: vi.fn() };
+  const useRadioStore = (sel: (s: typeof store) => unknown): unknown => sel(store);
+  useRadioStore.getState = () => store;
+  return { useRadioStore, radioOwnsQueue: (state: typeof store) => state.active && state.queueClaimed };
+});
 const unbanSong = vi.hoisted(() => vi.fn(async () => true));
 const banSinger = vi.hoisted(() => vi.fn(async () => undefined));
 const unbanSinger = vi.hoisted(() => vi.fn(async () => true));

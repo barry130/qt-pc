@@ -110,7 +110,7 @@ export function ChartSpotlightCard(props: {
   const isPrograms = chart.contentType === "programs";
 
   return (
-    <div className="group flex flex-col rounded-xl border border-border bg-card/60 p-4 transition-shadow duration-base hover:shadow-raised">
+    <div className="group flex flex-col rounded-xl border border-border/60 bg-card/70 p-4 codex:rounded-none codex:border-0 codex:border-t codex:border-border codex:bg-transparent codex:px-0 codex:pt-4">
       {/* 整条标题行都是「进榜单详情」的命中区：只让标题那几个字可点太小，右侧的
           「共 N 首」看着也是这一条的一部分，点它没反应就是坏的。
           所以整行做成一个按钮、标题退成 span —— 按钮里不能再套按钮。
@@ -121,7 +121,7 @@ export function ChartSpotlightCard(props: {
         title={chart.name}
         className="-mx-2 -mt-1 mb-3 flex items-baseline justify-between gap-3 rounded px-2 pt-1 text-left transition-colors hover:text-primary"
       >
-        <span className="min-w-0 truncate text-base font-bold">{chart.name}</span>
+        <span className="min-w-0 truncate text-base font-semibold">{chart.name}</span>
         {hint !== null ? (
           <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
             {hint}
@@ -130,18 +130,8 @@ export function ChartSpotlightCard(props: {
       </button>
 
       <div className="flex items-start gap-3">
-        {/* 封面做成「一叠」：后面两层错位的空壳，模仿参考稿里榜单封面堆叠的样子。
-            纯装饰，不进无障碍树，也不参与命中测试（pointer-events-none）。 */}
         <div className="relative h-20 w-20 shrink-0">
-          <div
-            aria-hidden
-            className="pointer-events-none absolute inset-0 -translate-x-1 translate-y-1 rounded-lg bg-border/50"
-          />
-          <div
-            aria-hidden
-            className="pointer-events-none absolute inset-0 -translate-x-0.5 translate-y-0.5 rounded-lg bg-border/80"
-          />
-          <div className="group/cover relative h-full w-full overflow-hidden rounded-lg shadow-surface">
+          <div className="group/cover relative h-full w-full overflow-hidden rounded-lg">
             <button
               type="button"
               onClick={onOpen}

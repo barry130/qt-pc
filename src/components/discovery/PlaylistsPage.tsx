@@ -8,10 +8,10 @@ import { useMusicSourceStore } from "@/stores/musicSource";
 import { usePlaylistSorts, useSourceRegistryStore } from "@/stores/sourceRegistry";
 import { useKeepAliveActive } from "@/components/layout/keepAliveActive";
 import { CoverCard, CoverGrid } from "./CoverCard";
-import { CoverGridSkeleton, ErrorRetry, ListLoadProgress } from "./Skeletons";
+import { ErrorRetry, ListLoadProgress } from "./Skeletons";
 import { usePagedList, type PageResult } from "@/hooks/usePagedList";
 
-import { EmptyState } from "@/components/ui";
+import { Button, EmptyState, GridSkeleton, PageHeader } from "@/components/ui";
 /**
  * 歌单广场（路由 /playlists，DESIGN §5.2）。
  * 分类来自当前音源（wyy/qq/kw/kg 各有自己的分类体系），切换音源重新拉分类。
@@ -122,10 +122,9 @@ export function PlaylistsPage(): React.JSX.Element {
 
   return (
     <div className="flex h-full min-w-0 flex-col">
-      <div className="border-b border-border px-4 py-3">
-        <h1 className="text-xl font-bold tracking-tight">歌单广场</h1>
+      <PageHeader title="歌单广场" className="border-b border-border/70">
         {sorts.length > 1 && (
-          <div className="mt-2 flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
             {sorts.map((s) => (
               <CategoryChip
                 key={s.id}
@@ -139,13 +138,13 @@ export function PlaylistsPage(): React.JSX.Element {
         {categories.length > 0 && (
           <CategoryFilter categories={categories} category={category} onPick={pick} />
         )}
-      </div>
+      </PageHeader>
 
-      <div className="min-h-0 flex-1 overflow-y-auto p-4">
+      <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-6 pt-2">
         {error ? (
           <ErrorRetry message={`加载失败：${error}`} onRetry={reload} />
         ) : loading ? (
-          <CoverGridSkeleton />
+          <GridSkeleton padded={false} />
         ) : items.length === 0 ? (
           <EmptyState title="该分类暂无歌单" />
         ) : (
@@ -295,24 +294,24 @@ function CategoryFilter(props: {
           {chips(false)}
         </div>
         {collapsible && (
-          <button
-            type="button"
+          <Button
+            variant="secondary"
             onClick={() => setOpen((v) => !v)}
             aria-expanded={open}
             aria-label={open ? "收起全部分类" : "展开全部分类"}
-            className="absolute right-0 top-0 flex items-center gap-1 rounded-md bg-card/90 px-2 py-1 text-xs text-muted-foreground backdrop-blur-sm transition-colors hover:bg-secondary hover:text-foreground"
+            className="absolute right-0 top-0 h-7 px-2"
           >
             更多
             <ChevronDown
               className={`h-3.5 w-3.5 transition-transform ${open ? "rotate-180" : ""}`}
             />
-          </button>
+          </Button>
         )}
       </div>
 
       {/* 下拉面板：全部分类（含行里已露出的），点选即生效并收起 */}
       {open && (
-        <div className="absolute left-0 right-0 top-full z-20 mt-1.5 max-h-80 overflow-y-auto rounded-xl border border-border bg-popover/95 backdrop-blur-xl p-3 shadow-raised">
+        <div className="qt-popup-scroll absolute left-0 right-0 top-full z-20 mt-1.5 rounded-xl border border-border bg-popover/95 backdrop-blur-xl p-3 shadow-raised">
           <div className="flex flex-wrap gap-1.5">{chips(true)}</div>
         </div>
       )}
@@ -326,17 +325,13 @@ function CategoryChip(props: {
   onClick: () => void;
 }): React.JSX.Element {
   return (
-    <button
-      type="button"
+    <Button
+      variant="choice"
+      selected={props.active}
       onClick={props.onClick}
-      aria-pressed={props.active}
-      className={`h-7 rounded-full border px-3 text-xs transition-colors ${
-        props.active
-          ? "border-primary bg-primary/10 text-primary"
-          : "border-border text-muted-foreground hover:text-foreground"
-      }`}
+      className="h-7"
     >
       {props.label}
-    </button>
+    </Button>
   );
 }

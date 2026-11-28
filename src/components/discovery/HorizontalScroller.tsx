@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { Children, useEffect, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { cn } from "@/lib/utils";
 
@@ -11,10 +11,13 @@ import { cn } from "@/lib/utils";
  */
 export function HorizontalScroller(props: {
   children: React.ReactNode;
+  variant?: "default" | "discovery";
+  codexGrid?: boolean;
 }): React.JSX.Element {
   const ref = useRef<HTMLDivElement | null>(null);
   const [atStart, setAtStart] = useState(true);
   const [atEnd, setAtEnd] = useState(true);
+  const childCount = Children.toArray(props.children).length;
 
   // 滚轮转横向。必须用非 passive 的原生监听器：React 的 onWheel 是 passive 的，
   // 里面调 preventDefault 无效（还会告警）
@@ -50,34 +53,34 @@ export function HorizontalScroller(props: {
     const ro = new ResizeObserver(syncEdges);
     ro.observe(el);
     return () => ro.disconnect();
-  }, []);
+  }, [childCount]);
 
   const scrollByPage = (dir: 1 | -1): void => {
     const el = ref.current;
     if (!el) return;
     el.scrollBy({
       left: dir * Math.max(240, el.clientWidth * 0.8),
-      behavior: "smooth",
+      behavior: window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth",
     });
   };
 
   return (
-    <div className="group/scroller relative">
+    <div className={cn("group/scroller relative", props.codexGrid && "codex:@container")}>
       <div
         ref={ref}
         onScroll={syncEdges}
-        className="flex snap-x gap-3 overflow-x-auto pb-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        className={cn(
+          "flex snap-x overflow-x-auto pb-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
+          props.variant === "discovery" ? "gap-4 rounded-lg p-1" : "gap-3",
+          props.codexGrid && "codex:grid codex:grid-cols-1 codex:gap-3 codex:overflow-visible codex:p-0 codex:@min-[32rem]:grid-cols-2 codex:@min-[56rem]:grid-cols-3",
+        )}
       >
         {props.children}
       </div>
 
-      {/* 箭头层：高度 = 封面高度，箭头对齐**封面**中线。
-          不能直接放在 relative 容器上写 top-1/2 —— 那个中线是「封面 + 标题 + 副标题」的
-          整卡中线，会落到封面偏下、压住封面里的字；而副标题有无各排不同
-          （新歌速递的 TrackCard 没有副标题），整卡中线本身也不一致。 */}
-      <div className={cn("pointer-events-none absolute inset-x-0 top-0 z-10", COVER_H)}>
-        <ScrollArrow side="left" hidden={atStart} onClick={() => scrollByPage(-1)} />
-        <ScrollArrow side="right" hidden={atEnd} onClick={() => scrollByPage(1)} />
+      <div className={cn("pointer-events-none absolute inset-x-0 z-10", props.variant === "discovery" ? "inset-y-1" : `top-0 ${COVER_H}`, props.codexGrid && "codex:hidden")}>
+        <ScrollArrow side="left" hidden={atStart} alwaysVisible={props.variant === "discovery"} onClick={() => scrollByPage(-1)} />
+        <ScrollArrow side="right" hidden={atEnd} alwaysVisible={props.variant === "discovery"} onClick={() => scrollByPage(1)} />
       </div>
     </div>
   );
@@ -89,6 +92,7 @@ const COVER_H = "h-32";
 function ScrollArrow(props: {
   side: "left" | "right";
   hidden: boolean;
+  alwaysVisible?: boolean;
   onClick: () => void;
 }): React.JSX.Element | null {
   if (props.hidden) return null;
@@ -98,7 +102,8 @@ function ScrollArrow(props: {
       aria-label={props.side === "left" ? "向左滚动" : "向右滚动"}
       onClick={props.onClick}
       className={cn(
-        "pointer-events-auto absolute top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-full border border-border bg-card/90 text-foreground opacity-0 shadow-raised transition-opacity hover:bg-accent group-hover/scroller:opacity-100",
+        "pointer-events-auto absolute top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-full border border-border bg-card/90 text-foreground shadow-raised transition-opacity hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-hover/scroller:opacity-100 group-focus-within/scroller:opacity-100",
+        props.alwaysVisible ? "opacity-100" : "opacity-0",
         props.side === "left" ? "left-0" : "right-0",
       )}
     >

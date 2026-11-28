@@ -8,8 +8,10 @@
  * 这样断言的是"页面调用了这个动作"，而不是"页面长得像某个快照"。
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import type { Track } from "@/types";
+const navigation = vi.hoisted(() => ({ navigate: vi.fn() }));
+vi.mock("@tanstack/react-router", () => ({ useNavigate: () => navigation.navigate }));
 
 vi.mock("@/components/layout/keepAliveActive", () => ({
   useKeepAliveActive: () => true,
@@ -31,6 +33,8 @@ beforeEach(() => {
   usePlayerStore.setState({ queue: [], queueIndex: null });
   useRadioStore.setState({
     active: false,
+    queueClaimed: false,
+    restoring: false,
     loading: false,
     error: null,
     taste: "heart",
@@ -55,14 +59,15 @@ beforeEach(() => {
 describe("私人 FM 页面", () => {
   it("没开始时给空态与「开始收听」，点击调 start", () => {
     render(<RadioPage />);
-    expect(screen.getByText("私人 FM 还没开始")).toBeTruthy();
+    expect(screen.getByText("私人 FM 尚未开始")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /开始收听/ }));
     expect(useRadioStore.getState().start).toHaveBeenCalledTimes(1);
+    expect(navigation.navigate).toHaveBeenCalledWith({ to: "/radio/playing" });
   });
 
   it("播放中显示当前曲目与「接下来」的 5 首（读播放器队列）", () => {
     usePlayerStore.setState({ queue: [now, next1, next2], queueIndex: 0 });
-    useRadioStore.setState({ active: true });
+    useRadioStore.setState({ active: true, queueClaimed: true });
     render(<RadioPage />);
     expect(screen.getByTestId("radio-current").textContent).toContain("正在放的歌");
     const upcoming = screen.getByTestId("radio-upcoming").textContent ?? "";
@@ -74,19 +79,19 @@ describe("私人 FM 页面", () => {
 
   it("点「不喜欢」把当前曲目交给 store.dislike", () => {
     usePlayerStore.setState({ queue: [now, next1], queueIndex: 0 });
-    useRadioStore.setState({ active: true });
+    useRadioStore.setState({ active: true, queueClaimed: true });
     render(<RadioPage />);
     fireEvent.click(screen.getByRole("button", { name: /不喜欢/ }));
     expect(useRadioStore.getState().dislike).toHaveBeenCalledWith(now);
   });
 
-  it("「换一批」调 refill，停止按钮调 stop", () => {
+  it("「补充推荐」调 refill，退出按钮调 stop", () => {
     usePlayerStore.setState({ queue: [now], queueIndex: 0 });
-    useRadioStore.setState({ active: true });
+    useRadioStore.setState({ active: true, queueClaimed: true });
     render(<RadioPage />);
-    fireEvent.click(screen.getByRole("button", { name: /换一批/ }));
+    fireEvent.click(screen.getByRole("button", { name: /补充推荐/ }));
     expect(useRadioStore.getState().refill).toHaveBeenCalledTimes(1);
-    fireEvent.click(screen.getByRole("button", { name: /停止 FM/ }));
+    fireEvent.click(screen.getByRole("button", { name: /退出 FM/ }));
     expect(useRadioStore.getState().stop).toHaveBeenCalledTimes(1);
   });
 
@@ -99,10 +104,47 @@ describe("私人 FM 页面", () => {
   });
 
   it("错误与排空提示都会显示出来", () => {
-    useRadioStore.setState({ active: true, error: "曲库里的歌都被筛掉了", exhausted: true });
+    useRadioStore.setState({ active: true, queueClaimed: true, error: "曲库里的歌都被筛掉了", exhausted: true });
     usePlayerStore.setState({ queue: [now], queueIndex: 0 });
     render(<RadioPage />);
     expect(screen.getByRole("alert").textContent).toContain("曲库里的歌都被筛掉了");
-    expect(screen.getByText(/把曲库里能推的都排完了/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: /重新开始收听/ })).toBeTruthy();
+  });
+
+  it("恢复中的旧队列不会提前显示为 FM，归属确认后两页入口一致", () => {
+    usePlayerStore.setState({ queue: [now, next1], queueIndex: 0 });
+    useRadioStore.setState({ active: true, queueClaimed: false, restoring: true });
+    render(<RadioPage />);
+    expect(screen.getAllByText("正在恢复私人 FM…").length).toBeGreaterThan(0);
+    expect(screen.queryByTestId("radio-current")).toBeNull();
+    expect(screen.queryByRole("button", { name: "打开 FM 播放页" })).toBeNull();
+    act(() => useRadioStore.setState({ queueClaimed: true, restoring: false }));
+    expect(screen.getByTestId("radio-current").textContent).toContain(now.title);
+    expect(screen.getByRole("button", { name: "打开 FM 播放页" })).toBeTruthy();
+    expect(useRadioStore.getState().start).not.toHaveBeenCalled();
+  });
+
+  it("FM 开关尚在但队列已让出时，不把普通歌曲显示为 FM", () => {
+    usePlayerStore.setState({ queue: [now], queueIndex: 0 });
+    useRadioStore.setState({ active: true, queueClaimed: false });
+    render(<RadioPage />);
+    expect(screen.getByText("私人 FM 尚未开始")).toBeTruthy();
+    expect(screen.queryByTestId("radio-current")).toBeNull();
+    expect(screen.queryByRole("button", { name: "打开 FM 播放页" })).toBeNull();
+  });
+
+  it("可以取消恢复且不归还旧队列，结束后可以重新开始收听", () => {
+    usePlayerStore.setState({ queue: [now], queueIndex: 0 });
+    useRadioStore.setState({ restoring: true });
+    render(<RadioPage />);
+    fireEvent.click(screen.getByRole("button", { name: "取消恢复" }));
+    expect(useRadioStore.getState().stop).toHaveBeenCalledWith(false);
+    expect(useRadioStore.getState().start).not.toHaveBeenCalled();
+    expect(usePlayerStore.getState().queue).toEqual([now]);
+    act(() => useRadioStore.setState({ restoring: false, error: "恢复超时，请重新开始收听。" }));
+    expect(screen.getByRole("alert").textContent).toBe("恢复超时，请重新开始收听。");
+    expect(screen.queryByText("正在恢复私人 FM…")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "开始收听" }));
+    expect(useRadioStore.getState().start).toHaveBeenCalledWith(null);
   });
 });

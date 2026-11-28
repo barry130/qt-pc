@@ -64,6 +64,14 @@ describe("私人 FM 期间的播放条", () => {
     expect(screen.queryByRole("button", { name: "播放队列" })).toBeNull();
   });
 
+  it("FM 尚未确认队列归属时，底栏保持普通播放状态", () => {
+    useRadioStore.setState({ active: true, queueClaimed: false });
+    render(<PlayerBar />);
+    expect(button("播放模式：列表循环").disabled).toBe(false);
+    expect(button("播放队列").disabled).toBe(false);
+    expect(screen.queryByRole("button", { name: "播放模式：无限循环（私人 FM）" })).toBeNull();
+  });
+
   it("退出 FM：模式与队列按钮立刻恢复原样", () => {
     render(<PlayerBar />);
     setRadio(true);

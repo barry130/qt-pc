@@ -19,7 +19,7 @@ import { cn } from "@/lib/utils";
 import { SourceTag } from "@/components/common/SourceTag";
 import type { Track } from "@/types";
 import { AnswerText } from "./AnswerText";
-import { Spinner } from "@/components/ui";
+import { Button, buttonClass, Spinner } from "@/components/ui";
 
 /**
  * 一条消息气泡。
@@ -161,21 +161,18 @@ function VoteButton(props: {
   children: React.ReactNode;
 }): React.JSX.Element {
   return (
-    <button
-      type="button"
+    <Button
+      variant="choice"
+      size="xs"
+      selected={props.active}
       title={props.title}
       aria-label={props.title}
       aria-pressed={props.active}
       onClick={props.onClick}
-      className={cn(
-        "rounded p-1 transition-colors",
-        props.active
-          ? "text-primary"
-          : "text-muted-foreground hover:bg-secondary hover:text-foreground",
-      )}
+      className="w-[1.625rem] p-0"
     >
       {props.children}
-    </button>
+    </Button>
   );
 }
 
@@ -186,20 +183,14 @@ function ActionButton(props: {
 }): React.JSX.Element {
   const label = actionLabel(props.action.type);
   return (
-    <button
-      type="button"
+    <Button
+      size="xs"
       onClick={props.onRun}
       disabled={!props.enabled}
       title={props.enabled ? label : `${label}（这个入口在电脑端不可用）`}
-      className={cn(
-        "rounded-full border border-border bg-background px-2.5 py-1 text-2xs transition-colors",
-        props.enabled
-          ? "hover:border-primary/50 hover:bg-primary/5 hover:text-primary"
-          : "cursor-not-allowed text-muted-foreground/60",
-      )}
     >
       {label}
-    </button>
+    </Button>
   );
 }
 
@@ -221,14 +212,15 @@ function BlockView(props: {
             {block.title.length > 0 ? block.title : "推荐歌曲"}
           </span>
           <span className="text-2xs text-muted-foreground">{songs.length} 首</span>
-          <button
-            type="button"
+          <Button
+            variant="primary"
+            size="xs"
             onClick={() => props.onPlayBlock(songs)}
-            className="ml-auto flex items-center gap-1 rounded-full bg-primary px-2.5 py-1 text-2xs font-medium text-primary-foreground transition-opacity hover:opacity-90"
+            className="ml-auto"
           >
             <Play className="h-3 w-3 fill-current" />
             播放全部
-          </button>
+          </Button>
         </div>
         <div className="flex flex-col">
           {songs.map((track, i) => (
@@ -313,7 +305,7 @@ function SongRow(props: {
                 e.stopPropagation();
                 t.toggle();
               }}
-              className="rounded p-1 text-muted-foreground transition-colors hover:bg-background hover:text-foreground"
+              className={buttonClass({ variant: "ghost", size: "xs", className: "w-[1.625rem] p-0" })}
             >
               <Heart className={liked ? "h-3.5 w-3.5 fill-current text-primary" : "h-3.5 w-3.5"} />
             </button>
@@ -336,7 +328,7 @@ function SongRow(props: {
             e.stopPropagation();
             props.onQueue();
           }}
-          className="rounded p-1 text-muted-foreground transition-colors hover:bg-background hover:text-foreground"
+          className={buttonClass({ variant: "ghost", size: "xs", className: "w-[1.625rem] p-0" })}
         >
           <ListPlus className="h-3.5 w-3.5" />
         </button>
@@ -356,7 +348,7 @@ function SongRow(props: {
               e.stopPropagation();
               t.toggle();
             }}
-            className="rounded p-1 text-muted-foreground/60 transition-colors hover:bg-background hover:text-foreground"
+            className={buttonClass({ variant: "ghost", size: "xs", className: "w-[1.625rem] p-0" })}
           >
             <MoreHorizontal className="h-3.5 w-3.5" />
           </button>
@@ -371,7 +363,7 @@ function SongRow(props: {
                 close();
                 props.onPlay();
               }}
-              className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-xs text-popover-foreground hover:bg-secondary"
+              className={buttonClass({ variant: "ghost", className: "w-full justify-start" })}
             >
               <Play className="h-3.5 w-3.5" />
               播放
@@ -383,7 +375,7 @@ function SongRow(props: {
                 close();
                 props.onQueue();
               }}
-              className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-xs text-popover-foreground hover:bg-secondary"
+              className={buttonClass({ variant: "ghost", className: "w-full justify-start" })}
             >
               <ListPlus className="h-3.5 w-3.5" />
               加入队列
@@ -395,7 +387,7 @@ function SongRow(props: {
                 close();
                 setOpen(true);
               }}
-              className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-xs text-popover-foreground hover:bg-secondary"
+              className={buttonClass({ variant: "ghost", className: "w-full justify-start" })}
             >
               <Heart className="h-3.5 w-3.5" />
               收藏到歌单…

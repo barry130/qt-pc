@@ -1,7 +1,9 @@
 import { useState } from "react";
-import { SKINS, getSkin } from "@/lib/skins";
+import { SKINS } from "@/lib/skins";
 import { useAppearanceStore } from "@/stores/appearance";
 import { SettingRow, Switch, modeOptions } from "../controls";
+import { Button, buttonClass, CONTROL_TRACK, Segmented } from "@/components/ui";
+import type { AppearancePreference } from "@/types";
 import { useT } from "@/lib/i18n";
 
 export function AppearanceSection(): React.JSX.Element {
@@ -11,11 +13,13 @@ export function AppearanceSection(): React.JSX.Element {
   const update = useAppearanceStore((s) => s.update);
   const saveError = useAppearanceStore((s) => s.saveError);
   const retrySave = useAppearanceStore((s) => s.retrySave);
-  const followCover = preference.followCoverColor;
-  const activeSkin = getSkin(preference.skinId, preference.customColor);
+  const codex = preference.uiTheme === "codex";
+  const followCover = !codex && preference.followCoverColor;
+  const skinsDisabled = codex || followCover;
   const [bgError, setBgError] = useState<string | null>(null);
 
   const handleBgImage = (e: React.ChangeEvent<HTMLInputElement>): void => {
+    if (useAppearanceStore.getState().preference.uiTheme === "codex") return;
     const file = e.target.files?.[0];
     if (!file) return;
     if (file.size > 5 * 1024 * 1024) {
@@ -25,6 +29,7 @@ export function AppearanceSection(): React.JSX.Element {
     setBgError(null);
     const reader = new FileReader();
     reader.onload = () => {
+      if (useAppearanceStore.getState().preference.uiTheme === "codex") return;
       void update({ bgImage: reader.result as string });
     };
     reader.readAsDataURL(file);
@@ -40,32 +45,34 @@ export function AppearanceSection(): React.JSX.Element {
           className="mb-4 flex items-start justify-between gap-3 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive"
         >
           <span>{saveError}</span>
-          <button
-            type="button"
+          <Button
+            variant="danger"
+            size="xs"
             onClick={() => void retrySave()}
-            className="shrink-0 rounded border border-destructive/40 px-2 py-0.5 transition-colors hover:bg-destructive/10"
           >
             {tr("common.retry")}
-          </button>
+          </Button>
         </div>
       )}
+      <SettingRow title={tr("appearance.theme")} description={tr("appearance.themeHint")}>
+        <Segmented<AppearancePreference["uiTheme"]>
+          value={preference.uiTheme}
+          label={tr("appearance.theme")}
+          options={[
+            { value: "default", label: tr("appearance.theme.default") },
+            { value: "codex", label: tr("appearance.theme.codex") },
+          ]}
+          onChange={(uiTheme) => void update({ uiTheme })}
+        />
+      </SettingRow>
+
       <SettingRow title={tr("appearance.mode")} description={tr("appearance.modeHint")}>
-        <div className="flex overflow-hidden rounded-md border border-border">
-          {modes.map((opt) => (
-            <button
-              key={opt.value}
-              type="button"
-              onClick={() => void update({ mode: opt.value })}
-              className={`px-3 py-1.5 text-xs transition-colors ${
-                preference.mode === opt.value
-                  ? "bg-primary text-primary-foreground"
-                  : "hover:bg-accent"
-              }`}
-            >
-              {opt.label}
-            </button>
-          ))}
-        </div>
+        <Segmented
+          value={preference.mode}
+          label={tr("appearance.mode")}
+          options={modes}
+          onChange={(mode) => void update({ mode })}
+        />
       </SettingRow>
 
       <SettingRow
@@ -92,133 +99,145 @@ export function AppearanceSection(): React.JSX.Element {
       <SettingRow title={tr("appearance.reduceMotion")} description={tr("appearance.reduceMotionHint")}>
         <Switch
           checked={preference.reduceMotion}
+          label={tr("appearance.reduceMotion")}
           onToggle={() => void update({ reduceMotion: !preference.reduceMotion })}
         />
       </SettingRow>
 
-      <SettingRow
-        title={tr("appearance.followCover")}
-        description={tr("appearance.followCoverHint")}
-      >
-        <Switch
-          checked={preference.followCoverColor}
-          onToggle={() => void update({ followCoverColor: !preference.followCoverColor })}
-        />
-      </SettingRow>
-
-      <div className="border-t border-border py-4">
-        <h3 className="text-sm font-medium">{tr("appearance.skins")}</h3>
-        <p className="mt-0.5 text-xs text-muted-foreground">
-          {followCover
-            ? tr("appearance.skinsFollowCover")
-            : tr("appearance.skinsHint")}
+      {codex && (
+        <p id="appearance-theme-locked" className="mt-4 rounded-lg bg-muted px-4 py-3 text-xs leading-relaxed text-muted-foreground">
+          {tr("appearance.codexPaletteHint")}
         </p>
+      )}
 
-        <div
-          className={`mt-3 flex flex-wrap gap-2 ${
-            followCover ? "pointer-events-none opacity-40" : ""
-          }`}
+      <fieldset disabled={codex} aria-describedby={codex ? "appearance-theme-locked" : undefined} className="min-w-0">
+        <SettingRow
+          title={tr("appearance.followCover")}
+          description={tr(codex ? "appearance.defaultThemeOnly" : "appearance.followCoverHint")}
         >
-          {SKINS.map((skin) => {
-            const active = preference.skinId === skin.id;
-            return (
-              <button
-                key={skin.id}
-                type="button"
-                onClick={() => void update({ skinId: skin.id })}
-                className={`flex items-center gap-2 rounded-xl border-2 p-2 pr-3 transition-colors ${
-                  active
-                    ? "border-primary shadow-sm"
-                    : "border-border/60 hover:border-border"
-                }`}
-                style={{ backgroundColor: skin.bgLight }}
-              >
+          <Switch
+            checked={followCover}
+            disabled={codex}
+            label={tr("appearance.followCover")}
+            onToggle={() => void update({ followCoverColor: !preference.followCoverColor })}
+          />
+        </SettingRow>
+
+        <div className="border-t border-border py-4">
+          <h3 className="text-sm font-medium">{tr("appearance.skins")}</h3>
+          <p className="mt-0.5 text-xs text-muted-foreground">
+            {codex
+              ? tr("appearance.defaultThemeOnly")
+              : followCover
+                ? tr("appearance.skinsFollowCover")
+                : tr("appearance.skinsHint")}
+          </p>
+
+          <div
+            className={`mt-3 flex flex-wrap gap-1 ${CONTROL_TRACK}`}
+          >
+            {SKINS.map((skin) => {
+              const active = !codex && preference.skinId === skin.id;
+              return (
+                <Button
+                  key={skin.id}
+                  variant="choice"
+                  selected={active}
+                  disabled={skinsDisabled}
+                  onClick={() => void update({ skinId: skin.id })}
+                  className="h-auto gap-2 p-2 pr-3"
+                >
+                  <div
+                    className="h-7 w-7 rounded-lg"
+                    style={{ backgroundColor: skin.primaryLight }}
+                  />
+                  <div
+                    className="h-7 w-1.5 rounded-full"
+                    style={{ backgroundColor: skin.sidebarLight }}
+                  />
+                  <span>{skin.name}</span>
+                </Button>
+              );
+            })}
+
+            <div
+              className={buttonClass({
+                variant: "choice",
+                selected: preference.skinId === "custom" && !codex,
+                className: `h-auto gap-2 p-2 pr-3 ${skinsDisabled ? "opacity-50" : ""}`,
+              })}
+            >
+              <label className={`relative ${skinsDisabled ? "cursor-not-allowed" : "cursor-pointer"}`}>
+                <input
+                  type="color"
+                  disabled={skinsDisabled}
+                  value={preference.customColor}
+                  onChange={(e) =>
+                    void update({ skinId: "custom", customColor: e.target.value })
+                  }
+                  className="absolute inset-0 h-full w-full cursor-pointer opacity-0 disabled:cursor-not-allowed"
+                  aria-label={tr("appearance.customColor")}
+                />
                 <div
                   className="h-7 w-7 rounded-lg"
-                  style={{ backgroundColor: skin.primaryLight }}
+                  style={{ backgroundColor: preference.customColor }}
                 />
-                <div
-                  className="h-7 w-1.5 rounded-full"
-                  style={{ backgroundColor: skin.sidebarLight }}
-                />
-                <span className="text-xs font-medium">{skin.name}</span>
-              </button>
-            );
-          })}
-
-          {/* 自定义皮肤 */}
-          <div
-            className="flex items-center gap-2 rounded-xl border-2 border-dashed border-border/80 p-2 pr-3 transition-all hover:border-border"
-            style={{
-              backgroundColor: preference.skinId === "custom" ? activeSkin.bgLight : "#fafafa",
-            }}
-          >
-            <label className="relative cursor-pointer">
-              <input
-                type="color"
-                value={preference.customColor}
-                onChange={(e) =>
-                  void update({ skinId: "custom", customColor: e.target.value })
-                }
-                className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
-                aria-label={tr("appearance.customColor")}
-              />
-              <div
-                className="h-7 w-7 rounded-lg"
-                style={{ backgroundColor: preference.customColor }}
-              />
-            </label>
-            <span className="text-xs font-medium">{tr("appearance.custom")}</span>
+              </label>
+              <span className="text-xs font-medium">{tr("appearance.custom")}</span>
+            </div>
           </div>
         </div>
-      </div>
 
-      <div className="border-t border-border py-4">
-        <div className="flex items-center justify-between">
-          <div>
-            <h3 className="text-sm font-medium">{tr("appearance.bgImage")}</h3>
-            <p className="mt-0.5 text-xs text-muted-foreground">
-              {tr("appearance.bgImageHint")}
-            </p>
+        <div className="border-t border-border py-4">
+          <div className="flex items-center justify-between">
+            <div>
+              <h3 className="text-sm font-medium">{tr("appearance.bgImage")}</h3>
+              <p className="mt-0.5 text-xs text-muted-foreground">
+                {tr(codex ? "appearance.defaultThemeOnly" : "appearance.bgImageHint")}
+              </p>
+            </div>
+            {preference.bgImage && (
+              <Button
+                variant="ghost"
+                disabled={codex}
+                onClick={() => void update({ bgImage: "" })}
+                className="enabled:hover:text-destructive"
+              >
+                {tr("appearance.bgClear")}
+              </Button>
+            )}
           </div>
-          {preference.bgImage && (
-            <button
-              type="button"
-              onClick={() => void update({ bgImage: "" })}
-              className="rounded-md px-2 py-1 text-xs text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
-            >
-              {tr("appearance.bgClear")}
-            </button>
+
+          {preference.bgImage ? (
+            <div className={`mt-3 overflow-hidden rounded-lg border border-border ${codex ? "opacity-40" : ""}`}>
+              <img
+                src={preference.bgImage}
+                alt={tr("appearance.bgPreview")}
+                className="h-32 w-full object-cover"
+              />
+            </div>
+          ) : (
+            <label className={`mt-3 flex h-24 items-center justify-center rounded-lg border-2 border-dashed border-border transition-colors ${codex ? "cursor-not-allowed opacity-40" : "cursor-pointer hover:border-primary/40"}`}>
+              <input
+                type="file"
+                disabled={codex}
+                accept="image/*"
+                aria-label={tr("appearance.bgPick")}
+                onChange={handleBgImage}
+                className="hidden"
+              />
+              <div className="text-center text-xs text-muted-foreground">
+                <p>{tr("appearance.bgPick")}</p>
+                <p className="mt-1 text-3xs">{tr("appearance.bgFormats")}</p>
+              </div>
+            </label>
+          )}
+
+          {!codex && bgError && (
+            <p className="mt-2 text-xs text-destructive">{bgError}</p>
           )}
         </div>
-
-        {preference.bgImage ? (
-          <div className="mt-3 overflow-hidden rounded-lg border border-border">
-            <img
-              src={preference.bgImage}
-              alt={tr("appearance.bgPreview")}
-              className="h-32 w-full object-cover"
-            />
-          </div>
-        ) : (
-          <label className="mt-3 flex h-24 cursor-pointer items-center justify-center rounded-lg border-2 border-dashed border-border transition-colors hover:border-primary/40">
-            <input
-              type="file"
-              accept="image/*"
-              onChange={handleBgImage}
-              className="hidden"
-            />
-            <div className="text-center text-xs text-muted-foreground">
-              <p>{tr("appearance.bgPick")}</p>
-              <p className="mt-1 text-3xs">{tr("appearance.bgFormats")}</p>
-            </div>
-          </label>
-        )}
-
-        {bgError && (
-          <p className="mt-2 text-xs text-destructive">{bgError}</p>
-        )}
-      </div>
+      </fieldset>
     </div>
   );
 }

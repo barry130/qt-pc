@@ -8,13 +8,28 @@ vi.mock("@/services/podcastSubtitles", async (original) => ({
   whisperCatalog: vi.fn(), installWhisper: vi.fn(), whisperInstallProgress: vi.fn(), cancelWhisperInstall: vi.fn(),
   localTranslationStatus: vi.fn(), installLocalTranslation: vi.fn(), cancelLocalTranslationInstall: vi.fn(),
 }));
-vi.mock("@/services/ipc", () => ({ getSetting: vi.fn(async () => null), setSetting: vi.fn(), aiLocalConfig: vi.fn(async () => ({ profiles: [], activeId: "" })) }));
+const { navigate } = vi.hoisted(() => ({ navigate: vi.fn() }));
+vi.mock("@tanstack/react-router", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@tanstack/react-router")>(),
+  useNavigate: () => navigate,
+}));
+vi.mock("@/services/ipc", () => ({
+  getSetting: vi.fn(async () => null), setSetting: vi.fn(), aiLocalConfig: vi.fn(async () => ({ profiles: [], activeId: "" })),
+  subtitleModelDirectory: vi.fn(async () => "C:/models/subtitles"), chooseSubtitleModelDirectory: vi.fn(),
+}));
+vi.mock("@/services/liveSubtitles", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/services/liveSubtitles")>(),
+  liveModelStatus: vi.fn(), liveModelInstall: vi.fn(), liveModelCancel: vi.fn(),
+}));
 import * as api from "@/services/podcastSubtitles";
 import { PodcastSubtitles } from "@/components/podcast/PodcastSubtitles";
 import { usePodcastSubtitleStore as store } from "@/stores/podcastSubtitles";
 import { usePlayerStore } from "@/stores/player";
 import { SubtitleSettings } from "@/components/podcast/SubtitleSettings";
-import { aiLocalConfig } from "@/services/ipc";
+import { LocalSubtitleModelsSection } from "@/components/settings/sections/LocalSubtitleModelsSection";
+import { useAiSettingsStore } from "@/stores/aiSettings";
+import { liveModelStatus } from "@/services/liveSubtitles";
+import { aiLocalConfig, setSetting } from "@/services/ipc";
 import type { AiProfileView } from "@/types";
 
 const fixture: SubtitleDocument = { revision: 1, source: "publisher", timed: true, durationMs: 20000, completedChunks: [], cues: [
@@ -31,8 +46,10 @@ beforeEach(() => {
   vi.mocked(api.podcastSubtitles).mockResolvedValue({ document: structuredClone(fixture), hasPublisherTranscript: true });
   vi.mocked(api.fetchPodcastSubtitles).mockResolvedValue(null);
   vi.mocked(api.whisperStatus).mockResolvedValue({ ready: false, enginePath: "", modelPath: "", problem: "请选择本地引擎" });
-  vi.mocked(api.whisperCatalog).mockResolvedValue({ supported: true, engineBytes: 8928640, models: [{ id: "tiny", label: "tiny · 轻量快速", bytes: 77691713 }, { id: "base", label: "base · 推荐", bytes: 147951465 }, { id: "small", label: "small · 更准确，较慢", bytes: 487601967 }] });
+  vi.mocked(api.whisperCatalog).mockResolvedValue({ supported: true, engineBytes: 8928640, models: [{ id: "base", label: "base · 推荐", bytes: 147951465 }] });
   vi.mocked(api.whisperInstallProgress).mockResolvedValue(null);
+  vi.mocked(liveModelStatus).mockResolvedValue({ installed: false, downloading: false, progressBytes: 0, totalBytes: null, modelPath: "", tokensPath: "", enginePath: "", engineReady: false, error: null });
+  useAiSettingsStore.setState({ tab: "general" });
   vi.mocked(aiLocalConfig).mockResolvedValue({ profiles: [], activeId: "" });
   vi.mocked(api.podcastTranscriptionModels).mockResolvedValue(["whisper-1", "gpt-4o-transcribe-diarize"]);
   store.setState({ entries: {}, task: null, preferenceLoaded: true, preference: api.DEFAULT_TRANSCRIBE });
@@ -47,7 +64,7 @@ function provider(id: string): AiProfileView {
 function cloudSettings() {
   // 当前聊天档案刻意不是转写档案；已保存模型也刻意不含转写模型。
   vi.mocked(aiLocalConfig).mockResolvedValue({ profiles: [provider("crouter"), provider("other")], activeId: "other" });
-  store.setState({ preference: { ...api.DEFAULT_TRANSCRIBE, profileId: "crouter" } });
+  store.setState({ preference: { ...api.DEFAULT_TRANSCRIBE, mode: "cloud", profileId: "crouter" } });
 }
 
 it("可选轻量本地翻译，显式下载并展示进度，不依赖在线模型", async () => {
@@ -70,51 +87,67 @@ it("可选轻量本地翻译，显式下载并展示进度，不依赖在线模�
   fireEvent.click(screen.getByRole("button", { name: "保存设置" }));
   await waitFor(() => expect(store.getState().preference).toMatchObject({ translationMode: "local", autoTranslate: true }));
 });
-
-it("本地模型可以直接下载安装，完成后自动填入路径并禁用 CPU 引擎的显卡选项", async () => {
-  store.setState({ preference: { ...api.DEFAULT_TRANSCRIBE, mode: "local", useGpu: true } });
-  const task = { id: "download", modelId: "tiny", running: true, phase: "model", label: "正在下载语音模型…", downloadedBytes: 10000000, totalBytes: 77691713, error: "" };
+it("本地模型页只下载推荐 Whisper 型号，完成后自动配置", async () => {
+  const task = { id: "download", modelId: "base", running: true, phase: "model", label: "正在下载语音模型…", downloadedBytes: 10_000_000, totalBytes: 147_951_465, error: "" };
   vi.mocked(api.installWhisper).mockResolvedValue(task);
-  const close = vi.fn();
-  render(<SubtitleSettings onClose={close} />);
+  render(<LocalSubtitleModelsSection />);
   await waitFor(() => expect((screen.getByRole("button", { name: "下载并自动配置" }) as HTMLButtonElement).disabled).toBe(false));
   expect(api.installWhisper).not.toHaveBeenCalled();
-  expect((screen.getByLabelText("下载离线模型") as HTMLSelectElement).value).toBe("base");
-  fireEvent.change(screen.getByLabelText("下载离线模型"), { target: { value: "tiny" } });
+  expect(screen.queryByLabelText("下载离线模型")).toBeNull();
   vi.mocked(api.whisperInstallProgress).mockResolvedValue(task);
   fireEvent.click(screen.getByRole("button", { name: "下载并自动配置" }));
-  await screen.findByRole("progressbar");
-  expect(api.installWhisper).toHaveBeenCalledWith("tiny");
+  const progress = await screen.findByRole("progressbar", { name: "离线模型下载进度" });
+  expect(progress.getAttribute("value")).toBe("10000000");
+  expect(progress.getAttribute("max")).toBe("147951465");
+  expect(api.installWhisper).toHaveBeenCalledWith("base");
   expect(api.pickWhisperFile).not.toHaveBeenCalled();
   await waitFor(() => expect((screen.getByRole("button", { name: "选择引擎" }) as HTMLButtonElement).disabled).toBe(true));
-  vi.mocked(api.whisperStatus).mockResolvedValue({ ready: true, enginePath: "managed/whisper-cli.exe", modelPath: "managed/ggml-tiny.bin", problem: "", cpuOnly: true });
+  vi.mocked(api.whisperStatus).mockResolvedValue({ ready: true, enginePath: "managed/whisper-cli.exe", modelPath: "managed/ggml-base.bin", problem: "", cpuOnly: true });
   vi.mocked(api.whisperInstallProgress).mockResolvedValue({ ...task, running: false, phase: "done", label: "安装完成" });
-  await waitFor(() => expect((screen.getByLabelText("本地语音模型路径") as HTMLInputElement).value).toContain("ggml-tiny.bin"));
-  expect((screen.getByRole("checkbox", { name: /启用显卡加速/ }) as HTMLInputElement).disabled).toBe(true);
+  await waitFor(() => expect((screen.getByLabelText("Whisper 模型文件") as HTMLInputElement).value).toBe("managed/ggml-base.bin"));
+  expect((screen.getByLabelText("whisper.cpp 引擎") as HTMLInputElement).value).toBe("managed/whisper-cli.exe");
+  expect(screen.queryByRole("progressbar", { name: "离线模型下载进度" })).toBeNull();
+  await waitFor(() => expect((screen.getByRole("button", { name: "选择引擎" }) as HTMLButtonElement).disabled).toBe(false));
+});
+it("播客识别偏好对已就绪 CPU 引擎禁用显卡选项并保存关闭状态", async () => {
+  store.setState({ preference: { ...api.DEFAULT_TRANSCRIBE, mode: "local", useGpu: true } });
+  vi.mocked(api.whisperStatus).mockResolvedValue({ ready: true, enginePath: "managed/whisper-cli.exe", modelPath: "managed/ggml-base.bin", problem: "", cpuOnly: true });
+  const close = vi.fn();
+  render(<SubtitleSettings onClose={close} />);
+  await waitFor(() => expect((screen.getByRole("checkbox", { name: /启用显卡加速/ }) as HTMLInputElement).disabled).toBe(true));
+  expect((screen.getByRole("checkbox", { name: /启用显卡加速/ }) as HTMLInputElement).checked).toBe(false);
   await waitFor(() => expect((screen.getByRole("button", { name: "保存设置" }) as HTMLButtonElement).disabled).toBe(false));
   fireEvent.click(screen.getByRole("button", { name: "保存设置" }));
   await waitFor(() => expect(close).toHaveBeenCalled());
   expect(store.getState().preference.useGpu).toBe(false);
 });
 
-it("重新打开设置会恢复下载进度；取消与失败均可重试且不覆盖原文件", async () => {
-  store.setState({ preference: { ...api.DEFAULT_TRANSCRIBE, mode: "local" } });
-  const task = { id: "download-old", modelId: "small", running: true, phase: "model", label: "正在下载语音模型…", downloadedBytes: 10000000, totalBytes: 487601967, error: "" };
+it("重新打开恢复旧型号任务，取消或失败后只重试推荐 base 并保留原文件", async () => {
+  const task = { id: "download-old", modelId: "small", running: true, phase: "model", label: "正在下载语音模型…", downloadedBytes: 10000000, totalBytes: 147951465, error: "" };
   vi.mocked(api.whisperStatus).mockResolvedValue({ ready: true, enginePath: "old/whisper-cli.exe", modelPath: "old/model.bin", problem: "" });
   vi.mocked(api.whisperInstallProgress).mockResolvedValue(task);
-  const view = render(<SubtitleSettings onClose={() => {}} />);
-  await screen.findByRole("progressbar");
-  expect((screen.getByLabelText("下载离线模型") as HTMLSelectElement).value).toBe("small");
+  const view = render(<LocalSubtitleModelsSection />);
+  await screen.findByRole("progressbar", { name: "离线模型下载进度" });
+  expect(screen.getByLabelText("推荐模型").textContent).toContain("base");
+  expect(screen.queryByRole("combobox", { name: "下载离线模型" })).toBeNull();
+  expect(api.installWhisper).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "取消下载" }));
   expect(api.cancelWhisperInstall).toHaveBeenCalledWith("download-old");
   vi.mocked(api.whisperInstallProgress).mockResolvedValue({ ...task, running: false, phase: "cancelled", label: "已取消" });
   await screen.findByText("已取消");
-  expect((screen.getByLabelText("本地语音模型路径") as HTMLInputElement).value).toBe("old/model.bin");
+  expect((screen.getByLabelText("Whisper 模型文件") as HTMLInputElement).value).toBe("old/model.bin");
+  expect((screen.getByLabelText("whisper.cpp 引擎") as HTMLInputElement).value).toBe("old/whisper-cli.exe");
+  await waitFor(() => expect((screen.getByRole("button", { name: "重新下载并配置" }) as HTMLButtonElement).disabled).toBe(false));
   view.unmount();
   vi.mocked(api.whisperInstallProgress).mockResolvedValue({ ...task, running: false, phase: "error", label: "下载失败", error: "SHA-256 校验失败" });
-  render(<SubtitleSettings onClose={() => {}} />);
+  render(<LocalSubtitleModelsSection />);
   expect((await screen.findByRole("alert")).textContent).toContain("SHA-256");
-  expect(screen.getByRole("button", { name: "重试下载并配置" })).toBeTruthy();
+  await waitFor(() => expect((screen.getByRole("button", { name: "重试下载并配置" }) as HTMLButtonElement).disabled).toBe(false));
+  expect((screen.getByLabelText("Whisper 模型文件") as HTMLInputElement).value).toBe("old/model.bin");
+  vi.mocked(api.installWhisper).mockResolvedValue({ ...task, id: "download-base", modelId: "base" });
+  fireEvent.click(screen.getByRole("button", { name: "重试下载并配置" }));
+  await waitFor(() => expect(api.installWhisper).toHaveBeenCalledWith("base"));
+  expect((screen.getByLabelText("Whisper 模型文件") as HTMLInputElement).value).toBe("old/model.bin");
 });
 
 it("转写模型用下拉框，内置格式自动匹配，最后为自定义", async () => {
@@ -294,25 +327,80 @@ it("本地模式默认自动识别，可关闭并保存", async () => {
   await waitFor(() => expect(store.getState().preference.autoRecognize).toBe(false));
 });
 
-it("没有 AI 供应商也能配置本地识别，引擎和模型齐全才可保存", async () => {
-  vi.mocked(aiLocalConfig).mockRejectedValue(new Error("AI configuration unavailable"));
-  const close = vi.fn();
-  render(<SubtitleSettings onClose={close} />);
-  await waitFor(() => expect((screen.getByLabelText("识别方式") as HTMLSelectElement).disabled).toBe(false));
-  fireEvent.change(screen.getByLabelText("识别方式"), { target: { value: "local" } });
-  expect(screen.queryByLabelText("语音转写供应商")).toBeNull();
-  expect((screen.getByRole("button", { name: "保存设置" }) as HTMLButtonElement).disabled).toBe(true);
+it("本地模型页支持手动选择 Whisper 引擎与模型文件", async () => {
+  render(<LocalSubtitleModelsSection />);
   vi.mocked(api.pickWhisperFile).mockResolvedValueOnce({ ready: false, enginePath: "C:/engine/whisper-cli.exe", modelPath: "", problem: "请选择模型" });
   await waitFor(() => expect((screen.getByRole("button", { name: "选择引擎" }) as HTMLButtonElement).disabled).toBe(false));
   fireEvent.click(screen.getByRole("button", { name: "选择引擎" }));
   await screen.findByDisplayValue("C:/engine/whisper-cli.exe");
+  expect(api.pickWhisperFile).toHaveBeenNthCalledWith(1, "engine");
+  expect(screen.getByText("请选择模型")).toBeTruthy();
+  expect((screen.getByLabelText("Whisper 模型文件") as HTMLInputElement).value).toBe("");
   vi.mocked(api.pickWhisperFile).mockResolvedValueOnce({ ready: true, enginePath: "C:/engine/whisper-cli.exe", modelPath: "C:/models/ggml-base.bin", problem: "" });
   fireEvent.click(screen.getByRole("button", { name: "选择模型" }));
   await screen.findByDisplayValue("C:/models/ggml-base.bin");
+  expect(api.pickWhisperFile).toHaveBeenNthCalledWith(2, "model");
+  expect(screen.queryByText("请选择模型")).toBeNull();
+  expect(api.installWhisper).not.toHaveBeenCalled();
+});
+
+it("本地模型缺失仍可保存字幕偏好，管理入口可补装模型", async () => {
+  vi.mocked(aiLocalConfig).mockRejectedValue(new Error("AI configuration unavailable"));
+  const close = vi.fn();
+  render(<SubtitleSettings onClose={close} />);
+  await waitFor(() => expect((screen.getByLabelText("识别方式") as HTMLSelectElement).disabled).toBe(false));
+  expect((screen.getByLabelText("识别方式") as HTMLSelectElement).value).toBe("local");
+  expect(screen.queryByLabelText("语音转写供应商")).toBeNull();
+  expect(screen.queryByRole("button", { name: "选择引擎" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "选择模型" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "下载并自动配置" })).toBeNull();
+  expect((screen.getByRole("button", { name: "保存设置" }) as HTMLButtonElement).disabled).toBe(false);
+  fireEvent.click(screen.getByRole("button", { name: "保存设置" }));
+  await waitFor(() => expect(close).toHaveBeenCalledTimes(1));
+  expect(setSetting).toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "管理本地字幕模型" }));
+  expect(useAiSettingsStore.getState().tab).toBe("subtitle");
+  expect(navigate).toHaveBeenCalledWith({ to: "/settings/$section", params: { section: "ai" } });
+  expect(close).toHaveBeenCalledTimes(2);
+});
+
+it("没有 AI 供应商也能保存已就绪本地引擎的识别偏好", async () => {
+  vi.mocked(aiLocalConfig).mockRejectedValue(new Error("AI configuration unavailable"));
+  vi.mocked(api.whisperStatus).mockResolvedValue({ ready: true, enginePath: "C:/engine/whisper-cli.exe", modelPath: "C:/models/ggml-base.bin", problem: "" });
+  const close = vi.fn();
+  render(<SubtitleSettings onClose={close} />);
+  await waitFor(() => expect((screen.getByRole("button", { name: "保存设置" }) as HTMLButtonElement).disabled).toBe(false));
+  expect(screen.queryByLabelText("语音转写供应商")).toBeNull();
   fireEvent.change(screen.getByLabelText("CPU 线程数"), { target: { value: "2" } });
   fireEvent.click(screen.getByRole("button", { name: "保存设置" }));
   await waitFor(() => expect(close).toHaveBeenCalled());
   expect(store.getState().preference).toMatchObject({ mode: "local", threads: 2, useGpu: false });
+});
+
+it("切集后点获取字幕使用当前单集，保留发布方原文并按句跳转", async () => {
+  const first = "https://podcast.example/episodes/first.mp3";
+  const second = "https://podcast.example/episodes/second.mp3";
+  const original = "這一集來自臺灣電臺。";
+  store.setState({ preference: { ...api.DEFAULT_TRANSCRIBE, mode: "local" } });
+  vi.mocked(api.podcastSubtitles).mockResolvedValueOnce({ document: fixture, hasPublisherTranscript: true })
+    .mockResolvedValueOnce({ document: { ...fixture, revision: 0, cues: [] }, hasPublisherTranscript: false });
+  vi.mocked(api.fetchPodcastSubtitles).mockResolvedValueOnce({ ...fixture, cues: [
+    { startMs: 6080, endMs: 12000, text: original, translation: "" },
+  ] });
+
+  const view = render(<PodcastSubtitles audioUrl={first} />);
+  await screen.findByText("Hello world");
+  view.rerender(<PodcastSubtitles audioUrl={second} />);
+  await waitFor(() => expect(store.getState().entries[second]?.loading).toBe(false));
+  expect(screen.queryByText("Hello world")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "获取字幕" }));
+
+  const row = await screen.findByRole("button", { name: /跳到 0:06：這一集來自臺灣電臺/ });
+  expect(api.fetchPodcastSubtitles).toHaveBeenCalledTimes(1);
+  expect(api.fetchPodcastSubtitles).toHaveBeenCalledWith(second, expect.any(String));
+  expect(store.getState().entries[first]?.document?.cues[0]?.text).toBe("Hello world");
+  fireEvent.click(row);
+  expect(seek).toHaveBeenLastCalledWith(6080);
 });
 
 it("双语、原文、中文显示与点句跳转、重听", async () => {
@@ -348,7 +436,7 @@ it("单击字幕不关闭跟随，手动翻阅后点句或拖动进度会恢复�
   expect(screen.queryByRole("button", { name: "回到当前播放" })).toBeNull();
 });
 
-it("停止翻阅四秒恢复当前行，重复滚动会延长等待时间", async () => {
+it("翻阅长文稿时持续保留阅读位置，手动回到当前播放才恢复跟随", async () => {
   const view = render(<PodcastSubtitles audioUrl="A" />);
   await screen.findByText("Hello world");
   vi.useFakeTimers();
@@ -358,10 +446,35 @@ it("停止翻阅四秒恢复当前行，重复滚动会延长等待时间", asyn
     fireEvent.wheel(screen.getByLabelText("字幕正文"));
     await act(async () => vi.advanceTimersByTimeAsync(3000));
     expect(screen.getByRole("button", { name: "回到当前播放" })).toBeTruthy();
-    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    await act(async () => vi.advanceTimersByTimeAsync(60000));
+    expect(screen.getByRole("button", { name: "回到当前播放" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "回到当前播放" }));
     expect(screen.queryByRole("button", { name: "回到当前播放" })).toBeNull();
     expect(screen.getByText("自动跟随播放")).toBeTruthy();
   } finally { view.unmount(); vi.useRealTimers(); }
+});
+
+it("搜索整集原文和译文，跨页命中保持浏览，点结果后清除搜索并跳转", async () => {
+  const cues = Array.from({ length: 600 }, (_, i) => ({ startMs: i * 5000, endMs: i * 5000 + 3000, text: `Sentence ${i}`, translation: i === 511 ? "山间的风" : "" }));
+  vi.mocked(api.podcastSubtitles).mockResolvedValue({ document: { ...fixture, cues }, hasPublisherTranscript: true });
+  render(<PodcastSubtitles audioUrl="A" />);
+  await screen.findByText("Sentence 0");
+  const search = screen.getByRole("searchbox", { name: "搜索字幕原文或译文" });
+  fireEvent.change(search, { target: { value: "山间" } });
+  expect(screen.getByText("1 处匹配")).toBeTruthy();
+  expect(screen.getByText("Sentence 511")).toBeTruthy();
+  expect(screen.queryByText("Sentence 0")).toBeNull();
+  await position(2000);
+  expect(screen.getByText("Sentence 511")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: /跳到.*Sentence 511/ }));
+  expect(seek).toHaveBeenLastCalledWith(511 * 5000);
+  expect((search as HTMLInputElement).value).toBe("");
+  fireEvent.change(search, { target: { value: " SENTENCE 5 " } });
+  expect(screen.getByText("Sentence 5")).toBeTruthy();
+  expect(screen.getAllByRole("button", { name: /^跳到/ }).length).toBeLessThanOrEqual(200);
+  fireEvent.change(search, { target: { value: "不存在的句子" } });
+  expect(screen.getByText(/没有匹配的字幕/)).toBeTruthy();
+  expect(seek).toHaveBeenCalledTimes(1);
 });
 
 it("当前位置的字幕晚到时立即按真实布局定位，空白段仍定位最近行", async () => {
@@ -407,6 +520,8 @@ it("文字稿保留阅读翻译，隐藏同步跳转与重听", async () => {
 });
 
 it("没有节目字幕只自动查一次，生成前可打开供应商设置", async () => {
+  // 云端流程测试固定 cloud（新装默认已是本地自动识别）。
+  store.setState({ preference: { ...api.DEFAULT_TRANSCRIBE, mode: "cloud" } });
   vi.mocked(api.podcastSubtitles).mockResolvedValue({ document: { ...fixture, revision: 0, source: "", cues: [] }, hasPublisherTranscript: false });
   const view = render(<PodcastSubtitles audioUrl="A" />);
   expect(await screen.findByText(/节目未提供字幕，可导入/)).toBeTruthy();
@@ -432,6 +547,30 @@ it("长节目分页不创建数万行，随播放翻页并支持手动阅读", a
   fireEvent.click(screen.getByRole("button", { name: "回到当前播放" }));
   expect(screen.getByText("Sentence 900")).toBeTruthy();
   expect(screen.getAllByRole("button", { name: /^跳到/ })).toHaveLength(200);
+});
+
+it("新默认本地模式不自动请求节目字幕，空态可打开字幕设置", async () => {
+  vi.mocked(api.podcastSubtitles).mockResolvedValue({ document: { ...fixture, revision: 0, source: "", cues: [] }, hasPublisherTranscript: false });
+  const view = render(<PodcastSubtitles audioUrl="A" />);
+  await waitFor(() => expect(store.getState().entries.A.loading).toBe(false));
+  expect(api.fetchPodcastSubtitles).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "字幕设置 · 引擎与模型" }));
+  expect(await screen.findByRole("dialog", { name: "播客字幕设置" })).toBeTruthy();
+  view.unmount();
+});
+
+it("本地英译中且整集中文时隐藏「翻译中文」按钮", async () => {
+  vi.mocked(api.podcastSubtitles).mockResolvedValue({ document: { ...fixture, source: "asr", cues: [{ startMs: 1000, endMs: 4000, text: "整集都是简体中文内容", translation: "" }] }, hasPublisherTranscript: false });
+  store.setState({ preference: { ...api.DEFAULT_TRANSCRIBE, mode: "local", translationMode: "local" } });
+  render(<PodcastSubtitles audioUrl="A" />);
+  expect(await screen.findByText("整集都是简体中文内容")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "翻译中文" })).toBeNull();
+});
+
+it("本地模式如实提示逐段离线识别，并引导低延迟用户去标题栏实时字幕", async () => {
+  store.setState({ preference: { ...api.DEFAULT_TRANSCRIBE, mode: "local" } });
+  render(<PodcastSubtitles audioUrl="A" />);
+  expect(await screen.findByText(/要低延迟的实时字幕，请用标题栏的「实时字幕」按钮/)).toBeTruthy();
 });
 
 it("切集时不会显示前一集的字幕", async () => {

@@ -21,7 +21,7 @@ import { TrackSortSelect } from "@/components/TrackSortSelect";
 import { DEFAULT_TRACK_SORT, parseTrackSort, sortTracks } from "@/lib/track-sort";
 import { BatchBar } from "./BatchBar";
 import { ErrorRetry, TrackRowsSkeleton } from "./Skeletons";
-import { DetailHero, HeroCover, HeroEyebrow, HeroPlayButton } from "@/components/ui";
+import { Button, CONTROL_TRACK, DetailHero, HeroCover, HeroEyebrow, HeroPlayButton } from "@/components/ui";
 import {
   DAILY_HISTORY_DAYS,
   DAILY_MODE_LABEL,
@@ -368,25 +368,21 @@ export function DailyRecommendPage(): React.JSX.Element {
             {/* 口味（推荐策略）与操作按钮并排一行：hero 高度已经被封面定死，
                 多一行就把页头撑得比封面高，右侧会空出一大块（这页信息本来就多）。 */}
             <div className="mt-3 flex flex-wrap items-center gap-2">
-              {!accountMode ? <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="推荐口味">
+              {!accountMode ? <div className={`flex flex-wrap items-center gap-1 ${CONTROL_TRACK}`} role="group" aria-label="推荐口味">
                 {DAILY_TASTE_ORDER.map((item) => {
                   const on = item === taste;
                   return (
-                    <button
+                    <Button
                       key={item}
-                      type="button"
+                      variant="choice"
+                      selected={on}
                       aria-pressed={on}
                       title={DAILY_TASTE_HINT[item]}
                       disabled={loading}
                       onClick={() => void pickTaste(item)}
-                      className={`h-7 rounded-full border px-3 text-xs transition-colors disabled:opacity-40 ${
-                        on
-                          ? "border-primary bg-primary/15 font-medium text-primary"
-                          : "border-border text-muted-foreground hover:border-primary hover:text-foreground"
-                      }`}
                     >
                       {DAILY_TASTE_LABEL[item]}
-                    </button>
+                    </Button>
                   );
                 })}
               </div> : null}
@@ -447,33 +443,28 @@ export function DailyRecommendPage(): React.JSX.Element {
                 {styleOptions.map((option) => {
                   const on = stylePicked.includes(option.name);
                   return (
-                    <button
+                    <Button
                       key={option.id}
-                      type="button"
+                      variant="choice"
+                      selected={on}
                       aria-pressed={on}
                       disabled={loading}
                       onClick={() => toggleStyle(option.name)}
-                      className={`h-7 rounded-full border px-3 text-xs transition-colors disabled:opacity-40 ${
-                        on
-                          ? "border-primary bg-primary/15 font-medium text-primary"
-                          : "border-border text-muted-foreground hover:border-primary hover:text-foreground"
-                      }`}
                     >
                       {option.name}
-                    </button>
+                    </Button>
                   );
                 })}
               </div>
               <div className="mt-3 flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
+                <Button
+                  variant="primary"
                   disabled={loading || stylePicked.length === 0}
                   onClick={() => void applyStyleSeeds(stylePicked)}
-                  className="h-8 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-40"
                 >
                   按这些风格生成
                   {stylePicked.length > 0 ? `（${stylePicked.length}）` : ""}
-                </button>
+                </Button>
                 {stylePicked.length >= DAILY_STYLE_SEED_MAX ? (
                   <span className="text-xs text-muted-foreground">
                     最多选 {DAILY_STYLE_SEED_MAX} 个
@@ -499,13 +490,11 @@ export function DailyRecommendPage(): React.JSX.Element {
             <p className="max-w-md text-sm text-muted-foreground">
               {result?.summary || "还没有可以推荐的歌。"}
             </p>
-            <button
-              type="button"
+            <Button
               onClick={() => void generate(true)}
-              className="h-8 rounded-md border border-border px-4 text-sm transition-colors hover:bg-secondary"
             >
               再试一次
-            </button>
+            </Button>
           </div>
         ) : (
           <>

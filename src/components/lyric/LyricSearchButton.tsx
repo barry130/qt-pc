@@ -17,7 +17,7 @@ import { Popover } from "@/components/common/Popover";
 import { cn, errMsg } from "@/lib/utils";
 import type { Lyric, SourceId, Track } from "@/types";
 import { isComposingEnter } from "@/lib/keyboard";
-import { Spinner } from "@/components/ui";
+import { Button, Input, Select, Spinner } from "@/components/ui";
 
 /**
  * 播放页「搜索歌词」入口（2026-10-07，用户 m09160：方案同换源一样）。
@@ -49,8 +49,8 @@ export function LyricSearchButton(props: {
       open={open}
       onOpenChange={onOpenChange}
       trigger={(t) => (
-        <button
-          type="button"
+        <Button
+          variant="ghost"
           data-testid="lyric-search-toggle"
           aria-label="搜索歌词"
           aria-expanded={t.open}
@@ -58,16 +58,13 @@ export function LyricSearchButton(props: {
           disabled={track === null}
           onClick={t.toggle}
           className={cn(
-            "flex items-center gap-1 rounded-md px-2 py-1 text-xs transition-colors",
-            track === null
-              ? "cursor-not-allowed text-foreground/40"
-              : "text-foreground/80 hover:bg-foreground/10",
-            t.open && "bg-foreground/10 text-foreground",
+            "px-2 text-foreground/80",
+            t.open && "bg-accent text-foreground",
           )}
         >
           <Search className="h-3.5 w-3.5" />
           搜索歌词
-        </button>
+        </Button>
       )}
     >
       {() =>
@@ -222,22 +219,19 @@ function LyricSearchPanel(props: {
         <Search className="h-3 w-3 shrink-0" />
         <span className="min-w-0 flex-1 truncate">给「{track.title}」找歌词</span>
         {/* 结果有缓存（10 分钟内重开弹层直接复用），这里给一条强制重搜的路 */}
-        <button
-          type="button"
+        <Button
+          variant="ghost"
+          size="xs"
           disabled={loading}
           onClick={refresh}
           title="忽略缓存重新搜索"
-          className={cn(
-            "shrink-0 rounded px-1 py-0.5 transition-colors",
-            loading ? "opacity-50" : "hover:bg-secondary/60 hover:text-foreground",
-          )}
         >
           重新搜索
-        </button>
+        </Button>
       </div>
 
       <div className="flex items-center gap-1.5">
-        <input
+        <Input
           type="text"
           value={keyword}
           onChange={(event) => setKeyword(event.currentTarget.value)}
@@ -247,36 +241,29 @@ function LyricSearchPanel(props: {
           placeholder="歌名 歌手"
           aria-label="歌词搜索关键字"
           data-testid="lyric-search-keyword"
-          className="h-8 min-w-0 flex-1 rounded-md border border-input bg-background px-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="flex-1"
         />
-        <select
+        <Select
           value={source}
           onChange={(event) => setSource(event.currentTarget.value as SourceId)}
           aria-label="歌词搜索音源"
-          className="h-8 shrink-0 rounded-md border border-input bg-background px-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          wrapperClassName="w-32 shrink-0"
         >
           {sourceIds.map((id) => (
             <option key={id} value={id}>
               {sourceLabel(id)}
             </option>
           ))}
-        </select>
-        <button
-          type="button"
+        </Select>
+        <Button
+          variant="outline"
           onClick={submit}
           disabled={loading || keyword.trim().length === 0}
-          className={cn(
-            "flex h-8 shrink-0 items-center gap-1 rounded-md border border-border px-2 text-xs transition-colors",
-            loading || keyword.trim().length === 0 ? "opacity-50" : "hover:bg-accent",
-          )}
+          loading={loading}
+          icon={<Search />}
         >
-          {loading ? (
-            <Spinner size="sm" className="h-3.5 w-3.5" />
-          ) : (
-            <Search className="h-3.5 w-3.5" />
-          )}
           搜索
-        </button>
+        </Button>
       </div>
 
       {/* 本地曲目的 id 是文件路径，不能拿它去搜；提示一句用户才知道搜的是「歌名 + 歌手」 */}

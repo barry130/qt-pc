@@ -6,10 +6,10 @@ import {
 import * as ipc from "@/services/ipc";
 import { errMsg } from "@/lib/utils";
 import { IconButton } from "@/components/common/IconButton";
-import { Spinner } from "@/components/ui";
+import { Button, buttonClass as sharedButtonClass, CONTROL_TRACK, Spinner } from "@/components/ui";
 
 const PAGE_SIZE = 25;
-const buttonClass = "rounded-md border border-border px-3 py-1.5 text-xs hover:bg-secondary disabled:opacity-50";
+const buttonClass = sharedButtonClass();
 function bytes(value: number): string {
   return value >= 1024 * 1024 ? `${(value / (1024 * 1024)).toFixed(1)} MB` : `${(value / 1024).toFixed(1)} KB`;
 }
@@ -198,11 +198,11 @@ export default function LibraryMaintenance(): React.JSX.Element {
   };
 
   return <section aria-label="曲库维护" className="border-b border-border bg-secondary/20 px-4 py-3">
-    <div role="tablist" aria-label="维护工具" className="mb-2 flex gap-2">
+    <div role="tablist" aria-label="维护工具" className={`mb-2 flex w-fit max-w-full gap-1 overflow-x-auto ${CONTROL_TRACK}`}>
       {([ ["duplicates", "重复文件检测"], ["organize", "整理预览"], ["health", "库体检"] ] as const).map(([key, label]) =>
-        <button key={key} id={`maintenance-${key}`} type="button" role="tab" aria-selected={tab === key}
+        <Button key={key} id={`maintenance-${key}`} variant="choice" selected={tab === key} role="tab" aria-selected={tab === key}
           aria-controls="maintenance-content" disabled={busy} onClick={() => { setTab(key); setPage(0); setError(null); }}
-          className={`${buttonClass} ${tab === key ? "bg-secondary text-foreground" : "text-muted-foreground"}`}>{label}</button>,
+          >{label}</Button>,
       )}
     </div>
     <div id="maintenance-content" role="tabpanel" aria-labelledby={`maintenance-${tab}`}>

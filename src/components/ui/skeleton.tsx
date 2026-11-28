@@ -18,7 +18,7 @@ import { cn } from "@/lib/utils";
 
 /** 单块占位（自定义形状时直接用这个拼） */
 export function Skeleton(props: { className?: string }): React.JSX.Element {
-  return <div aria-hidden className={cn("animate-pulse rounded bg-secondary", props.className)} />;
+  return <div aria-hidden className={cn("animate-pulse rounded bg-secondary motion-reduce:animate-none", props.className)} />;
 }
 
 /** 读屏播报：骨架对无障碍不可见，加载这件事得有声音说明 */
@@ -53,12 +53,12 @@ export function RowsSkeleton(props: {
   return (
     <>
       <SkeletonStatus label={props.label ?? "正在加载…"} />
-      <div aria-hidden className={cn("animate-pulse", props.className)}>
+      <div aria-hidden className={cn("animate-pulse motion-reduce:animate-none", props.className)}>
         {Array.from({ length: rows }, (_, index) => (
-          <div key={index} className="flex items-center gap-3 px-4 py-2">
+          <div key={index} className="flex min-h-14 items-center gap-3 px-4 py-2">
             {cover === "none" ? null : (
               <div
-                className={cn("shrink-0 bg-secondary", cover === "circle" ? "rounded-full" : "rounded")}
+                className={cn("shrink-0 bg-secondary", cover === "circle" ? "rounded-full" : "rounded-md")}
                 style={{ width: size, height: size }}
               />
             )}
@@ -96,12 +96,12 @@ export function GridSkeleton(props: {
   return (
     <>
       <SkeletonStatus label={props.label ?? "正在加载…"} />
-      <div aria-hidden className={cn("animate-pulse", props.padded !== false && "p-4", props.className)}>
+      <div aria-hidden className={cn("animate-pulse motion-reduce:animate-none", props.padded !== false && "p-4", props.className)}>
         <div className="grid gap-4" style={{ gridTemplateColumns: `repeat(auto-fill, minmax(${minTile}px, 1fr))` }}>
           {Array.from({ length: count }, (_, index) => (
             <div key={index}>
-              <div className="aspect-square w-full rounded-xl bg-secondary" />
-              <div className="mt-2 h-3 w-3/4 rounded bg-secondary" />
+              <div className="aspect-square w-full rounded-lg bg-secondary" />
+              <div className="mt-2.5 h-3 w-3/4 rounded bg-secondary" />
               <div className="mt-1.5 h-2.5 w-1/2 rounded bg-secondary" />
             </div>
           ))}

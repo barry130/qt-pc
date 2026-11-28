@@ -33,6 +33,7 @@ import { useRadioStore } from "@/stores/radio";
 import { useRecommendationSourceStore } from "@/stores/recommendation-source";
 import { useSourceRegistryStore } from "@/stores/sourceRegistry";
 import { removeSourceAuthAccount, resetSourceAuthCaches } from "@/lib/source-auth";
+import { AccountRecommendationError } from "@/lib/account-recommendation-error";
 import { DAILY_RECOMMEND_MODE_KEY, RECOMMENDATION_SOURCE_KEY, SOURCE_AUTH_ACCOUNTS_KEY, SOURCE_AUTH_TOGGLES_KEY } from "@/lib/storageKeys";
 
 async function renderControls(initialPath = "/") {
@@ -54,6 +55,7 @@ beforeEach(() => {
   boundary.settings.clear(); boundary.authWait = null; boundary.authStarted = false;
   window.scrollTo = vi.fn();
   resetSourceAuthCaches();
+  useRadioStore.setState(useRadioStore.getInitialState());
   useRecommendationSourceStore.setState({ daily: { origin: "app", sourceId: "" }, fm: { origin: "app", sourceId: "" }, loaded: false, dailyRevision: 0, fmRevision: 0 });
   useSourceRegistryStore.setState({ ready: true, generation: 1, sources: [
     { id: "wyy", name: "网易云音乐", short: "网易", color: "fixture", accountRecommendations: { daily: true, fm: true } },
@@ -63,12 +65,53 @@ beforeEach(() => {
 });
 
 describe("independent recommendation source controls", () => {
+  it("restores application tastes and clears a failed account session when switching FM to application recommendations", async () => {
+    await useRecommendationSourceStore.getState().setSelection("fm", { origin: "account", sourceId: "qq" });
+    useRadioStore.setState({ origin: "account", error: new AccountRecommendationError("UNSUPPORTED").message });
+    await renderControls("/radio");
+    const sources = screen.getByRole("radiogroup", { name: "私人 FM 来源" });
+    expect(within(sources).getByRole("radio", { name: "平台账号" }).getAttribute("aria-checked")).toBe("true");
+    expect(screen.queryByRole("radiogroup", { name: "推荐口味" })).toBeNull();
+
+    await act(async () => { fireEvent.click(within(sources).getByRole("radio", { name: "应用推荐" })); });
+    expect(within(sources).getByRole("radio", { name: "应用推荐" }).getAttribute("aria-checked")).toBe("true");
+    const tastes = screen.getByRole("radiogroup", { name: "推荐口味" });
+    expect(within(tastes).getAllByRole("radio").map(option => option.textContent)).toEqual(["心动", "常听", "探索"]);
+    expect(screen.getByText("从收藏和听歌记录中挑选，熟悉的旋律也能换个听法。")).toBeTruthy();
+    expect(screen.queryByText("跟随你的平台口味，让喜欢的音乐接着播放。")).toBeNull();
+    expect(screen.queryByRole("combobox", { name: "私人 FM 平台" })).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(useRadioStore.getState()).toMatchObject({ origin: "app", active: false, loading: false, error: null, account: null });
+    fireEvent.click(within(tastes).getByRole("radio", { name: "探索" }));
+    expect(useRadioStore.getState().taste).toBe("explore");
+    expect(screen.getByRole("button", { name: "开始收听" })).toBeTruthy();
+  });
+
+  it("keeps application FM controls available without any account recommendation capability", async () => {
+    useSourceRegistryStore.setState({ sources: useSourceRegistryStore.getState().sources.map(source => ({ ...source, accountRecommendations: undefined })) });
+    await renderControls("/radio");
+    expect(screen.getByRole("radiogroup", { name: "推荐口味" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "开始收听" })).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(boundary.authStarted).toBe(false);
+  });
+
+  it("does not stop application FM or assign an account source when its selected origin is clicked again", async () => {
+    await useRecommendationSourceStore.getState().load();
+    useRadioStore.setState({ origin: "app", active: true, queueClaimed: true });
+    await renderControls();
+    const sources = screen.getByRole("radiogroup", { name: "私人 FM 来源" });
+    await act(async () => { fireEvent.click(within(sources).getByRole("radio", { name: "应用推荐" })); });
+    expect(useRecommendationSourceStore.getState().fm).toEqual({ origin: "app", sourceId: "" });
+    expect(useRadioStore.getState()).toMatchObject({ origin: "app", active: true, queueClaimed: true });
+  });
+
   it("integrates the real FM source control while hiding application taste and local ranking claims in account mode", async () => {
     useRadioStore.setState(useRadioStore.getInitialState());
     await useRecommendationSourceStore.getState().setSelection("fm", { origin: "account", sourceId: "wyy" });
     await renderControls("/radio");
     expect(screen.queryByRole("radiogroup", { name: "推荐口味" })).toBeNull();
-    expect(screen.getByText("按平台返回的顺序收听，不使用本地口味排序。" )).toBeTruthy();
+    expect(screen.getByText("跟随你的平台口味，让喜欢的音乐接着播放。")).toBeTruthy();
     expect(document.body.textContent).not.toContain("同一位歌手一轮最多");
     expect(document.body.textContent).not.toContain("把更多目录加进曲库");
     expect(screen.getByRole("button", { name: "开始收听" })).toBeTruthy();

@@ -63,6 +63,7 @@ describe("设置页页签", () => {
     const { container } = render(<SettingsPage section="general" />);
     const labels = tabLabels(container);
     expect(labels).not.toContain("外观");
+    expect(labels).not.toContain("听歌上报");
     expect(labels).toEqual([
       "通用",
       "桌面歌词",
@@ -71,7 +72,6 @@ describe("设置页页签", () => {
       "音效",
       "下载",
       "网络",
-      "听歌上报",
       "AI 与模型",
       "不喜欢列表",
       "音源包",

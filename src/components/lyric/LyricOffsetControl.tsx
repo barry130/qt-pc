@@ -3,6 +3,7 @@ import { RotateCcw } from "lucide-react";
 
 import { MAX_LYRIC_OFFSET_MS, type LyricOffset } from "@/hooks/useLyricOffset";
 import { Popover } from "@/components/common/Popover";
+import { Button } from "@/components/ui";
 import { cn } from "@/lib/utils";
 
 /**
@@ -40,23 +41,22 @@ export function LyricOffsetControl(props: {
       onOpenChange={setOpen}
       className={cn("relative", className)}
       trigger={(t) => (
-        <button
-          type="button"
+        <Button
+          variant="ghost"
           data-testid="lyric-offset-toggle"
           aria-label="歌词偏移"
           aria-expanded={t.open}
           title="歌词偏移（歌词比声音快/慢时调整）"
           onClick={t.toggle}
           className={cn(
-            "flex items-center gap-1 rounded-md px-2 py-1 text-xs transition-colors",
-            "text-foreground/80 hover:bg-foreground/10",
+            "px-2 text-foreground/80",
             offset.offsetMs !== 0 && "text-lyric-highlight",
           )}
         >
           <span className="tabular-nums">
             {offset.offsetMs === 0 ? "偏移" : fmt(offset.offsetMs)}
           </span>
-        </button>
+        </Button>
       )}
     >
       {() => (
@@ -104,33 +104,33 @@ export function LyricOffsetControl(props: {
           />
 
           <div className="mt-1 flex items-center justify-between gap-1">
-            <button
-              type="button"
+            <Button
+              variant="ghost"
+              size="xs"
               aria-label="歌词提前 100 毫秒"
               onClick={() => offset.nudge(-100)}
-              className="rounded px-2 py-0.5 text-xs text-foreground/80 hover:bg-foreground/10"
             >
               −100
-            </button>
-            <button
-              type="button"
+            </Button>
+            <Button
+              variant="ghost"
+              size="xs"
               aria-label="歌词延后 100 毫秒"
               onClick={() => offset.nudge(100)}
-              className="rounded px-2 py-0.5 text-xs text-foreground/80 hover:bg-foreground/10"
             >
               +100
-            </button>
-            <button
-              type="button"
+            </Button>
+            <Button
+              variant="ghost"
+              size="xs"
               data-testid="lyric-offset-reset"
               aria-label="重置歌词偏移"
               title="重置为 0"
               onClick={() => offset.reset()}
-              className="flex items-center gap-1 rounded px-2 py-0.5 text-xs text-foreground/80 hover:bg-foreground/10"
             >
               <RotateCcw size={12} />
               重置
-            </button>
+            </Button>
           </div>
 
           <p className="mt-2 text-2xs leading-snug text-muted-foreground">

@@ -30,22 +30,22 @@ export function TrackCard(props: {
       type="button"
       onClick={props.onPlay}
       title={`${track.title} - ${track.singer}`}
-      className="group w-32 shrink-0 snap-start text-left"
+      className="group w-32 shrink-0 snap-start rounded-lg text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
     >
-      <div className="relative aspect-square w-full overflow-hidden rounded-xl shadow-surface transition-shadow duration-base group-hover:shadow-raised">
+      <div className="relative aspect-square w-full overflow-hidden rounded-lg bg-muted ring-1 ring-inset ring-foreground/5">
         {cover ? (
           <img
             src={cover}
             alt=""
             loading="lazy"
-            className="h-full w-full object-cover transition-transform duration-slow group-hover:scale-105"
+            className="h-full w-full object-cover transition-transform duration-slow motion-safe:group-hover:scale-105"
           />
         ) : null}
         {/* 在播：封面细描边（叠在卡片阴影上，暗色封面也看得出选中） */}
         {isCurrent ? (
           <div
             aria-hidden
-            className="pointer-events-none absolute inset-0 rounded-xl ring-2 ring-inset ring-primary/70"
+            className="pointer-events-none absolute inset-0 rounded-lg ring-2 ring-inset ring-primary/70"
           />
         ) : null}
         {/* 悬停：渐变遮罩 + 播放按钮；在播时遮罩常显、按钮换成跳动条 */}
@@ -56,19 +56,19 @@ export function TrackCard(props: {
         >
           {isCurrent ? (
             <span
-              className="flex h-9 w-9 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-raised"
+              className="flex h-9 w-9 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-surface"
               aria-label={playing ? "正在播放" : "已暂停"}
             >
               <EqBars playing={playing} />
             </span>
           ) : (
-            <span className="flex h-9 w-9 translate-y-1 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-lg transition-transform duration-base group-hover:translate-y-0">
+            <span className="flex h-9 w-9 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-surface transition-transform duration-base motion-safe:translate-y-1 motion-safe:group-hover:translate-y-0">
               <Play className="h-4 w-4 fill-current" />
             </span>
           )}
         </div>
       </div>
-      <div className="mt-2 flex min-w-0 items-center gap-1.5 text-xs font-medium">
+      <div className="mt-2.5 flex min-w-0 items-center gap-1.5 text-xs font-medium leading-relaxed">
         <span className={`truncate ${isCurrent ? "text-primary" : ""}`}>
           {track.title}
         </span>

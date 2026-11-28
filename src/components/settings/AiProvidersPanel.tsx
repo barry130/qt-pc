@@ -28,7 +28,7 @@ import type {
 } from "@/types";
 import { errMsg } from "@/lib/utils";
 import { toast, toastError, toastSuccess } from "@/stores/toast";
-import { Modal } from "@/components/ui";
+import { Button, buttonClass, Modal, Segmented, Switch } from "@/components/ui";
 import { Spinner } from "@/components/ui";
 import { useT, type MessageKey } from "@/lib/i18n";
 
@@ -71,12 +71,9 @@ const ICON_BY_NAME = new Map(ICON_CHOICES.map((item) => [item.name, item.Icon]))
 const INPUT_CLASS =
   "h-8 w-full rounded-lg border border-input bg-background px-2.5 text-xs outline-none transition-colors focus:border-primary/60";
 const LABEL_CLASS = "text-2xs font-medium text-muted-foreground";
-const GHOST_BUTTON_CLASS =
-  "inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50";
-const PRIMARY_BUTTON_CLASS =
-  "inline-flex h-7 items-center gap-1 rounded-md bg-primary px-2.5 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-60";
-const DANGER_BUTTON_CLASS =
-  "inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs text-destructive transition-colors hover:bg-destructive/10 disabled:cursor-not-allowed disabled:opacity-50";
+const GHOST_BUTTON_CLASS = buttonClass({ variant: "ghost", size: "xs" });
+const PRIMARY_BUTTON_CLASS = buttonClass({ variant: "primary", size: "xs" });
+const DANGER_BUTTON_CLASS = buttonClass({ variant: "danger", size: "xs" });
 
 function letterOf(profile: Pick<AiProfileView, "name" | "baseUrl">): string {
   const source = profile.name.trim() || profile.baseUrl.trim();
@@ -170,33 +167,13 @@ function emptyDraft(defaultName: string): EditingDraft {
   };
 }
 
-/** 开关：尺寸与动效跟设置页其它分区的开关保持一致（`SettingsPage` 里的 Switch），
- * 关键是「关在左、开在右」——用 `left-*` 明确给出两个端点，别用 translate 叠加静态位置。 */
 function SwitchButton(props: {
   checked: boolean;
   onChange: (next: boolean) => void;
   label: string;
 }): JSX.Element {
   const { checked, onChange, label } = props;
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      aria-label={label}
-      title={label}
-      onClick={() => onChange(!checked)}
-      className={`relative h-5 w-9 shrink-0 rounded-full transition-colors ${
-        checked ? "bg-primary" : "bg-muted-foreground/30"
-      }`}
-    >
-      <span
-        className={`absolute top-[0.125rem] h-4 w-4 rounded-full bg-background shadow transition-[left,transform] duration-base ${
-          checked ? "left-[1.125rem]" : "left-[0.125rem]"
-        }`}
-      />
-    </button>
-  );
+  return <Switch checked={checked} label={label} onToggle={() => onChange(!checked)} />;
 }
 
 function IconBadge(props: { icon: string; name: string; baseUrl: string }): JSX.Element {
@@ -650,16 +627,16 @@ export function AiProvidersPanel(): JSX.Element {
                       onChange={() => void setActive(profile)}
                       label={active ? tr("settings.ai.inUse") : tr("settings.ai.setInUse")}
                     />
-                    <button
-                      type="button"
+                    <Button
+                      variant="ghost"
                       onClick={() => setDraft(draftFromView(profile))}
-                      className="rounded p-1 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+                      className="w-8 p-0"
                       aria-label={tr("settings.ai.configAria", {
                         name: profile.name || profile.baseUrl,
                       })}
                     >
                       <ChevronLeft className="h-4 w-4 rotate-180" />
-                    </button>
+                    </Button>
                   </div>
                 </li>
               );
@@ -743,20 +720,12 @@ export function AiProvidersPanel(): JSX.Element {
         <div className="flex flex-col gap-1">
           <span className={LABEL_CLASS}>Base URL</span>
           <div className="flex flex-wrap gap-1.5">
-            {PROTOCOL_OPTIONS.map((option) => (
-              <button
-                key={option.value}
-                type="button"
-                onClick={() => patchDraft({ protocol: option.value })}
-                className={`inline-flex h-7 items-center rounded-md border px-2 text-2xs transition-colors ${
-                  draft.protocol === option.value
-                    ? "border-primary/60 bg-secondary text-foreground"
-                    : "border-transparent bg-secondary/40 text-muted-foreground hover:bg-secondary"
-                }`}
-              >
-                {tr(option.labelKey)}
-              </button>
-            ))}
+            <Segmented
+              value={draft.protocol}
+              label="API protocol"
+              options={PROTOCOL_OPTIONS.map((option) => ({ value: option.value, label: tr(option.labelKey) }))}
+              onChange={(protocol) => patchDraft({ protocol })}
+            />
             <button
               type="button"
               onClick={() => void detectProtocol()}
@@ -794,26 +763,27 @@ export function AiProvidersPanel(): JSX.Element {
                     {tr("settings.ai.inUse")}
                   </span>
                 ) : (
-                  <button
-                    type="button"
+                  <Button
+                    variant="ghost"
+                    size="xs"
                     onClick={() => patchDraft({ activeKeyIndex: item.index })}
-                    className="text-2xs text-muted-foreground transition-colors hover:text-foreground"
                   >
                     {tr("settings.ai.setInUse")}
-                  </button>
+                  </Button>
                 )}
-                <button
-                  type="button"
+                <Button
+                  variant="danger"
+                  size="xs"
                   onClick={() =>
                     patchDraft({
                       removedKeyIndexes: [...draft.removedKeyIndexes, item.index],
                     })
                   }
-                  className="rounded p-0.5 text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
+                  className="w-[1.625rem] p-0"
                   aria-label={tr("settings.ai.removeKeyAria")}
                 >
                   <Trash2 className="h-3 w-3" />
-                </button>
+                </Button>
               </div>
             );
           })}
@@ -828,18 +798,19 @@ export function AiProvidersPanel(): JSX.Element {
               <span className="rounded bg-secondary px-1.5 py-0.5 text-3xs text-muted-foreground">
                 {tr("settings.ai.pendingSave")}
               </span>
-              <button
-                type="button"
+              <Button
+                variant="danger"
+                size="xs"
                 onClick={() =>
                   patchDraft({
                     pendingKeys: draft.pendingKeys.filter((_, i) => i !== index),
                   })
                 }
-                className="rounded p-0.5 text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
+                className="w-[1.625rem] p-0"
                 aria-label={tr("settings.ai.removePendingKeyAria")}
               >
                 <X className="h-3 w-3" />
-              </button>
+              </Button>
             </div>
           ))}
           <div className="flex items-center gap-1.5">
@@ -899,19 +870,17 @@ export function AiProvidersPanel(): JSX.Element {
           <div className="flex flex-wrap items-center gap-1.5">
             <IconBadge icon={draft.icon} name={draft.name} baseUrl={draft.baseUrl} />
             {ICON_CHOICES.map(({ name, labelKey, Icon }) => (
-              <button
+              <Button
                 key={name}
-                type="button"
+                variant="choice"
+                selected={draft.icon === name}
                 onClick={() => patchDraft({ icon: name })}
                 title={tr(labelKey)}
-                className={`flex h-7 w-7 items-center justify-center rounded-md border transition-colors ${
-                  draft.icon === name
-                    ? "border-primary/60 bg-secondary text-foreground"
-                    : "border-transparent bg-secondary/40 text-muted-foreground hover:bg-secondary"
-                }`}
+                aria-label={tr(labelKey)}
+                className="h-7 w-7 p-0"
               >
                 <Icon className="h-3.5 w-3.5" />
-              </button>
+              </Button>
             ))}
             <label className={`${GHOST_BUTTON_CLASS} cursor-pointer`}>
               <ImageIcon className="h-3.5 w-3.5" />
@@ -1013,19 +982,17 @@ export function AiProvidersPanel(): JSX.Element {
               modelChoices.map((name) => {
                 const selected = draft.models.includes(name);
                 return (
-                  <button
+                  <Button
                     key={name}
-                    type="button"
+                    variant="choice"
+                    size="xs"
+                    selected={selected}
                     onClick={() => toggleModel(name)}
-                    className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-3xs transition-colors ${
-                      selected
-                        ? "border-primary/60 bg-secondary text-foreground"
-                        : "border-border text-muted-foreground hover:bg-secondary"
-                    }`}
+                    className="h-auto min-h-[1.625rem] break-all font-mono"
                   >
                     {selected ? <Check className="h-2.5 w-2.5" /> : null}
                     {name}
-                  </button>
+                  </Button>
                 );
               })
             )}

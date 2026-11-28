@@ -13,9 +13,10 @@ const ORIGIN_OPTIONS: { value: RecommendationSelection["origin"]; label: string 
 ];
 
 /** Daily and FM keep separate choices; selecting an account never changes global AI or auth permission. */
-export function RecommendationSourceControl(props: { feature: RecommendationFeature; className?: string; children?: React.ReactNode }): React.JSX.Element {
+export function RecommendationSourceControl(props: { feature: RecommendationFeature; value?: RecommendationSelection; className?: string; children?: React.ReactNode }): React.JSX.Element {
   const navigate = useNavigate();
-  const selection = useRecommendationSourceStore((s) => s[props.feature]);
+  const storedSelection = useRecommendationSourceStore((s) => s[props.feature]);
+  const selection = props.value ?? storedSelection;
   const load = useRecommendationSourceStore((s) => s.load);
   const setSelection = useRecommendationSourceStore((s) => s.setSelection);
   const sources = useSourceRegistryStore((s) => s.sources);
@@ -65,7 +66,7 @@ export function RecommendationSourceControl(props: { feature: RecommendationFeat
   }, [selection.origin, selection.sourceId, supportedSelection, authEpoch]);
 
   const changeOrigin = (origin: RecommendationSelection["origin"]): void => {
-    const sourceId = selection.sourceId || supported[0]?.id || "";
+    const sourceId = selection.sourceId || (origin === "account" ? supported[0]?.id || "" : "");
     if (origin === "account" && sourceId === "") {
       setError(`当前音源包尚未提供${label}的账号推荐，请升级音源包。`);
       return;
@@ -81,10 +82,10 @@ export function RecommendationSourceControl(props: { feature: RecommendationFeat
     <section aria-label={`${label}设置`} className={cn("@container flex min-w-0 shrink-0 flex-col gap-2", props.className)}>
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         <Segmented value={selection.origin} options={ORIGIN_OPTIONS} onChange={changeOrigin} label={label}
-          className="h-8 shrink-0 whitespace-nowrap bg-card/80 [&>button]:focus-visible:outline-none [&>button]:focus-visible:ring-2 [&>button]:focus-visible:ring-ring/60" />
+          className="shrink-0 whitespace-nowrap" />
         {selection.origin === "account" ? (
           <Select aria-label={props.feature === "daily" ? "每日推荐平台" : "私人 FM 平台"}
-            className="w-30 shrink-0 bg-card/80 @[24rem]:w-36" value={selection.sourceId} onChange={(event) => {
+            wrapperClassName="w-30 shrink-0 @[24rem]:w-36" value={selection.sourceId} onChange={(event) => {
               setError(null);
               void setSelection(props.feature, { origin: "account", sourceId: event.target.value }).catch(() => setError("推荐来源保存失败，请重试。"));
             }}>

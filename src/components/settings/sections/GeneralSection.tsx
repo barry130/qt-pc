@@ -12,6 +12,7 @@ import { useFavoritesStore } from "@/stores/favorites";
 import { toast, toastSuccess } from "@/stores/toast";
 import { type AudioCacheClearResult, type AudioCacheStats, type UriSchemeState } from "@/types";
 import { DirPicker, NumberField, Segmented, SettingRow, Switch } from "../controls";
+import { Button } from "@/components/ui";
 
 /** 通用设置：开机自启 / 缓存管理（播放缓存上限 + 分项清理） */
 
@@ -118,15 +119,13 @@ export function FileAssociationSetting(): React.JSX.Element | null {
           </span>
         )}
         <div className="flex gap-2">
-          <button type="button" disabled={busy || state === null} onClick={() => void change(true)}
-            className="rounded-md bg-primary px-3 py-1.5 text-xs text-primary-foreground disabled:opacity-50">
+          <Button variant="primary" disabled={busy || state === null} onClick={() => void change(true)}>
             {tr("settings.general.fileAssociation.setDefault")}
-          </button>
-          <button type="button" disabled={busy || state === null || (!state.registered && state.defaultExtensions.length === 0)}
-            onClick={() => void change(false)}
-            className="rounded-md border border-input px-3 py-1.5 text-xs hover:bg-secondary disabled:opacity-50">
+          </Button>
+          <Button variant="outline" disabled={busy || state === null || (!state.registered && state.defaultExtensions.length === 0)}
+            onClick={() => void change(false)}>
             {tr("settings.general.fileAssociation.unassociate")}
-          </button>
+          </Button>
         </div>
         {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
       </div>
@@ -188,22 +187,20 @@ export function UriSchemeSetting(): React.JSX.Element | null {
           </span>
         )}
         <div className="flex gap-2">
-          <button
-            type="button"
+          <Button
+            variant="primary"
             disabled={busy || state === null}
             onClick={() => void change(true)}
-            className="rounded-md bg-primary px-3 py-1.5 text-xs text-primary-foreground disabled:opacity-50"
           >
             {tr("settings.general.uriScheme.register")}
-          </button>
-          <button
-            type="button"
+          </Button>
+          <Button
+            variant="outline"
             disabled={busy || state === null || !state.registered}
             onClick={() => void change(false)}
-            className="rounded-md border border-input px-3 py-1.5 text-xs hover:bg-secondary disabled:opacity-50"
           >
             {tr("settings.general.uriScheme.unregister")}
-          </button>
+          </Button>
         </div>
         {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
       </div>
@@ -683,8 +680,8 @@ export function GeneralSection(): React.JSX.Element {
             />
             {tr("settings.general.clear.stats")}
           </label>
-          <button
-            type="button"
+          <Button
+            variant="ghost"
             onClick={() => {
               // 「全选 / 全不选」必须从当前合计判断，不能各自取反：
               // 分项里取消过一个，全选再点一次应当补回全部而不是反向清掉。
@@ -699,7 +696,6 @@ export function GeneralSection(): React.JSX.Element {
               setClearStats(!allOn);
               if (!allOn) setArmedStats(false);
             }}
-            className="rounded-md px-1.5 py-1 text-xs text-muted-foreground transition-colors hover:text-foreground"
           >
             {clearAudio &&
             clearWeb &&
@@ -707,23 +703,18 @@ export function GeneralSection(): React.JSX.Element {
             clearStats
               ? tr("settings.general.clear.selectNone")
               : tr("settings.general.clear.selectAll")}
-          </button>
-          <button
-            type="button"
+          </Button>
+          <Button
+            variant={armedStats ? "danger" : "outline"}
             onClick={() => void clearCache()}
             disabled={clearing || nothingSelected}
-            className={`rounded-md border px-3 py-1.5 text-xs transition-colors disabled:opacity-50 ${
-              armedStats
-                ? "border-destructive/60 bg-destructive/10 text-destructive hover:bg-destructive/20"
-                : "border-border hover:bg-accent"
-            }`}
           >
             {clearing
               ? tr("settings.general.clear.clearing")
               : armedStats
                 ? tr("settings.general.clear.confirmAgain")
                 : tr("settings.general.clear.action")}
-          </button>
+          </Button>
           <p className="basis-full text-right text-2xs text-muted-foreground">
             {tr("settings.general.clear.footnote")}
           </p>
@@ -739,24 +730,22 @@ export function GeneralSection(): React.JSX.Element {
       >
         <div className="flex flex-col items-end gap-2">
           <div className="flex items-center gap-2">
-            <button
-              type="button"
+            <Button
+              variant="outline"
               onClick={() => void exportBackup()}
               disabled={backupBusy}
-              className="rounded-md border border-border px-3 py-1.5 text-xs transition-colors hover:bg-accent disabled:opacity-50"
             >
               {backupBusy
                 ? tr("settings.general.backup.exporting")
                 : tr("settings.general.backup.export")}
-            </button>
-            <button
-              type="button"
+            </Button>
+            <Button
+              variant="outline"
               onClick={() => void chooseBackupFile()}
               disabled={backupBusy}
-              className="rounded-md border border-border px-3 py-1.5 text-xs transition-colors hover:bg-accent disabled:opacity-50"
             >
               {tr("settings.general.backup.import")}
-            </button>
+            </Button>
           </div>
           {pendingImport && (
             <div className="flex flex-col items-end gap-1">
@@ -767,30 +756,27 @@ export function GeneralSection(): React.JSX.Element {
                 {tr("settings.general.backup.selected", { path: pendingImport })}
               </span>
               <div className="flex items-center gap-2">
-                <button
-                  type="button"
+                <Button
+                  variant="primary"
                   onClick={() => void runImport("merge")}
                   disabled={backupBusy}
-                  className="rounded-md border border-border px-3 py-1.5 text-xs transition-colors hover:bg-accent disabled:opacity-50"
                 >
                   {tr("settings.general.backup.merge")}
-                </button>
-                <button
-                  type="button"
+                </Button>
+                <Button
+                  variant="danger"
                   onClick={() => void runImport("replace")}
                   disabled={backupBusy}
-                  className="rounded-md border border-destructive px-3 py-1.5 text-xs text-destructive transition-colors hover:bg-destructive/10 disabled:opacity-50"
                 >
                   {tr("settings.general.backup.replace")}
-                </button>
-                <button
-                  type="button"
+                </Button>
+                <Button
+                  variant="ghost"
                   onClick={() => setPendingImport("")}
                   disabled={backupBusy}
-                  className="rounded-md px-2 py-1.5 text-xs text-muted-foreground transition-colors hover:text-foreground disabled:opacity-50"
                 >
                   {tr("common.cancel")}
-                </button>
+                </Button>
               </div>
               <span className="max-w-72 text-right text-2xs text-muted-foreground">
                 {tr("settings.general.backup.modeHint")}
@@ -817,14 +803,13 @@ export function GeneralSection(): React.JSX.Element {
             onChoose={() => void chooseLogDir()}
             onReset={() => void resetLogDir()}
           />
-          <button
-            type="button"
+          <Button
+            variant="outline"
             onClick={() => void openLogs()}
             disabled={!logCfg?.enabled}
-            className="rounded-md border border-border px-3 py-1.5 text-xs transition-colors hover:bg-accent disabled:opacity-50"
           >
             {tr("settings.general.log.openFolder")}
-          </button>
+          </Button>
         </div>
       </SettingRow>
       {admin && logCfg && (

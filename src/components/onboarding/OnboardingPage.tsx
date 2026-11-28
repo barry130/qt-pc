@@ -4,6 +4,9 @@ import { Check, Disc3, FolderPlus } from "lucide-react";
 import * as ipc from "@/services/ipc";
 import { useMusicSourceStore } from "@/stores/musicSource";
 import { useSourceRegistryStore } from "@/stores/sourceRegistry";
+import { Button } from "@/components/ui";
+import { CONTROL_TRACK } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 
 /** 引导完成标记（settings 表 key，DESIGN §12 首次启动引导）。
  *  真正的定义在 `@/lib/storageKeys`：AppShell 也要用它，而 AppShell 静态 import
@@ -82,15 +85,12 @@ export function OnboardingPage(): React.JSX.Element {
             <p className="mt-1 text-center text-xs text-muted-foreground">
               之后随时可以在发现页顶部切换
             </p>
-            <div className="mt-4 grid grid-cols-2 gap-2">
-              <button
-                type="button"
+            <div className={cn("mt-4 grid grid-cols-2 gap-2", CONTROL_TRACK)}>
+              <Button
+                variant="choice"
+                selected={activeSourceId === "local"}
                 onClick={() => setActiveSource("local")}
-                className={`relative col-span-2 rounded-lg border p-3 text-left transition-colors ${
-                  activeSourceId === "local"
-                    ? "border-primary bg-primary/10"
-                    : "border-border hover:bg-secondary"
-                }`}
+                className="relative col-span-2 h-auto items-start flex-col gap-0 p-3"
               >
                 <div className="text-sm font-medium">本地音乐</div>
                 <div className="mt-0.5 text-2xs text-muted-foreground">
@@ -99,28 +99,25 @@ export function OnboardingPage(): React.JSX.Element {
                 {activeSourceId === "local" && (
                   <Check className="absolute right-2 top-2 h-3.5 w-3.5 text-primary" />
                 )}
-              </button>
-              {onlineSources.map((s) => {
-                const active = activeSourceId === s.id;
+              </Button>
+              {onlineSources.map((source) => {
+                const active = activeSourceId === source.id;
                 return (
-                  <button
-                    key={s.id}
-                    type="button"
-                    onClick={() => setActiveSource(s.id)}
-                    className={`relative rounded-lg border p-3 text-left transition-colors ${
-                      active
-                        ? "border-primary bg-primary/10"
-                        : "border-border hover:bg-secondary"
-                    }`}
+                  <Button
+                    key={source.id}
+                    variant="choice"
+                    selected={active}
+                    onClick={() => setActiveSource(source.id)}
+                    className="relative h-auto items-start flex-col gap-0 p-3"
                   >
-                    <div className="text-sm font-medium">{s.name}</div>
+                    <div className="text-sm font-medium">{source.name}</div>
                     <div className="mt-0.5 text-2xs text-muted-foreground">
                       {ONLINE_SOURCE_DESC}
                     </div>
                     {active && (
                       <Check className="absolute right-2 top-2 h-3.5 w-3.5 text-primary" />
                     )}
-                  </button>
+                  </Button>
                 );
               })}
             </div>
@@ -140,57 +137,59 @@ export function OnboardingPage(): React.JSX.Element {
               在「音乐文件夹」里添加存放音乐的目录，轻听会把里面的音频文件
               读进本地曲库——这是使用轻听的第一步。这一步也可以之后再做。
             </p>
-            <button
-              type="button"
+            <Button
+              variant="link"
               onClick={async () => {
                 await ipc.setSetting(ONBOARDING_KEY, "1").catch(() => {});
                 await navigate({ to: "/library/folders" });
               }}
-              className="mt-4 text-xs text-muted-foreground underline-offset-2 transition-colors hover:text-foreground hover:underline"
+              className="mt-4"
             >
               现在就去添加
-            </button>
+            </Button>
           </section>
         )}
 
         <div className="mt-8 flex items-center justify-between">
-          <button
-            type="button"
-            onClick={() => setStep((s) => Math.max(0, s - 1))}
+          <Button
+            variant="ghost"
+            size="md"
+            onClick={() => setStep((current) => Math.max(0, current - 1))}
             disabled={step === 0}
-            className="h-9 rounded-md px-4 text-xs text-muted-foreground transition-colors hover:text-foreground disabled:opacity-30"
           >
             上一步
-          </button>
+          </Button>
 
           {step < 2 ? (
-            <button
-              type="button"
-              onClick={() => setStep((s) => s + 1)}
-              className="h-9 rounded-md bg-primary px-5 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90"
+            <Button
+              variant="primary"
+              size="md"
+              onClick={() => setStep((current) => current + 1)}
             >
               下一步
-            </button>
+            </Button>
           ) : (
-            <button
-              type="button"
+            <Button
+              variant="primary"
+              size="md"
               onClick={() => void finish()}
-              disabled={saving}
-              className="h-9 rounded-md bg-primary px-5 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-50"
+              loading={saving}
             >
               {saving ? "处理中…" : "开始使用"}
-            </button>
+            </Button>
           )}
         </div>
 
         {step === 0 && (
-          <button
-            type="button"
+          <Button
+            variant="ghost"
+            shape="block"
             onClick={() => void finish()}
-            className="mt-3 w-full text-center text-2xs text-muted-foreground transition-colors hover:text-foreground"
+            disabled={saving}
+            className="mt-3"
           >
             跳过
-          </button>
+          </Button>
         )}
       </div>
     </div>

@@ -23,7 +23,7 @@ import { BatchDeleteButton } from "../common/RowActions";
 import { IconButton } from "../common/IconButton";
 import { useKeepAliveActive } from "@/components/layout/keepAliveActive";
 
-import { EmptyState, RowsSkeleton } from "@/components/ui";
+import { Button, EmptyState, Input, PageHeader, RowsSkeleton, Segmented, Select } from "@/components/ui";
 /**
  * 本地音乐（路由 /library，DESIGN §5.2 / §13）。
  *
@@ -400,31 +400,29 @@ export function LibraryPage(): React.JSX.Element {
 
   return (
     <div className="flex h-full min-w-0 flex-col">
-      <div className="border-b border-border px-4 py-3">
-        <div className="flex items-baseline justify-between">
-          <h1 className="text-xl font-bold tracking-tight">
+      <PageHeader
+        className="border-b border-border/70"
+        title={<>
             本地音乐
             {tracks.length > 0 && (
               <span className="ml-2 text-xs font-normal text-muted-foreground">
                 {tracks.length} 首{losslessCount > 0 ? ` · 无损 ${losslessCount}` : ""}
               </span>
             )}
-          </h1>
-          <div className="flex items-center gap-1.5">
-            <button type="button" aria-expanded={maintenanceOpen} onClick={() => setMaintenanceOpen((value) => !value)}
-              className="rounded-md px-2.5 py-1.5 text-xs text-muted-foreground hover:bg-secondary hover:text-foreground">曲库维护</button>
+        </>}
+        actions={<>
+            <Button variant="ghost" aria-expanded={maintenanceOpen} onClick={() => setMaintenanceOpen((value) => !value)}>曲库维护</Button>
             {/* 扫描设置：下拉展开后显示添加目录 / 过滤规则 / 目录列表（默认收起） */}
-            <button
-              type="button"
+            <Button
+              variant="ghost"
               onClick={() => setScanOpen((v) => !v)}
               aria-expanded={scanOpen}
-              className="flex items-center gap-1 rounded-md px-2.5 py-1.5 text-xs text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
             >
               扫描设置
               <ChevronDown
                 className={`h-3.5 w-3.5 transition-transform ${scanOpen ? "rotate-180" : ""}`}
               />
-            </button>
+            </Button>
             <IconButton
               label={scanning ? "扫描中…" : "扫描"}
               variant="primary"
@@ -438,12 +436,11 @@ export function LibraryPage(): React.JSX.Element {
             >
               <ScanSearch />
             </IconButton>
-          </div>
-        </div>
-
+        </>}
+      >
         {scanOpen && (
         <>
-        <div className="mt-2">
+        <div>
           <AddDirButtons onPick={(p) => void addAndScan(p)} disabled={scanning} />
         </div>
 
@@ -573,13 +570,13 @@ export function LibraryPage(): React.JSX.Element {
 
         {/* 搜索 / 视图 / 排序 / 批量选择 */}
         {tracks.length > 0 && (
-          <div className="mt-3 flex flex-wrap items-center gap-2">
-            <input
+          <div className={`flex flex-wrap items-center gap-2 ${scanOpen ? "mt-3" : ""}`}>
+            <Input
               value={query}
               onChange={(e) => changeQuery(e.target.value)}
               placeholder="搜索标题 / 歌手 / 专辑"
               aria-label="搜索本地歌曲"
-              className="h-7 w-48 rounded-md border border-input bg-background px-2 text-xs outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring"
+              className="w-48"
             />
             <IconButton
               label="播放当前列表全部歌曲"
@@ -590,34 +587,24 @@ export function LibraryPage(): React.JSX.Element {
             >
               <Play />
             </IconButton>
-            <div className="flex overflow-hidden rounded-md border border-border">
-              {VIEW_OPTIONS.map((o) => (
-                <button
-                  key={o.value}
-                  type="button"
-                  onClick={() => setView(o.value)}
-                  className={`px-2 py-1 text-xs transition-colors ${
-                    view === o.value
-                      ? "bg-primary text-primary-foreground"
-                      : "hover:bg-secondary"
-                  }`}
-                >
-                  {o.label}
-                </button>
-              ))}
-            </div>
-            <select
+            <Segmented
+              label="曲库视图"
+              value={view}
+              options={VIEW_OPTIONS}
+              onChange={setView}
+            />
+            <Select
               value={sortKey}
               onChange={(e) => setSortKey(e.target.value as SortKey)}
               aria-label="排序方式"
-              className="h-7 rounded-md border border-border bg-background px-2 text-xs outline-none"
+              wrapperClassName="w-32"
             >
               {SORT_OPTIONS.map((o) => (
                 <option key={o.value} value={o.value}>
                   {o.label}
                 </option>
               ))}
-            </select>
+            </Select>
             <IconButton
               label={sortDesc ? "当前为倒序，点击切换正序" : "当前为正序，点击切换倒序"}
               variant="outline"
@@ -660,15 +647,14 @@ export function LibraryPage(): React.JSX.Element {
             {visibleSelected.size > 0 && (
               <>
                 {/* 批量改标签（A2）：只对当前可见且被选中的曲目生效 */}
-                <button
-                  type="button"
+                <Button
+                  variant="outline"
                   onClick={() =>
                     setTagEdit(visible.filter((t) => visibleSelected.has(t.id)))
                   }
-                  className="rounded-md border border-border px-2 py-1 text-xs text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
                 >
                   编辑标签…
-                </button>
+                </Button>
                 <span className="text-xs text-muted-foreground">
                   已选 {visibleSelected.size} 首
                 </span>
@@ -721,9 +707,9 @@ export function LibraryPage(): React.JSX.Element {
             )}
           </div>
         )}
-      </div>
+      </PageHeader>
 
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-6 pt-2">
         {maintenanceOpen && <Suspense fallback={<p className="p-4 text-xs text-muted-foreground">加载维护工具…</p>}><LibraryMaintenance /></Suspense>}
         {error && (
           <div className="p-6 text-center text-sm text-destructive">

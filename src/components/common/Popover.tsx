@@ -49,7 +49,7 @@ export function Popover(props: PopoverProps): React.JSX.Element {
   useDismissOnOutside(boxRef, open, () => setOpen(false));
 
   return (
-    <div ref={boxRef} className={props.className ?? "relative"}>
+    <div ref={boxRef} data-qt-popover className={props.className ?? "relative"}>
       {props.trigger({
         open,
         toggle: () => setOpen(!open),

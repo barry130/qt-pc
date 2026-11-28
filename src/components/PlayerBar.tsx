@@ -33,7 +33,8 @@ import type {
   PointerEvent as ReactPointerEvent,
 } from "react";
 import { usePlayerStore } from "@/stores/player";
-import { useRadioStore } from "@/stores/radio";
+import { radioOwnsQueue, useRadioStore } from "@/stores/radio";
+import { isPlaybackPage, playbackPage } from "@/lib/playback-page";
 import { useAuthStore, isAdmin } from "@/stores/auth";
 import { useDislikesStore } from "@/stores/dislikes";
 import { CollectButton } from "@/components/player/CollectButton";
@@ -50,6 +51,7 @@ import { usePlayerBarStore } from "@/stores/playerBar";
 import { useTauriEvent } from "@/hooks/useTauriEvent";
 import { Popover } from "@/components/common/Popover";
 import { SPEED_OPTIONS, speedLabel } from "@/lib/fx";
+import { PodcastSkip } from "@/components/podcast/PodcastControls";
 import type { Quality, Track } from "@/types";
 import type { LocalFileHit } from "@/services/ipc";
 import { useInterpolatedPosition } from "@/hooks/useInterpolatedPosition";
@@ -67,7 +69,6 @@ import {
   hideDesktopLyric,
   onLyricWindowChanged,
   resolveLocalFile,
-  setSleepTimer,
   setSpectrum,
   setSpeed,
   setTrackQuality,
@@ -80,6 +81,9 @@ import { DlnaButton } from "@/components/player/DlnaButton";
 import { PitchControls } from "@/components/player/PitchControl";
 import { usePitchStore } from "@/stores/pitch";
 import { usePitchSync } from "@/hooks/usePitchSync";
+import { SleepTimerControls } from "@/components/player/SleepTimerControls";
+import { useAppearanceStore } from "@/stores/appearance";
+import { Button } from "@/components/ui/button";
 
 /**
  * 子组件的 memo 版本。
@@ -116,7 +120,10 @@ export function PlayerBar(): React.JSX.Element {
   // 渲染都是新引用，props 一变 memo 等于白包。
   const handleToggle = useCallback(() => void toggle(), [toggle]);
   const handlePrevTrack = useCallback(() => void prevTrack(), [prevTrack]);
-  const handleNextTrack = useCallback(() => void nextTrack(), [nextTrack]);
+  const handleNextTrack = useCallback(() => {
+    const radio = useRadioStore.getState();
+    void (radio.active && radio.queueClaimed ? radio.next() : nextTrack());
+  }, [nextTrack]);
   const handleCyclePlayMode = useCallback(
     () => void cyclePlayMode(),
     [cyclePlayMode],
@@ -143,9 +150,10 @@ export function PlayerBar(): React.JSX.Element {
   const playMode = usePlayerStore((s) => s.state?.playMode ?? "listLoop");
   // 私人 FM 接管队列期间（A7，2026-11-02）：播放模式由 FM 自己管（无限循环），
   // 队列面板也不给开 —— 见下面 mode / queue 两个按钮分支。
-  const radioActive = useRadioStore((s) => s.active);
+  const radioActive = useRadioStore(radioOwnsQueue);
   const speed = usePlayerStore((s) => s.state?.speed ?? 1);
   const sleepTimerMs = usePlayerStore((s) => s.state?.sleepTimerMs ?? null);
+  const sleepTimerEndAtMs = usePlayerStore((s) => s.state?.sleepTimerEndAtMs ?? null);
   const sleepAfterTrack = usePlayerStore((s) => s.state?.sleepAfterTrack ?? false);
   const playUrl = usePlayerStore((s) => s.state?.playUrl ?? null);
   // 引擎这次实际在播本地文件（本地曲目，或在线曲目被本地优先解析链命中）。
@@ -154,7 +162,9 @@ export function PlayerBar(): React.JSX.Element {
   const playingLocal = usePlayerStore((s) => s.state?.isLocal ?? false);
   const cross = useNowPlayingCrossSource();
 
-  const isPlayingPage = pathname === "/playing";
+  const isPlayingPage = isPlaybackPage(pathname);
+  const codex = useAppearanceStore((state) => state.preference.uiTheme === "codex");
+  const compactLayout = codex && !isPlayingPage;
   const playing = status === "playing";
   const loading = status === "loading" || status === "buffering";
   // 在播封面：文件有内嵌封面就用它（本地优先命中时优先于在线 picUrl），见 useNowPlayingCover
@@ -208,7 +218,7 @@ export function PlayerBar(): React.JSX.Element {
       if (id === "quality") {
         return (
           <ControlButton key="quality" label="音质（本地音乐不可选）" disabled>
-            <span className="flex h-full min-w-12 items-center justify-center px-2.5 text-xs font-medium tabular-nums">
+            <span className={cn("flex h-full min-w-12 items-center justify-center px-2.5 text-xs font-medium tabular-nums", compactLayout && "player-bar-quality-label block h-auto min-w-0 px-0")}>
               {qualityShortLabel(quality ?? "320", barQualities)}
             </span>
           </ControlButton>
@@ -259,7 +269,9 @@ export function PlayerBar(): React.JSX.Element {
           <SleepTimerMenuMemo
             key="sleep"
             remainingMs={sleepTimerMs}
+            endAtMs={sleepTimerEndAtMs}
             afterTrack={sleepAfterTrack}
+            hasTrack={track !== null}
           />
         );
       // 收藏：点开是本地歌单清单，勾上/取消即收藏/取消收藏
@@ -371,7 +383,7 @@ export function PlayerBar(): React.JSX.Element {
    * 再点一次回退到来时的页面。back 只在历史里真有来路时用，
    * 否则（比如刚启动就点）退回发现页 */
   const togglePlayingPage = (): void => {
-    if (pathname === "/playing") {
+    if (isPlaybackPage(pathname)) {
       if (router.history.canGoBack()) {
         router.history.back();
       } else {
@@ -379,7 +391,8 @@ export function PlayerBar(): React.JSX.Element {
       }
       return;
     }
-    void navigate({ to: "/playing" });
+    const fm = useRadioStore.getState();
+    void navigate({ to: playbackPage(fm.active && fm.queueClaimed, false) });
   };
 
   return (
@@ -397,6 +410,7 @@ export function PlayerBar(): React.JSX.Element {
         // 我要的」。播放页不渲染队列面板（AppShell 里 !isPlayingPage 才挂
         // QueuePanel），且那里播放条走自己的封面色渐变，本分支不受影响。
         isPlayingPage ? "" : "border-border bg-card/70",
+        compactLayout && "player-bar-inline border-border/70 bg-background",
       )}
       style={
         isPlayingPage
@@ -418,7 +432,7 @@ export function PlayerBar(): React.JSX.Element {
         拆成独立层（负 z 序，位于底色之上、内容之下，观感不变）后，
         进度条的更新不再触发背景重抓。
       */}
-      <div aria-hidden className="pointer-events-none absolute inset-0 -z-10 backdrop-blur-xl" />
+      {!compactLayout && <div aria-hidden className="pointer-events-none absolute inset-0 -z-10 backdrop-blur-xl" />}
       {/* 频谱背景：与毛玻璃同为 -z-10，DOM 顺序靠后所以画在毛玻璃之上、内容之下 */}
       <SpectrumBackgroundMemo />
       {/* 播放失败提示（REQUIREMENTS §3.1：重取仍失败时提示不可播放）。
@@ -432,11 +446,12 @@ export function PlayerBar(): React.JSX.Element {
       {/* 封面 + 歌名/歌手（点击打开/收起播放页） */}
       <button
         type="button"
-        aria-label={pathname === "/playing" ? t("player.backFromPlaying") : t("player.openPlaying")}
+        aria-label={isPlayingPage ? t("player.backFromPlaying") : t("player.openPlaying")}
+        title={compactLayout && track ? [track.title, track.singer, bitrateKbps !== null ? `${bitrateKbps} kbps` : ""].filter(Boolean).join(" · ") : undefined}
         onClick={togglePlayingPage}
-        className="flex w-56 min-w-0 items-center gap-3 rounded-md text-left transition-colors hover:bg-secondary/60"
+        className={cn("flex w-56 min-w-0 items-center gap-3 rounded-md text-left transition-colors hover:bg-secondary/60", compactLayout && "w-auto gap-2 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40")}
       >
-        <div className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-secondary">
+        <div className={cn("flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-secondary", compactLayout && "h-11 w-11")}>
           {cover ? (
             <img
               src={cover}
@@ -451,16 +466,17 @@ export function PlayerBar(): React.JSX.Element {
             </span>
           )}
         </div>
-        <div className="min-w-0 selectable">
+        <div className={cn("min-w-0 selectable", compactLayout && "flex flex-1 flex-col gap-1")}>
           <div className="truncate text-sm font-medium">
             {track ? track.title : "未在播放"}
           </div>
-          <div className="truncate text-xs text-muted-foreground">
-            {track ? track.singer : "未知"}
+          <div className={cn("truncate text-xs text-muted-foreground", compactLayout && "flex items-center gap-2")}>
+            <span className="truncate">{track ? track.singer : "未知"}</span>
+            {compactLayout && track ? <SourceTag platform={cross?.target ?? track.platform} size="xs" /> : null}
           </div>
           {/* 平台徽标 + 实际播的码率（不是"请求了什么"，是"真在播什么"）。
               码率测不出来就只留平台：宁可空着，也不写个 0 kbps 冒充"码率极低"。 */}
-          {track ? (
+          {track && !compactLayout ? (
             <div className="flex min-w-0 items-center gap-1.5 text-muted-foreground/80">
               <SourceTag platform={cross?.target ?? track.platform} size="xs" />
               {bitrateKbps !== null ? (
@@ -477,16 +493,16 @@ export function PlayerBar(): React.JSX.Element {
       <div className="flex min-w-0 flex-1 flex-col items-center gap-1">
         {/* 三栏栅格：两侧各占 1fr、中间栏 auto 放「上一首/播放/下一首」——
             播放键因此恒在中间栏正中，左右按钮的条数与宽窄都推不偏它 */}
-        <div className="grid w-full grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-3">
+        <div className={cn("grid w-full grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-3", compactLayout && "player-bar-controls")}>
           {/* 可配置按钮分列在播放键两侧（设置 → 播放条 逐个开关）：
               条数由 lib/player-bar.ts 的 splitPlayerBarButtons 按数量均分 */}
-          <div className="flex items-center justify-end gap-3">
+          <div className={cn("flex items-center justify-end gap-3", compactLayout && "player-bar-tools")}>
             {leftBarButtons.map(renderBarButton)}
           </div>
-          <div className="flex items-center gap-3">
-            <ControlButton label="上一首" onClick={handlePrevTrack}>
+          <div className={cn("flex items-center gap-3", compactLayout && "player-bar-transport")}>
+            {track?.platform === "podcast" ? <PodcastSkip seconds={-15} /> : <ControlButton label="上一首" onClick={handlePrevTrack}>
               <SkipBack className="h-4 w-4" />
-            </ControlButton>
+            </ControlButton>}
             <button
               type="button"
               aria-label={playing ? t("player.pause") : t("player.play")}
@@ -494,9 +510,9 @@ export function PlayerBar(): React.JSX.Element {
               onClick={handleToggle}
               disabled={!track || (playing && !canPause)}
               className={cn(
-                // 辉光颜色跟 --primary 走（color-mix 派生），换肤/换主色时不会留旧色残影
-                "flex h-12 w-12 items-center justify-center rounded-full bg-gradient-to-br from-primary to-primary/80 text-primary-foreground shadow-[0_4px_14px_color-mix(in_srgb,var(--primary)_32%,transparent),0_2px_4px_rgba(0,0,0,0.12),inset_0_1px_2px_rgba(255,255,255,0.2)] transition-[transform,box-shadow] duration-base ease-soft hover:shadow-[0_6px_18px_color-mix(in_srgb,var(--primary)_42%,transparent),0_3px_6px_rgba(0,0,0,0.15),inset_0_1px_2px_rgba(255,255,255,0.25)] hover:scale-105 active:shadow-[inset_0_2px_6px_rgba(0,0,0,0.25)] disabled:cursor-not-allowed disabled:opacity-40",
+                "flex h-12 w-12 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-surface transition-[transform,opacity] duration-base hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background motion-safe:active:scale-95 disabled:cursor-not-allowed disabled:opacity-40",
                 loading && "animate-pulse",
+                compactLayout && "player-bar-play h-9 w-9 shrink-0 bg-foreground text-background shadow-none",
               )}
             >
               {playing ? (
@@ -505,25 +521,25 @@ export function PlayerBar(): React.JSX.Element {
                 <Play className="h-5 w-5 translate-x-0.5" />
               )}
             </button>
-            <ControlButton label="下一首" onClick={handleNextTrack}>
+            {track?.platform === "podcast" ? <PodcastSkip seconds={30} /> : <ControlButton label="下一首" onClick={handleNextTrack}>
               <SkipForward className="h-4 w-4" />
-            </ControlButton>
+            </ControlButton>}
           </div>
-          <div className="flex items-center gap-3">
+          <div className={cn("flex items-center gap-3", compactLayout && "player-bar-tools")}>
             {rightBarButtons.map(renderBarButton)}
           </div>
         </div>
 
         {/* 进度行：高频位置订阅全部下沉在 ProgressSlider 内部（见其注释） */}
-        <ProgressSlider />
+        <ProgressSlider compact={compactLayout} />
       </div>
 
       {/* 音量：固定在播放条最右侧，不参与左右分列（设置 → 播放条 可隐藏）。
           容器定宽 w-56 与左侧封面区等宽：两侧等宽，中间控制区的中点才落在窗口中点，
           否则播放键会被挤偏（音量控件本身只有 w-32，右侧比左侧窄） */}
-      <div className="flex w-56 shrink-0 items-center justify-end gap-3">
+      <div className={cn("flex w-56 shrink-0 items-center justify-end gap-3", compactLayout && "w-auto gap-1")}>
         <DlnaButton />
-        {visibleBarIds.includes("volume") && <VolumeControlMemo />}
+        {visibleBarIds.includes("volume") && <VolumeControlMemo compact={compactLayout} />}
       </div>
     </div>
   );
@@ -541,7 +557,7 @@ export function PlayerBar(): React.JSX.Element {
  * 拖动交互：指针捕获 + 本地预览值，松手才 seek（拖动期间不追着播放头跳）；
  * 悬停轨道变粗、拖块浮现，**拖动时上方浮出时间气泡**——不用再眯眼读左侧小字。
  */
-const ProgressSlider = memo(function ProgressSlider(): React.JSX.Element {
+export const ProgressSlider = memo(function ProgressSlider(props: { compact?: boolean } = {}): React.JSX.Element {
   const position = useInterpolatedPosition();
   const duration = usePlayerStore((s) => s.durationMs);
   const canSeek = usePlayerStore((s) => s.state?.cast?.capabilities.seek ?? true);
@@ -649,8 +665,8 @@ const ProgressSlider = memo(function ProgressSlider(): React.JSX.Element {
   };
 
   return (
-    <div className="flex w-full items-center gap-2 text-2xs tabular-nums text-muted-foreground">
-      <span className="w-10 text-right selectable">{formatTime(shownPosition)}</span>
+    <div className={cn("flex w-full items-center gap-2 text-2xs tabular-nums text-muted-foreground", props.compact && "text-3xs")}>
+      <span className={cn("w-10 shrink-0 text-right selectable", props.compact && "w-8")}>{formatTime(shownPosition)}</span>
       <div
         role="slider"
         aria-label="播放进度"
@@ -670,7 +686,7 @@ const ProgressSlider = memo(function ProgressSlider(): React.JSX.Element {
         style={{ touchAction: "none" }}
         className="group relative flex h-4 min-w-0 flex-1 cursor-pointer items-center rounded-full"
       >
-        <div className="relative h-1.5 w-full rounded-full bg-secondary/60 transition-[height] duration-fast ease-soft group-hover:h-2 group-focus-visible:h-2">
+        <div className={cn("relative h-1.5 w-full rounded-full bg-secondary/60 transition-[height] duration-fast ease-soft group-hover:h-2 group-focus-visible:h-2", props.compact && "h-[3px] bg-border group-hover:h-1 group-focus-visible:h-1")}>
           <div
             className="absolute inset-y-0 left-0 rounded-full bg-primary"
             style={{ width: `${percent}%` }}
@@ -682,6 +698,7 @@ const ProgressSlider = memo(function ProgressSlider(): React.JSX.Element {
           className={cn(
             "pointer-events-none absolute top-1/2 h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-full bg-primary shadow-[0_1px_4px_rgba(0,0,0,0.3)]",
             "transition-[opacity,scale] duration-fast ease-soft",
+            props.compact && "h-2.5 w-2.5 shadow-sm",
             isDraggingProgress
               ? "scale-125 opacity-100"
               : "opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100",
@@ -707,7 +724,7 @@ const ProgressSlider = memo(function ProgressSlider(): React.JSX.Element {
           </div>
         ) : null}
       </div>
-      <span className="w-10 selectable">{formatTime(duration)}</span>
+      <span className={cn("w-10 shrink-0 selectable", props.compact && "w-8")}>{formatTime(duration)}</span>
     </div>
   );
 });
@@ -947,18 +964,18 @@ function QualityMenu(props: { current: Quality; platform: string }): React.JSX.E
   return (
     <Popover
       trigger={(t) => (
-        <button
-          type="button"
+        <Button
+          variant="ghost"
           aria-label={`音质：${shortOf(current)}`}
           title="音质（各平台独立默认值在音源平台管理页设置）"
           aria-haspopup="menu"
           aria-expanded={t.open}
           disabled={busy}
           onClick={t.toggle}
-          className="flex h-9 min-w-12 items-center justify-center rounded-full px-2.5 text-xs font-medium tabular-nums transition-colors disabled:opacity-50 text-foreground/80 hover:bg-secondary/50 hover:text-foreground"
+          className="h-9 min-w-12 px-2.5 tabular-nums"
         >
-          {shortOf(current)}
-        </button>
+          <span className="player-bar-quality-label">{shortOf(current)}</span>
+        </Button>
       )}
     >
       {(close) => {
@@ -979,24 +996,23 @@ function QualityMenu(props: { current: Quality; platform: string }): React.JSX.E
           role="menu"
           className="absolute bottom-full right-0 z-30 mb-2 w-44 overflow-hidden rounded-xl border border-border bg-popover/95 p-1 backdrop-blur-xl text-popover-foreground shadow-raised"
         >
-          {options.map((o) => (
-            <button
-              key={o.value}
-              type="button"
-              role="menuitem"
-              onClick={() => pick(o.value)}
-              className={cn(
-                "flex w-full items-center justify-between gap-2 whitespace-nowrap rounded-md px-2.5 py-1.5 text-xs transition-colors hover:bg-secondary",
-                o.value === current ? "bg-primary/10 text-primary" : "",
-              )}
+          {options.map((option) => (
+            <Button
+              key={option.value}
+              variant="choice"
+              selected={option.value === current}
+              role="menuitemradio"
+              aria-checked={option.value === current}
+              onClick={() => pick(option.value)}
+              className="h-auto min-h-8 w-full justify-between gap-2 whitespace-nowrap px-2.5 py-1.5"
             >
               {/* 选中项同时给出勾选图标：颜色之外多一个形状信号 */}
               <span className="flex items-center gap-1.5">
-                {o.value === current ? <Check className="h-3 w-3" /> : null}
-                {o.label}
+                {option.value === current ? <Check className="h-3 w-3" /> : null}
+                {option.label}
               </span>
-              <span className="text-3xs text-muted-foreground">{o.short}</span>
-            </button>
+              <span className="text-3xs text-muted-foreground">{option.short}</span>
+            </Button>
           ))}
           </div>
         );
@@ -1014,18 +1030,18 @@ function SpeedMenu(props: { current: number }): React.JSX.Element {
   return (
     <Popover
       trigger={(t) => (
-        <button
-          type="button"
+        <Button
+          variant="ghost"
           aria-label={`倍速：${speedLabel(props.current)}`}
           title={casting ? "DLNA 投屏不支持倍速" : "倍速"}
           disabled={casting}
           aria-haspopup="menu"
           aria-expanded={t.open}
           onClick={casting ? undefined : t.toggle}
-          className="flex h-9 min-w-12 items-center justify-center rounded-full px-2.5 text-xs font-medium tabular-nums text-foreground/80 transition-colors hover:bg-secondary/50 hover:text-foreground"
+          className="h-9 min-w-12 px-2.5 tabular-nums"
         >
           {speedLabel(props.current)}
-        </button>
+        </Button>
       )}
     >
       {(close) => {
@@ -1038,23 +1054,22 @@ function SpeedMenu(props: { current: number }): React.JSX.Element {
           role="menu"
           className="absolute bottom-full right-0 z-30 mb-2 w-28 overflow-hidden rounded-xl border border-border bg-popover/95 p-1 backdrop-blur-xl text-popover-foreground shadow-raised"
         >
-          {SPEED_OPTIONS.map((v) => (
-            <button
-              key={v}
-              type="button"
-              role="menuitem"
-              onClick={() => pick(v)}
-              className={cn(
-                "flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-xs transition-colors hover:bg-secondary",
-                v === props.current ? "bg-primary/10 text-primary" : "",
-              )}
+          {SPEED_OPTIONS.map((speed) => (
+            <Button
+              key={speed}
+              variant="choice"
+              selected={speed === props.current}
+              role="menuitemradio"
+              aria-checked={speed === props.current}
+              onClick={() => pick(speed)}
+              className="h-auto min-h-8 w-full justify-between px-2.5 py-1.5"
             >
               <span className="flex items-center gap-1.5">
-                {v === props.current ? <Check className="h-3 w-3" /> : null}
-                {speedLabel(v)}
+                {speed === props.current ? <Check className="h-3 w-3" /> : null}
+                {speedLabel(speed)}
               </span>
-              {v === 1 && <span className="text-3xs text-muted-foreground">原速</span>}
-            </button>
+              {speed === 1 && <span className="text-3xs text-muted-foreground">原速</span>}
+            </Button>
           ))}
           </div>
         );
@@ -1103,42 +1118,16 @@ function PitchMenu(): React.JSX.Element {
   );
 }
 
-/** 睡眠定时档位：分钟档 + 「播完当前歌后停止」，与移动端口径一致 */
-const SLEEP_MINUTE_OPTIONS = [15, 30, 60];
-
-/**
- * 睡眠定时入口（播放条）：倒计时在引擎侧（到点暂停并发 sleep-timer-fired），
- * 按钮上只做本地倒计时展示。播完当前歌模式没有倒计时，按 state.sleepAfterTrack 显示。
- */
+/** The engine owns expiry; only the open controls subscribe to the display clock. */
 function SleepTimerMenu(props: {
   remainingMs: number | null;
+  endAtMs: number | null;
   afterTrack: boolean;
+  hasTrack: boolean;
 }): React.JSX.Element {
-  // 快照只带「武装时刻的剩余量」，这里本地每秒递减展示
-  const [remainMs, setRemainMs] = useState<number | null>(null);
-  const armedAtRef = useRef(0);
-  const { remainingMs } = props;
-
-  useEffect(() => {
-    if (remainingMs === null) {
-      setRemainMs(null);
-      return;
-    }
-    armedAtRef.current = performance.now();
-    setRemainMs(remainingMs);
-    const iv = window.setInterval(() => {
-      const left = remainingMs - (performance.now() - armedAtRef.current);
-      setRemainMs(left > 0 ? left : 0);
-    }, 1000);
-    return () => window.clearInterval(iv);
-  }, [remainingMs]);
-
-  const armed = props.afterTrack || remainingMs !== null;
-  const title = props.afterTrack
-    ? "睡眠定时：播完当前歌停止"
-    : remainMs !== null
-      ? `睡眠定时：${formatTime(remainMs)} 后暂停`
-      : "睡眠定时";
+  const t = useT();
+  const armed = props.afterTrack || props.remainingMs !== null;
+  const title = props.afterTrack ? t("sleep.afterTrack") : armed ? t("sleep.active") : t("sleep.title");
 
   return (
     <Popover
@@ -1147,7 +1136,7 @@ function SleepTimerMenu(props: {
           label={title}
           active={armed}
           emphasis
-          ariaHasPopup="menu"
+          ariaHasPopup="dialog"
           ariaExpanded={t.open}
           onClick={t.toggle}
         >
@@ -1155,60 +1144,7 @@ function SleepTimerMenu(props: {
         </ControlButton>
       )}
     >
-      {(close) => {
-        const pick = (minutes: number | "track" | null): void => {
-          close();
-          if (minutes === null) void setSleepTimer(null, false).catch(() => {});
-          else if (minutes === "track") void setSleepTimer(null, true).catch(() => {});
-          else void setSleepTimer(minutes * 60_000, false).catch(() => {});
-        };
-        return (
-        <div
-          role="menu"
-          className="absolute bottom-full right-0 z-30 mb-2 w-36 overflow-hidden rounded-xl border border-border bg-popover/95 p-1 backdrop-blur-xl text-popover-foreground shadow-raised"
-        >
-          {armed && (
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => pick(null)}
-              className="flex w-full items-center rounded-md px-2.5 py-1.5 text-xs text-destructive transition-colors hover:bg-secondary"
-            >
-              关闭定时
-            </button>
-          )}
-          {SLEEP_MINUTE_OPTIONS.map((m) => (
-            <button
-              key={m}
-              type="button"
-              role="menuitem"
-              onClick={() => pick(m)}
-              className={cn(
-                "flex w-full items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs transition-colors hover:bg-secondary",
-                !props.afterTrack &&
-                  remainingMs !== null &&
-                  Math.abs(remainingMs - m * 60_000) < 30_000
-                  ? "bg-primary/10 text-primary"
-                  : "",
-              )}
-            >
-              {m} 分钟
-            </button>
-          ))}
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => pick("track")}
-            className={cn(
-              "flex w-full items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs transition-colors hover:bg-secondary",
-              props.afterTrack ? "bg-primary/10 text-primary" : "",
-            )}
-          >
-            播完当前歌停止
-          </button>
-          </div>
-        );
-      }}
+      {(close) => <SleepTimerControls {...props} onClose={close} />}
     </Popover>
   );
 }
@@ -1653,7 +1589,7 @@ function ControlButton(props: {
   );
 }
 
-function VolumeControl(): React.JSX.Element {
+export function VolumeControl(props: { compact?: boolean } = {}): React.JSX.Element {
   const t = useT();
   const state = usePlayerStore((s) => s.state);
   const setVolume = usePlayerStore((s) => s.setVolume);
@@ -1707,7 +1643,7 @@ function VolumeControl(): React.JSX.Element {
   };
 
   return (
-    <div className="flex w-32 items-center gap-2">
+    <div className={cn("flex w-32 items-center gap-2", props.compact && "player-bar-volume w-24")}>
       <button
         type="button"
         aria-label={muted ? t("player.unmute") : t("player.mute")}
@@ -1742,7 +1678,7 @@ function VolumeControl(): React.JSX.Element {
         onKeyDown={onKeyDown}
         className="group relative flex h-4 min-w-0 flex-1 cursor-pointer items-center"
       >
-        <div className="relative h-1.5 w-full rounded-full bg-secondary/60 transition-[height] duration-fast group-hover:h-2">
+        <div className={cn("relative h-1.5 w-full rounded-full bg-secondary/60 transition-[height] duration-fast group-hover:h-2", props.compact && "h-[3px] bg-border group-hover:h-1")}>
           <div
             className="absolute inset-y-0 left-0 rounded-full bg-primary"
             style={{ width: `${effective * 100}%` }}

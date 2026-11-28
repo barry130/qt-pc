@@ -20,7 +20,7 @@ import { usePlayerStore } from "@/stores/player";
 import * as ipc from "@/services/ipc";
 import type { Track } from "@/types";
 import { MessageBubble } from "./MessageBubble";
-import { Spinner } from "@/components/ui";
+import { Button, buttonClass, Spinner } from "@/components/ui";
 
 /** 顶栏副标题：说清这一轮的歌是怎么挑出来的（三种全局模式各一句） */
 const MODE_SUBTITLE: Record<AiEngineMode, string> = {
@@ -139,7 +139,7 @@ export function AiAssistantPage(): React.JSX.Element {
                 chat.newConversation();
                 setDraft("");
               }}
-              className="ml-auto rounded p-1 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+              className={buttonClass({ variant: "ghost", size: "xs", className: "ml-auto w-[1.625rem] p-0" })}
             >
               <MessageSquarePlus className="h-3.5 w-3.5" />
             </button>
@@ -172,7 +172,7 @@ export function AiAssistantPage(): React.JSX.Element {
             title={historyOpen ? "收起历史对话" : "展开历史对话"}
             aria-label={historyOpen ? "收起历史对话" : "展开历史对话"}
             onClick={() => setHistoryOpen((v) => !v)}
-            className="rounded p-1 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+            className={buttonClass({ variant: "ghost", size: "xs", className: "w-[1.625rem] p-0" })}
           >
             {historyOpen ? (
               <PanelLeftClose className="h-4 w-4" />
@@ -270,31 +270,27 @@ export function AiAssistantPage(): React.JSX.Element {
               className="max-h-32 min-h-9 flex-1 resize-none rounded-xl border border-border bg-background px-3 py-2 text-sm outline-none transition-colors placeholder:text-muted-foreground focus:border-primary/60"
             />
             {chat.sending ? (
-              <button
-                type="button"
+              <Button
+                size="md"
                 title="停止生成"
                 aria-label="停止生成"
                 onClick={() => void chat.stop()}
-                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-border bg-background text-foreground transition-colors hover:bg-secondary"
+                className="w-9 p-0"
               >
                 <Pause className="h-4 w-4" />
-              </button>
+              </Button>
             ) : (
-              <button
-                type="button"
+              <Button
+                variant="primary"
+                size="md"
                 title="发送"
                 aria-label="发送"
                 disabled={!canSend}
                 onClick={submit}
-                className={cn(
-                  "flex h-9 w-9 shrink-0 items-center justify-center rounded-xl transition-opacity",
-                  canSend
-                    ? "bg-primary text-primary-foreground hover:opacity-90"
-                    : "cursor-not-allowed bg-secondary text-muted-foreground",
-                )}
+                className="w-9 p-0"
               >
                 <ArrowUp className="h-4 w-4" />
-              </button>
+              </Button>
             )}
           </div>
           <div className="mx-auto mt-1.5 w-full max-w-3xl text-3xs text-muted-foreground">
@@ -338,7 +334,7 @@ function ConversationRow(props: {
         title="删除会话"
         aria-label={`删除会话：${props.title}`}
         onClick={props.onRemove}
-        className="hidden shrink-0 rounded p-0.5 text-muted-foreground transition-colors hover:text-destructive group-hover:block"
+        className={buttonClass({ variant: "ghost", size: "xs", className: "w-[1.625rem] p-0 opacity-0 hover:text-destructive focus-visible:opacity-100 group-hover:opacity-100" })}
       >
         <Trash2 className="h-3 w-3" />
       </button>
@@ -366,15 +362,14 @@ function EmptyState(props: {
       </div>
       <div className="flex w-full max-w-lg flex-col gap-1.5">
         {picks.map((text) => (
-          <button
+          <Button
             key={text}
-            type="button"
             onClick={() => props.onPick(text)}
-            className="flex items-center gap-2 rounded-xl border border-border bg-card/50 px-3 py-2 text-left text-xs transition-colors hover:border-primary/40 hover:bg-card/80"
+            className="h-auto min-h-9 justify-start gap-2 py-2 text-left"
           >
             <Check className="h-3.5 w-3.5 shrink-0 text-primary/70" />
             <span className="min-w-0 flex-1 truncate">{text}</span>
-          </button>
+          </Button>
         ))}
       </div>
     </div>

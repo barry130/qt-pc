@@ -7,10 +7,11 @@ import {
   type AccountSyncRow,
 } from "@/lib/source-playlist-sync";
 import { setSourceAuthToggle } from "@/lib/source-auth";
+import { SourceAuthExpiredError } from "@/lib/source-auth-error";
 import type { SourceAccountPlaylist } from "@/source-scripts";
 import { toast, toastError } from "@/stores/toast";
 import { errMsg } from "@/lib/utils";
-import { Modal } from "@/components/ui";
+import { Badge, Button, Checkbox, LoadingState, Modal } from "@/components/ui";
 import { qtresImageSrc } from "@/lib/lrc";
 
 /**
@@ -37,9 +38,11 @@ export function SourcePlaylistSyncDialog(props: {
   onDone: () => void;
   /** 弹窗内把「数据请求使用登录态」开关打开后回调：页面借此同步开关态 */
   onMetaLoginEnabled?: (source: string) => void;
+  onRelogin?: () => void;
 }): React.JSX.Element {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [expired, setExpired] = useState(false);
   /** 已登录但「数据请求使用登录态」关着 —— 可一键开启后重试 */
   const [metaLoginOff, setMetaLoginOff] = useState(false);
   const [enabling, setEnabling] = useState(false);
@@ -54,6 +57,7 @@ export function SourcePlaylistSyncDialog(props: {
     const seq = ++loadSeq.current;
     setLoading(true);
     setError(null);
+    setExpired(false);
     setMetaLoginOff(false);
     accountSyncPreview(props.source)
       .then((p) => {
@@ -67,7 +71,10 @@ export function SourcePlaylistSyncDialog(props: {
       .catch((e) => {
         if (seq !== loadSeq.current) return;
         if (isAccountSyncNeedsMetaLoginError(e)) setMetaLoginOff(true);
-        else setError(errMsg(e));
+        else {
+          setExpired(e instanceof SourceAuthExpiredError);
+          setError(errMsg(e));
+        }
         setLoading(false);
       });
   }, [props.source]);
@@ -171,70 +178,81 @@ export function SourcePlaylistSyncDialog(props: {
     <Modal
       open
       onClose={props.onClose}
+      title={`${props.sourceName} · 同步歌单`}
+      closeLabel="关闭同步歌单"
+      description="勾选要保留在「我的收藏」中的歌单，取消勾选只移除本地收藏。"
       size="md"
-      tone="glass"
       closeOnBackdrop={!busy}
-      className="max-w-[30rem]"
-      bodyClassName="p-5"
+      dismissible={!busy}
+      className="max-w-[32rem]"
+      footer={
+        <>
+          <Button variant="ghost" onClick={props.onClose} disabled={busy}>
+            {loading || error !== null || metaLoginOff ? "关闭" : "取消"}
+          </Button>
+          {!loading && error === null && !metaLoginOff && total > 0 ? (
+            <Button variant="primary" onClick={apply} loading={busy} disabled={changeCount === 0}>
+              {busy ? "同步中…" : `应用更改（${changeCount}）`}
+            </Button>
+          ) : null}
+        </>
+      }
     >
-        <div className="text-sm font-medium">{props.sourceName} · 同步歌单</div>
-        <p className="mt-1 text-2xs text-muted-foreground">
-          拉取该账户在平台侧的全部收藏歌单：勾选 = 收藏到本地「我的歌单」，把「已收藏」的取消勾选
-          即从本地移除（只改本地收藏，不影响平台侧）。
-        </p>
-
         {loading ? (
-          <p className="mt-4 text-xs text-muted-foreground">正在获取平台侧歌单…</p>
+          <LoadingState label="正在获取平台侧歌单…" />
         ) : metaLoginOff ? (
-          <div className="mt-4 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3">
-            <p className="text-xs text-amber-800 dark:text-amber-200">
-              该账户已登录，但「数据请求使用登录态」是关闭的——读取平台侧歌单需要用它把凭证交给数据请求，关闭时只会报「未登录」。
+          <div className="rounded-xl border border-border bg-muted/40 p-4">
+            <p className="text-xs leading-relaxed text-muted-foreground">
+              同步歌单需要开启「数据请求使用登录态」。
             </p>
             <div className="mt-3 flex justify-end">
-              <button
-                type="button"
+              <Button
+                variant="primary"
                 onClick={enableMetaAndRetry}
-                disabled={enabling}
-                className="h-8 rounded-md bg-primary px-4 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
+                loading={enabling}
               >
                 {enabling ? "开启中…" : "开启并使用登录态同步"}
-              </button>
+              </Button>
             </div>
           </div>
         ) : error !== null ? (
           <>
-            <p className="mt-4 break-all text-xs text-destructive">{error}</p>
-            {/未登录|未登陆/.test(error) ? (
+            <p role="alert" className="break-words text-xs leading-relaxed text-destructive">{error}</p>
+            {expired && props.onRelogin ? (
+              <Button
+                variant="primary"
+                onClick={props.onRelogin}
+                className="mt-3"
+              >
+                重新登录
+              </Button>
+            ) : /未登录|未登陆/.test(error) ? (
               <p className="mt-2 text-2xs text-muted-foreground">
-                账号卡显示「已登录」却仍报未登录，通常是登录态已失效：请在账号卡上重新登录后再试。
+                请在音源平台管理中重新登录后再同步。
               </p>
             ) : null}
           </>
         ) : total === 0 ? (
-          <p className="mt-4 text-xs text-muted-foreground">平台侧没有歌单</p>
+          <p className="py-8 text-center text-xs text-muted-foreground">平台侧没有歌单</p>
         ) : (
           <>
-            <div className="mt-3 flex items-center justify-between border-b border-border/60 pb-2">
-              <label className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
-                <input
-                  type="checkbox"
-                  className="h-4 w-4 accent-primary"
-                  checked={allChecked}
-                  onChange={toggleAll}
-                />
-                全选（平台侧 {total} 个，已收藏 {favoritedCount} 个）
-              </label>
+            <div className="mb-2 border-b border-border/60 pb-3">
+              <Checkbox
+                label={`全选（平台侧 ${total} 个，已收藏 ${favoritedCount} 个）`}
+                checked={allChecked}
+                disabled={busy}
+                onChange={toggleAll}
+              />
             </div>
-            <div className="mt-1 max-h-64 overflow-y-auto">
+            <div className="space-y-1">
               {rows.map((row, i) => (
                 <label
                   key={row.playlist.id}
-                  className="flex cursor-pointer items-center gap-2 rounded-md px-1 py-1.5 hover:bg-accent/40"
+                  className="flex cursor-pointer items-center gap-3 rounded-lg px-2 py-2.5 transition-colors hover:bg-muted/60"
                 >
-                  <input
-                    type="checkbox"
-                    className="h-4 w-4 shrink-0 accent-primary"
+                  <Checkbox
                     checked={checked.has(i)}
+                    disabled={busy}
                     onChange={() => toggleOne(i)}
                   />
                   {qtresImageSrc(row.playlist.picUrl, 64) ? (
@@ -242,10 +260,10 @@ export function SourcePlaylistSyncDialog(props: {
                       src={qtresImageSrc(row.playlist.picUrl, 64) ?? ""}
                       alt=""
                       referrerPolicy="no-referrer"
-                      className="h-8 w-8 shrink-0 rounded object-cover"
+                      className="h-10 w-10 shrink-0 rounded-lg object-cover"
                     />
                   ) : (
-                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded bg-muted text-3xs text-muted-foreground">
+                    <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-muted text-3xs text-muted-foreground">
                       歌单
                     </span>
                   )}
@@ -256,9 +274,7 @@ export function SourcePlaylistSyncDialog(props: {
                     </span>
                   ) : null}
                   {row.favorited ? (
-                    <span className="shrink-0 rounded border border-primary/40 px-1.5 py-0.5 text-3xs leading-none text-primary">
-                      已收藏
-                    </span>
+                    <Badge>已收藏</Badge>
                   ) : null}
                 </label>
               ))}
@@ -266,26 +282,6 @@ export function SourcePlaylistSyncDialog(props: {
           </>
         )}
 
-        <div className="mt-4 flex items-center justify-end gap-2">
-          <button
-            type="button"
-            onClick={props.onClose}
-            disabled={busy}
-            className="h-8 rounded-md border border-border px-3 text-xs hover:bg-accent disabled:opacity-50"
-          >
-            {loading || error !== null || metaLoginOff ? "关闭" : "取消"}
-          </button>
-          {!loading && error === null && !metaLoginOff && total > 0 ? (
-            <button
-              type="button"
-              onClick={apply}
-              disabled={busy || changeCount === 0}
-              className="h-8 rounded-md bg-primary px-4 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
-            >
-              {busy ? "同步中…" : `应用更改（${changeCount}）`}
-            </button>
-          ) : null}
-        </div>
-          </Modal>
+    </Modal>
   );
 }

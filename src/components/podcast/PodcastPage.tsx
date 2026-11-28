@@ -1,10 +1,14 @@
+import { t as translate, useT } from "@/lib/i18n";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Mic, Play, RefreshCw, Rss, Trash2 } from "lucide-react";
+import { Mic, Pause, Play, RefreshCw, Rss, Trash2 } from "lucide-react";
 import { formatTime } from "@/lib/lrc";
 import type { PodcastEpisode, PodcastShow, Track } from "@/types";
 import * as ipc from "@/services/ipc";
 import { usePlayerStore } from "@/stores/player";
-import { Button, EmptyState, Input } from "@/components/ui";
+import { Button, EmptyState, Input, PageHeader, Select } from "@/components/ui";
+import { matchesListeningQuery, matchesEpisodeFilter, type EpisodeFilter } from "@/lib/listening-tools";
+import { ListeningBookmarks } from "./ListeningBookmarks";
+import { subscribePodcastProgress } from "@/hooks/usePodcastProgress";
 
 /**
  * 播客 / 有声书（路由 /podcast，B9，对照分析文档 §4.13）。
@@ -17,22 +21,17 @@ import { Button, EmptyState, Input } from "@/components/ui";
  *
  * ## 续播靠「起播后 seek」而不是伪造开始位置
  * 本地曲库的 CUE 分轨用的是 `startMs`/`endMs`（会连带改变时长口径），
- * 播客没有这个需求：把 `positionMs` 存在库里，起播放完音就 seek 过去，
+ * 播客没有这个需求：把 `positionMs` 存在库里，收到本次起播回执后对其原生目标 seek，
  * 进度条与时长仍然是这一集的真实值，写错也不会失真。
  *
  * ## 进度存哪里
- * 前端每 5 秒把「当前集 + 位置」写回库（`savePodcastProgress`），切集 / 暂停 /
- * 听到 95% 以上时立刻再写一次并记 `played`。存得勤不是为了数据好看，而是
+ * 全局 usePodcastProgress 每 5 秒把「当前集 + 位置」写回库（`savePodcastProgress`），切集 /
+ * 暂停时也会保存；保存位置达到 95% 时记 `played`。存得勤不是为了数据好看，而是
  * 播客动辄一小时，崩溃或关窗丢一次就等于让用户重听半集。
  */
 
 /** 平台标识：Rust `PODCAST_SOURCE`，两端必须一致（见 provider/types.rs） */
 const PODCAST_PLATFORM = "podcast";
-/** 进度落库间隔（毫秒） */
-const SAVE_INTERVAL_MS = 5000;
-/** 听到这个比例就算听完（多数播客结尾有口播与音乐，听不到最后一秒很正常） */
-const FINISH_RATIO = 0.95;
-
 function formatDay(ms: number): string {
   if (!ms) return "未知日期";
   const date = new Date(ms);
@@ -56,6 +55,7 @@ function toTrack(episode: PodcastEpisode, show: PodcastShow): Track {
 }
 
 export function PodcastPage(): React.JSX.Element {
+  const tr = useT();
   const [shows, setShows] = useState<PodcastShow[]>([]);
   const [episodes, setEpisodes] = useState<PodcastEpisode[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -63,10 +63,21 @@ export function PodcastPage(): React.JSX.Element {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [query, setQuery] = useState("");
+  const [filter, setFilter] = useState<EpisodeFilter>("all");
+  const [oldestFirst, setOldestFirst] = useState(false);
+  const [episodesLoading, setEpisodesLoading] = useState(false);
+  const [markingId, setMarkingId] = useState<string | null>(null);
+  const marking = useRef(false);
+  const loadRevision = useRef(0);
+  const visibleEpisodes = useMemo(() => episodes.filter((episode) =>
+    matchesListeningQuery(query, [episode.title, episode.description]) &&
+    matchesEpisodeFilter(episode.played, episode.positionMs, filter))
+    .sort((a, b) => oldestFirst ? a.publishedAt - b.publishedAt : b.publishedAt - a.publishedAt),
+  [episodes, query, filter, oldestFirst]);
 
   const currentTrack = usePlayerStore((s) => s.state?.track ?? null);
   const status = usePlayerStore((s) => s.state?.status ?? "stopped");
-  const positionMs = usePlayerStore((s) => s.state?.positionMs ?? 0);
 
   /** 当前选中的订阅对象（渲染用） */
   const selected = useMemo(
@@ -74,16 +85,10 @@ export function PodcastPage(): React.JSX.Element {
     [shows, selectedId],
   );
   /**
-   * 音频直链 → 单集：保存进度时反查用（播放器只知道 `Track.id`）。
-   *
-   * 不能只从「当前选中的订阅」里现算：用户听着 A 的单集切到 B 看节目单时，
-   * persist() 就查不到 A 的单集，播放进度与 ≥95% 的「已听完」标记整段丢失
-   * （C16）。这里按音频直链跨订阅累积，只增不减；`episodes` 只负责当前列表渲染。
+   * 音频直链 → 单集：渲染当前单集标记，接收全局保存后的更新。
+   * 切换订阅保留已浏览单集的索引；`episodes` 只负责当前列表渲染。
    */
   const episodeByUrl = useRef(new Map<string, PodcastEpisode>());
-  /** 待续播位置：起播到底后 seek 一次就清掉 */
-  const pendingSeek = useRef<{ trackId: string; positionMs: number } | null>(null);
-
   const loadShows = useCallback(async (keep?: string) => {
     const list = await ipc.listPodcastShows();
     setShows(list);
@@ -93,14 +98,21 @@ export function PodcastPage(): React.JSX.Element {
   }, []);
 
   const loadEpisodes = useCallback(async (showId: string | null) => {
+    const revision = ++loadRevision.current;
     if (!showId) {
       setEpisodes([]);
+      setEpisodesLoading(false);
       return;
     }
-    const list = await ipc.listPodcastEpisodes(showId);
-    // 跨订阅累积：切到别的订阅后，正在播放那一集的进度仍然要能落库（C16）
-    for (const item of list) episodeByUrl.current.set(item.audioUrl, item);
-    setEpisodes(list);
+    setEpisodesLoading(true);
+    setEpisodes([]);
+    try {
+      const list = await ipc.listPodcastEpisodes(showId);
+      if (revision !== loadRevision.current) return;
+      for (const item of list) episodeByUrl.current.set(item.audioUrl, item);
+      setEpisodes(list);
+    } catch (e) { if (revision === loadRevision.current) setError(String(e)); }
+    finally { if (revision === loadRevision.current) setEpisodesLoading(false); }
   }, []);
 
   useEffect(() => {
@@ -122,46 +134,13 @@ export function PodcastPage(): React.JSX.Element {
 
   useEffect(() => {
     void loadEpisodes(selectedId);
+    return () => { loadRevision.current += 1; };
   }, [selectedId, loadEpisodes]);
 
-  /** 起播后把进度 seek 回去：等引擎真的开始出声（playing/paused）再定位 */
-  useEffect(() => {
-    const pending = pendingSeek.current;
-    if (!pending || currentTrack?.id !== pending.trackId) return;
-    if (status !== "playing" && status !== "paused") return;
-    pendingSeek.current = null;
-    if (pending.positionMs > 0 && positionMs < pending.positionMs) {
-      void usePlayerStore.getState().seekTo(pending.positionMs);
-    }
-  }, [currentTrack?.id, status, positionMs]);
-
-  /** 进度落库：定时一次 + 播放状态变化时一次 */
-  const persist = useCallback(() => {
-    // tick 只更新顶层进度标量；state.positionMs 是最近一次语义快照的位置。
-    const { state, positionMs: currentPositionMs } = usePlayerStore.getState();
-    const track = state?.track;
-    if (!track || track.platform !== PODCAST_PLATFORM) return;
-    // 从跨订阅累积的索引里取：当前列表切到别的订阅也照样能保存正在播放那一集（C16）
-    const episode = episodeByUrl.current.get(track.id);
-    if (!episode) return;
-    const total = episode.durationMs || state.durationMs || 0;
-    const played = total > 0 && currentPositionMs >= total * FINISH_RATIO;
-    void ipc.savePodcastProgress(episode.id, Math.round(currentPositionMs), played).catch(() => {});
-  }, []);
-
-  useEffect(() => {
-    const timer = window.setInterval(persist, SAVE_INTERVAL_MS);
-    return () => window.clearInterval(timer);
-  }, [persist]);
-
-  const lastStatus = useRef(status);
-  useEffect(() => {
-    if (lastStatus.current !== status) {
-      // 切集 / 暂停 / 停止都意味着「这一段的进度到此为止」
-      if (lastStatus.current === "playing") persist();
-      lastStatus.current = status;
-    }
-  }, [status, persist]);
+  useEffect(() => subscribePodcastProgress((updated) => {
+    episodeByUrl.current.set(updated.audioUrl, updated);
+    setEpisodes((list) => list.map((item) => item.id === updated.id ? updated : item));
+  }), []);
 
   async function subscribe() {
     const address = url.trim();
@@ -215,28 +194,53 @@ export function PodcastPage(): React.JSX.Element {
   async function play(episode: PodcastEpisode) {
     if (!selected) return;
     setError("");
-    // 先记进索引：即使马上切走订阅，这一集的进度也能保存（C16）
+    const player = usePlayerStore.getState();
+    if (player.state?.track?.platform === PODCAST_PLATFORM && player.state.track.id === episode.audioUrl &&
+        ["playing", "paused"].includes(player.state.status)) {
+      try { await player.toggle(); } catch (e) { setError(String(e)); }
+      return;
+    }
     episodeByUrl.current.set(episode.audioUrl, episode);
     try {
       const track = toTrack(episode, selected);
       const resumeAt = episode.played ? 0 : episode.positionMs;
-      pendingSeek.current = resumeAt > 0 ? { trackId: track.id, positionMs: resumeAt } : null;
-      await usePlayerStore.getState().playQueue([track], 0);
+      const receipt = await player.playQueue([track], 0);
+      if (receipt.applied && receipt.target && resumeAt > 0) {
+        await usePlayerStore.getState().seekTo(resumeAt, receipt.ticket, receipt.target);
+      }
     } catch (e) {
       setError(String(e));
     }
   }
 
   const playingEpisode = currentTrack ? episodeByUrl.current.get(currentTrack.id) ?? null : null;
+  async function markEpisode(episode: PodcastEpisode): Promise<void> {
+    if (marking.current || (currentTrack?.platform === PODCAST_PLATFORM && currentTrack.id === episode.audioUrl)) return;
+    marking.current = true;
+    setMarkingId(episode.id);
+    setError("");
+    const played = !episode.played;
+    const position = played ? episode.positionMs : 0;
+    try {
+      if (await ipc.savePodcastProgress(episode.id, position, played) === false) throw new Error(translate("tools.podcast.episodeChanged"));
+      const updated = { ...episode, played, positionMs: position };
+      episodeByUrl.current.set(episode.audioUrl, updated);
+      setEpisodes((list) => list.map((item) => item.id === episode.id ? updated : item));
+    } catch (e) { setError(String(e)); }
+    finally { marking.current = false; setMarkingId(null); }
+  }
 
   return (
-    <div className="flex h-full flex-col gap-4 overflow-y-auto p-6">
-      <header className="flex flex-col gap-1">
-        <h1 className="text-lg font-semibold">播客</h1>
-        <p className="text-xs text-muted-foreground">
-          订阅 RSS 后可播放、断点续播。播放后点击底部封面，进入字幕阅读，可获取字幕、生成字幕和翻译中文。
-        </p>
-      </header>
+    <div className="flex h-full min-w-0 flex-col gap-4 overflow-y-auto px-6 pb-6">
+      <PageHeader
+        className="px-0 pb-2"
+        title="播客"
+        description="订阅 RSS 后可播放、断点续播。播放后点击底部封面，进入字幕阅读，可获取字幕、生成字幕和翻译中文。"
+      />
+      {currentTrack?.platform === PODCAST_PLATFORM && <div className="flex items-center gap-3">
+        <span className="truncate text-sm text-muted-foreground">{tr("tools.podcast.nowListening", { title: currentTrack.title })}</span>
+        <ListeningBookmarks audioUrl={currentTrack.id} />
+      </div>}
 
       <div className="flex items-center gap-2">
         <Input
@@ -349,11 +353,22 @@ export function PodcastPage(): React.JSX.Element {
               </div>
             ) : null}
 
-            {episodes.length === 0 ? (
+            {selected && <div className="mb-3 flex flex-wrap items-center gap-2">
+              <Input aria-label={tr("tools.podcast.searchLabel")} placeholder={tr("tools.podcast.searchPlaceholder")} type="search" value={query} className="min-w-40 flex-1" onChange={(e) => setQuery(e.target.value)} />
+              <Select aria-label={tr("tools.podcast.filterLabel")} value={filter} wrapperClassName="w-28" onChange={(e) => setFilter(e.target.value as EpisodeFilter)}>
+                <option value="all">{tr("tools.podcast.filterAll")}</option><option value="unfinished">{tr("tools.podcast.filterUnfinished")}</option>
+                <option value="progress">{tr("tools.podcast.filterProgress")}</option><option value="played">{tr("tools.podcast.filterPlayed")}</option>
+              </Select>
+              <Button size="sm" variant="outline" onClick={() => setOldestFirst(!oldestFirst)}>{oldestFirst ? tr("tools.podcast.oldestFirst") : tr("tools.podcast.newestFirst")}</Button>
+              <span className="text-xs text-muted-foreground">{tr("tools.podcast.count", { visible: visibleEpisodes.length, total: episodes.length })}</span>
+            </div>}
+            {episodesLoading ? <p className="text-xs text-muted-foreground">{tr("tools.podcast.loading")}</p> : episodes.length === 0 ? (
               <p className="text-xs text-muted-foreground">这个订阅里还没有单集。</p>
+            ) : visibleEpisodes.length === 0 ? (
+              <p className="text-xs text-muted-foreground">{tr("tools.podcast.noMatch")}</p>
             ) : (
               <ul data-testid="podcast-episodes" className="space-y-1">
-                {episodes.map((episode) => {
+                {visibleEpisodes.map((episode) => {
                   const isCurrent = playingEpisode?.id === episode.id;
                   return (
                     <li
@@ -365,10 +380,10 @@ export function PodcastPage(): React.JSX.Element {
                       <Button
                         variant="ghost"
                         size="sm"
-                        aria-label={`播放「${episode.title}」`}
+                        aria-label={isCurrent && status === "playing" ? tr("tools.podcast.pauseEpisode", { title: episode.title }) : tr("tools.podcast.playEpisode", { title: episode.title })}
                         onClick={() => void play(episode)}
                       >
-                        <Play className="h-4 w-4" />
+                        {isCurrent && status === "playing" ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
                       </Button>
                       <div className="min-w-0 flex-1">
                         <p className="truncate text-sm">{episode.title}</p>
@@ -384,6 +399,10 @@ export function PodcastPage(): React.JSX.Element {
                               : ""}
                         </p>
                       </div>
+                      <Button size="xs" variant="ghost" disabled={isCurrent || markingId !== null}
+                        title={isCurrent ? tr("tools.podcast.markLocked") : undefined}
+                        aria-label={episode.played ? tr("tools.podcast.markUnplayedEpisode", { title: episode.title }) : tr("tools.podcast.markPlayedEpisode", { title: episode.title })}
+                        onClick={() => void markEpisode(episode)}>{episode.played ? tr("tools.podcast.markUnplayed") : tr("tools.podcast.markPlayed")}</Button>
                       {isCurrent ? (
                         <span className="shrink-0 text-xs text-muted-foreground">
                           {status === "playing" ? "播放中" : "已暂停"}

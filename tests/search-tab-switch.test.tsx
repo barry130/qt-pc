@@ -308,7 +308,7 @@ describe("搜索页页签切换（URL 驱动的真实路由）", () => {
     expect(api.searchMusic).toHaveBeenCalledWith("稻香", "qq", 2, 2);
     expect(container.textContent).toContain("曲目s3");
 
-    fireEvent.click(getByRole("button", { name: "歌单" }));
+    fireEvent.click(getByRole("radio", { name: "歌单" }));
     await act(settle);
 
     // 新页签只许拉第 1 页：把旧页码（2）带过去就会「停在旧页」
@@ -330,7 +330,7 @@ describe("搜索页页签切换（URL 驱动的真实路由）", () => {
     expect(api.searchMergedPage).toHaveBeenCalled();
     expect(container.textContent).toContain("曲目s1");
 
-    fireEvent.click(getByRole("button", { name: "歌单" }));
+    fireEvent.click(getByRole("radio", { name: "歌单" }));
     await act(settle);
 
     expect(router.state.location.search).toEqual({ q: "稻香", type: "playlist" });
@@ -348,7 +348,7 @@ describe("搜索页页签切换（URL 驱动的真实路由）", () => {
     const { container, getByRole } = render(<RouterProvider router={router} />);
     await act(settle);
 
-    fireEvent.click(getByRole("button", { name: "歌单" }));
+    fireEvent.click(getByRole("radio", { name: "歌单" }));
     fireEvent.click(getByRole("button", { name: "歌手" }));
     await act(settle);
 

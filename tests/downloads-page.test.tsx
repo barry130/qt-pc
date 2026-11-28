@@ -23,6 +23,7 @@ const mocks = vi.hoisted(() => ({
   deleteDownload: vi.fn(async (_id: string, _deleteFile: boolean) => {}),
   pauseDownload: vi.fn(async (_id: string) => {}),
   resumeDownload: vi.fn(async (_id: string) => {}),
+  resumeDownloads: vi.fn(async (_ids: string[]) => 1),
   retryDownload: vi.fn(async (_id: string) => {}),
   cancelDownload: vi.fn(async (_id: string) => {}),
   revealDownload: vi.fn(async (_id: string) => {}),
@@ -43,7 +44,7 @@ vi.mock("@/services/ipc", () => ({
   pauseDownload: mocks.pauseDownload,
   pauseDownloads: vi.fn(async () => 0),
   resumeDownload: mocks.resumeDownload,
-  resumeDownloads: vi.fn(async () => 0),
+  resumeDownloads: mocks.resumeDownloads,
   retryDownload: mocks.retryDownload,
   cancelDownload: mocks.cancelDownload,
   cancelDownloads: vi.fn(async () => 0),
@@ -127,6 +128,15 @@ afterEach(() => {
 });
 
 describe("下载管理的播放入口", () => {
+  it("重试全部失败只传失败任务，排除暂停、取消、已完成和正在下载", async () => {
+    state.tasks = [done, downloading, task({ id: "failed-a", status: "failed" }),
+      task({ id: "paused", status: "paused" }), task({ id: "canceled", status: "canceled" }),
+      task({ id: "failed-b", status: "failed" })];
+    render(<DownloadsPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "重试全部失败（2）" }));
+    await waitFor(() => expect(mocks.resumeDownloads).toHaveBeenCalledExactlyOnceWith(["failed-a", "failed-b"]));
+  });
+
   it("已完成且落盘的任务：点标题播本地文件，不是原在线曲目", async () => {
     render(<DownloadsPage />);
     const title = await screen.findByRole("button", { name: "夜曲" });

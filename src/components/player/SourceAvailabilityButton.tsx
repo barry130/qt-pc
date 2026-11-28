@@ -7,6 +7,7 @@ import { SOURCE_META_CHANGED_EVENT, SOURCE_PACK_CHANGED_EVENT } from "@/services
 import { useSourceLabelFn } from "@/stores/sourceRegistry";
 import type { SourceAvailability } from "@/source-scripts/qt-contract/contract";
 import type { Track } from "@/types";
+import { Button } from "@/components/ui";
 
 const labels = { unknown: "未验证", playable: "整曲预检通过", preview: "检测到试听", "auth-required": "需登录或会员", unavailable: "暂不可用" };
 
@@ -61,8 +62,8 @@ export function SourceAvailabilityButton({ track }: { track: Track }): React.JSX
       {valid && valid.checkedAt > 0 ? ` · ${valid.actualQuality}` : ""}
       {valid && valid.actualSource !== track.platform ? ` · 来自${sourceLabel(valid.actualSource)}` : ""}
     </span>
-    <button type="button" disabled={busy} onClick={() => { void check(); }} className="shrink-0 rounded px-2 py-1 hover:bg-secondary focus-visible:outline focus-visible:outline-2 disabled:opacity-50">
+    <Button variant="ghost" size="xs" disabled={busy} onClick={() => { void check(); }}>
       {busy ? "检查中…" : "检查音源"}
-    </button>
+    </Button>
   </div>;
 }

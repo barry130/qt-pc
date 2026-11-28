@@ -1,4 +1,5 @@
 import { cn } from "@/lib/utils";
+import { Button } from "@/components/ui/button";
 
 /**
  * 图标按钮：列表行 / 工具条 / 页头的统一操作外观。
@@ -7,7 +8,7 @@ import { cn } from "@/lib/utils";
  * 「下载 / ＋歌单 / 移除 / 批量删除」这类词把行撑宽。三档外观：
  * - ghost   无边框，列表行与面板工具条；
  * - outline 带边框的次级操作（工具条上的全局动作）；
- * - primary 页头主操作，保留实心主色。
+ * - primary 页头主操作，复用 Button 主操作表面。
  *
  * label 是图标按钮唯一的可读文本，必填：同时写进 title 与 aria-label，
  * 保证鼠标悬停与读屏都能知道这个图标是干什么的。
@@ -38,16 +39,16 @@ export function IconButton(props: {
 
   const sizeClass =
     size === "sm"
-      ? "p-1 [&_svg]:h-3.5 [&_svg]:w-3.5"
+      ? "h-[1.375rem] w-[1.375rem] p-1 [&_svg]:h-3.5 [&_svg]:w-3.5"
       : size === "md"
-        ? "h-7 w-7 [&_svg]:h-3.5 [&_svg]:w-3.5"
-        : "h-8 w-8 [&_svg]:h-4 [&_svg]:w-4";
+        ? "h-7 w-7 p-0 [&_svg]:h-3.5 [&_svg]:w-3.5"
+        : "h-8 w-8 p-0 [&_svg]:h-4 [&_svg]:w-4";
 
   const hoverClass = hover === "background" ? "hover:bg-background" : "hover:bg-secondary";
 
   return (
-    <button
-      type="button"
+    <Button
+      variant={variant}
       title={props.label}
       aria-label={props.label}
       aria-expanded={props.ariaExpanded}
@@ -55,25 +56,13 @@ export function IconButton(props: {
       disabled={props.disabled}
       onClick={props.onClick}
       className={cn(
-        "flex shrink-0 items-center justify-center transition-colors disabled:opacity-50",
         sizeClass,
-        variant === "primary"
-          ? "rounded-md bg-primary font-medium text-primary-foreground hover:opacity-90"
-          : variant === "outline"
-            ? cn(
-                "rounded-md border border-border text-muted-foreground",
-                hoverClass,
-                danger ? "hover:text-destructive" : "hover:text-foreground",
-              )
-            : cn(
-                "rounded text-muted-foreground",
-                hoverClass,
-                danger ? "hover:text-destructive" : "hover:text-foreground",
-              ),
+        variant !== "primary" && hoverClass,
+        danger && "hover:text-destructive",
         props.className,
       )}
     >
       {props.children}
-    </button>
+    </Button>
   );
 }

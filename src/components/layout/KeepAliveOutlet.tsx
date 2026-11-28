@@ -59,6 +59,10 @@ const DailyRecommendPage = lazyPage(
 );
 const RadioPage = lazyPage(() => import("@/components/mine/RadioPage"), "RadioPage");
 const PodcastPage = lazyPage(() => import("@/components/podcast/PodcastPage"), "PodcastPage");
+const BroadcastPage = lazyPage(
+  () => import("@/components/discovery/BroadcastPage"),
+  "BroadcastPage",
+);
 
 /** 一级页面清单：pathname → 页面元素工厂（新增一级页时在此登记） */
 export const KEEP_ALIVE_PAGES: Record<string, () => React.JSX.Element> = {
@@ -75,6 +79,7 @@ export const KEEP_ALIVE_PAGES: Record<string, () => React.JSX.Element> = {
   "/my/playlists": () => <MyPlaylistsPage />,
   "/radio": () => <RadioPage />,
   "/podcast": () => <PodcastPage />,
+  "/broadcast": () => <BroadcastPage />,
   "/ai-assistant": () => <AiAssistantPage />,
 };
 
@@ -96,6 +101,7 @@ const PAGE_SHAPE: Record<string, PageFallbackShape> = {
   "/my/playlists": "list",
   "/radio": "detail",
   "/podcast": "list",
+  "/broadcast": "list",
   "/ai-assistant": "list",
 };
 

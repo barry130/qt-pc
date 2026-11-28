@@ -1,16 +1,6 @@
 // @vitest-environment jsdom
-/**
- * 弹层高度口径：**面板永远不高过窗口，正文超出就在弹层内部自动纵向滚动**。
- *
- * 用户反馈「更新公告不会滚动，一下把全部更新内容展开，字数一多就把整个通知容器弄得比
- * 软件屏幕还大」，并明确要求**不要「展开全文」之类的东西**——超了就直接能滚。
- * 这里锁住三层保障：
- * 1. `Modal` 按实测视口像素夹紧面板（CSS 的 dvh 失效时也兜得住）；
- * 2. 滚动区就是弹层 body（`min-h-0 + overflow-y-auto`），标题与按钮 `shrink-0` 不随内容跑；
- * 3. 更新说明直接铺在 body 里，不给折叠按钮，也不额外套一层内滚。
- */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 
 vi.mock("@/services/ipc", () => ({
   onUpdateDownloadProgress: vi.fn(async () => () => undefined),
@@ -50,6 +40,7 @@ const LONG_NOTES = Array.from(
 describe("弹层高度口径", () => {
   afterEach(() => {
     cleanup();
+    vi.unstubAllGlobals();
     useUpdateStore.setState({ info: null, dismissed: false });
   });
 
@@ -60,10 +51,31 @@ describe("弹层高度口径", () => {
       </Modal>,
     );
     const panel = screen.getByRole("dialog");
-    expect(panel.style.maxHeight).toBe(`${window.innerHeight - 32}px`);
+    expect(panel.style.maxHeight).toBe(`${Math.floor(window.innerHeight * 0.6)}px`);
     const body = panel.querySelector(".overflow-y-auto");
-    expect(body?.className).toContain("min-h-0");
+    expect(body?.className).toContain("min-h-12");
     expect(body?.className).toContain("flex-1");
+    expect(panel.className).toContain("qt-popup-scroll");
+  });
+
+  it("窗口变矮或可视区域缩小时，整个面板同步缩到60%以内", () => {
+    vi.stubGlobal("innerHeight", 900);
+    const viewport = Object.assign(new EventTarget(), { height: 900 });
+    vi.stubGlobal("visualViewport", viewport);
+    render(<Modal open onClose={() => undefined} title="标题" footer={<button>确定</button>}>长正文</Modal>);
+    const panel = screen.getByRole("dialog");
+    expect(panel.style.maxHeight).toBe("540px");
+    act(() => {
+      vi.stubGlobal("innerHeight", 300);
+      window.dispatchEvent(new Event("resize"));
+    });
+    expect(panel.style.maxHeight).toBe("180px");
+    act(() => {
+      viewport.height = 200;
+      viewport.dispatchEvent(new Event("resize"));
+    });
+    expect(panel.style.maxHeight).toBe("120px");
+    expect(screen.getByRole("button", { name: "确定" })).toBeDefined();
   });
 
   it("更新说明直接铺在 body 里：无「展开全文」，也不套内层滚动", () => {
@@ -82,7 +94,7 @@ describe("弹层高度口径", () => {
 
     // 面板被夹住 + 底部按钮仍在（footer 是 shrink-0，不会被正文挤走）
     const panel = screen.getByRole("dialog");
-    expect(panel.style.maxHeight).toBe(`${window.innerHeight - 32}px`);
+    expect(panel.style.maxHeight).toBe(`${Math.floor(window.innerHeight * 0.6)}px`);
     expect(panel.querySelector("footer")?.textContent).toContain("暂不更新");
   });
 

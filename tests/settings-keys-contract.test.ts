@@ -12,7 +12,7 @@
  */
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { CACHE_AUDIO_LIMIT_MB_KEY, GAPLESS_KEY, QUALITY_KEY } from "@/lib/storageKeys";
+import { CACHE_AUDIO_LIMIT_MB_KEY, GAPLESS_KEY, LIVE_SUBTITLE_ENGINE_KEY, QUALITY_KEY } from "@/lib/storageKeys";
 
 type PublicSourceScanner = {
   files(dir: string, extensions: readonly string[]): string[];
@@ -54,6 +54,7 @@ describe("settings 键名跨端契约", () => {
       "SETTING_LYRIC_WINDOW",
       "SETTING_SHORTCUTS",
       "SETTING_DOWNLOAD_NAME_FORMAT",
+      "SETTING_LIVE_SUBTITLE_ENGINE",
     ];
     for (const name of required) {
       expect(keys[name], `settings_keys.rs 应定义 ${name}`).toBeDefined();
@@ -63,6 +64,7 @@ describe("settings 键名跨端契约", () => {
 
   it("前端常量与 Rust 常量同值（quality / cache.audioLimitMb）", () => {
     expect(keys.SETTING_QUALITY).toBe(QUALITY_KEY);
+    expect(keys.SETTING_LIVE_SUBTITLE_ENGINE).toBe(LIVE_SUBTITLE_ENGINE_KEY);
     const cache = rustConsts("src-tauri/src/cache.rs");
     expect(cache.SETTING_AUDIO_CACHE_LIMIT_MB).toBe(CACHE_AUDIO_LIMIT_MB_KEY);
     const engine = rustConsts("src-tauri/src/audio/engine.rs");

@@ -6,6 +6,7 @@ import * as ipc from "@/services/ipc";
 import { cn } from "@/lib/utils";
 import { useKeepAliveActive } from "@/components/layout/keepAliveActive";
 import { SectionTitle } from "@/components/discovery/CoverCard";
+import { HorizontalScroller } from "@/components/discovery/HorizontalScroller";
 import { LocalMixCard } from "./LocalMixCard";
 
 /**
@@ -43,7 +44,7 @@ export function LocalMixSection(): React.JSX.Element | null {
 
   if (mixes.length < MIN_SHOWN_MIXES) return null;
   return (
-    <section className="mt-6 px-5" aria-label="为你整理">
+    <section className="@container mt-8 px-6" aria-label="为你整理">
       <SectionTitle
         title="为你整理"
         action={
@@ -59,7 +60,7 @@ export function LocalMixSection(): React.JSX.Element | null {
           </button>
         }
       />
-      <div className="grid grid-cols-[repeat(auto-fit,minmax(200px,1fr))] gap-4">
+      <HorizontalScroller variant="discovery">
         {mixes.map((mix) => (
           <LocalMixCard
             key={mix.key}
@@ -69,7 +70,7 @@ export function LocalMixSection(): React.JSX.Element | null {
             onOpen={() => void navigate({ to: "/mix/$key", params: { key: mix.key } })}
           />
         ))}
-      </div>
+      </HorizontalScroller>
     </section>
   );
 }

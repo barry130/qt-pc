@@ -27,13 +27,13 @@ import { IconButton } from "@/components/common/IconButton";
 /** 铺底：放大 125% 的封面 + 往页面底色过渡的渐变。裁切落在这一层。 */
 export function HeroBackdrop(props: { src: string }): React.JSX.Element {
   return (
-    <div className="absolute inset-0 overflow-hidden">
+    <div className="absolute inset-0 overflow-hidden codex:hidden">
       <img
         src={props.src}
         alt=""
         aria-hidden
         draggable={false}
-        className="absolute inset-0 h-full w-full scale-125 select-none object-cover opacity-45 blur-3xl saturate-150"
+        className="absolute inset-0 h-full w-full scale-125 select-none object-cover opacity-25 blur-3xl"
       />
       <div className="absolute inset-0 bg-gradient-to-b from-background/10 to-[color:var(--page-fade)]" />
     </div>
@@ -56,7 +56,7 @@ export function HeroCover(props: {
   return (
     <div
       className={cn(
-        "shrink-0 overflow-hidden rounded-2xl bg-secondary shadow-surface ring-1 ring-border",
+        "shrink-0 overflow-hidden rounded-xl bg-secondary shadow-surface ring-1 ring-border/60 codex:rounded-lg codex:shadow-none",
         size === "lg" ? "h-44 w-44" : "h-36 w-36",
       )}
     >
@@ -84,7 +84,7 @@ export function HeroEyebrow(props: {
   return (
     <p
       className={cn(
-        "text-2xs font-medium uppercase tracking-[0.2em] text-muted-foreground",
+        "text-2xs font-medium tracking-wide text-muted-foreground",
         props.className,
       )}
     >
@@ -99,7 +99,7 @@ export function HeroTitle(props: {
   className?: string;
 }): React.JSX.Element {
   return (
-    <h1 className={cn("mt-1 truncate text-2xl font-bold tracking-tight", props.className)}>
+    <h1 className={cn("mt-1 truncate text-2xl font-semibold tracking-tight", props.className)}>
       {props.children}
     </h1>
   );
@@ -135,7 +135,7 @@ export function HeroPlayButton(props: {
       variant="primary"
       size="lg"
       disabled={props.disabled}
-      className="h-9 w-9 rounded-lg shadow-lg shadow-primary/25"
+      className="h-9 w-9 rounded-lg shadow-surface"
       onClick={props.onClick}
     >
       <Icon className="h-4 w-4 fill-current" />

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
-import { BarChart3, ChevronRight, Disc3, FileMusic, Flame, PackageOpen, RefreshCw, Sparkles } from "lucide-react";
+import { BarChart3, ChevronRight, Disc3, PackageOpen, RefreshCw, Sparkles } from "lucide-react";
 import type { Chart, Playlist, Track } from "@/types";
 import { cn } from "@/lib/utils";
 import { formatPlayCount } from "@/lib/format";
@@ -23,11 +23,12 @@ import { TrackCard } from "./TrackCard";
 import { LocalMixSection } from "@/components/mine/LocalMixSection";
 import { EmptyState } from "@/components/common/EmptyState";
 import { NoticeBarHost } from "@/components/notice/qt-NoticeBar";
+import { DiscoveryShortcuts } from "./DiscoveryShortcuts";
 
 /**
  * 首页 / 发现（路由 /，DESIGN §5.2 / §5.3）。
  *
- * 布局自上而下：Hero（当前音源 + 快捷入口）→ 榜单精选（卡片列数随内容区实测宽度
+ * 布局自上而下：发现音乐封面卡片（快捷入口与播放控制）→ 榜单精选（卡片列数随内容区实测宽度
  * 自适应，封面 + 前三首）→ 新歌速递（横向歌曲卡）→ 推荐歌单（横向封面卡）。
  * 后两个区块同为一行横向滚动、条数一致（HOME_ROW_COUNT）：一上一下两个行，
  * 一行满一行空会被读成「数据没加载完」，同口径才像同一套版式。
@@ -61,29 +62,6 @@ const SPOTLIGHT_FETCH = SPOTLIGHT_MAX_COLS * SPOTLIGHT_ROWS;
  */
 const HOME_ROW_COUNT = 20;
 
-const QUICK_LINKS = [
-  {
-    label: "每日新歌",
-    to: "/daily",
-    icon: Sparkles,
-  },
-  {
-    label: "歌单广场",
-    to: "/playlists",
-    icon: Disc3,
-  },
-  {
-    label: "热门榜单",
-    to: "/charts",
-    icon: Flame,
-  },
-  {
-    label: "本地音乐",
-    to: "/library",
-    icon: FileMusic,
-  },
-] as const;
-
 export function DiscoverPage(): React.JSX.Element {
   const navigate = useNavigate();
   const activeSourceId = useMusicSourceStore((s) => s.activeSourceId);
@@ -108,12 +86,6 @@ export function DiscoverPage(): React.JSX.Element {
   const showPlaylists = useSourceSupports(activeSourceId, "playlists");
   // 热门榜单区块跟随当前音源（getCharts(activeSourceId)），按当前源判断
   const showCharts = useSourceSupports(activeSourceId, "charts");
-  const quickLinks = QUICK_LINKS.filter((item) => {
-    if (item.to === "/daily") return showLatest;
-    if (item.to === "/playlists") return showPlaylists;
-    if (item.to === "/charts") return showCharts;
-    return true;
-  });
 
   // 注册表世代：装/卸/换数据包后 +1。本页是 keep-alive 常驻页，effect 依赖
   // 只有 activeSourceId 的话，卸载包后旧榜单/歌单/新歌会一直残留（id 没变、
@@ -292,37 +264,17 @@ export function DiscoverPage(): React.JSX.Element {
     activeSourceId === "local" ? "本地音乐" : activeSourceLabel;
 
   return (
-    <div className="h-full min-w-0 overflow-y-auto pb-6">
+    <div className="h-full min-w-0 overflow-y-auto pb-8 codex:mx-auto codex:max-w-[1440px]">
       {/* 首页通告栏（后端 display & 2）：没通告时组件自己返回 null，不留空白 */}
       <NoticeBarHost />
-      {/* Hero：当前音源 + 快捷入口 */}
-      <section className="px-5 pt-5">
-        <div className="rounded-2xl border border-border bg-gradient-to-br from-primary/10 via-primary/5 to-transparent p-6">
-          <h1 className="text-2xl font-bold">发现音乐</h1>
-          <p className="mt-2 text-sm text-muted-foreground">
-            当前音源：{sourceLabel}
-          </p>
-          <div className="mt-4 flex flex-wrap gap-2">
-            {quickLinks.map((item) => (
-              <button
-                key={item.to}
-                type="button"
-                onClick={() => void navigate({ to: item.to })}
-                className="flex items-center gap-1.5 rounded-full border border-border bg-card/60 px-3.5 py-2 text-xs font-medium transition-colors hover:bg-accent hover:text-accent-foreground"
-              >
-                <item.icon className="h-3.5 w-3.5" />
-                {item.label}
-              </button>
-            ))}
-          </div>
-        </div>
-      </section>
+      <DiscoveryShortcuts sourceLabel={sourceLabel} songs={songs} playlists={playlists} charts={charts}
+        showLatest={showLatest} showPlaylists={showPlaylists} showCharts={showCharts} />
 
       {/* 未装播放包引导（引擎正常、只缺播放包时才显示）：数据功能不受影响，
           只是在线试听需要播放音源包（应用不内置，需自行安装）；
           引擎 error 的数据面不可用引导卡在上面单独一张 */}
       {enginePhase === "error" && (
-        <section className="mt-4 px-5">
+        <section className="mt-4 px-6">
           <div className="flex flex-wrap items-center gap-3 rounded-xl border border-border bg-card/70 px-4 py-3">
             <PackageOpen className="h-4 w-4 shrink-0 text-primary" />
             <div className="min-w-0 flex-1 text-xs leading-relaxed text-muted-foreground">
@@ -332,7 +284,7 @@ export function DiscoverPage(): React.JSX.Element {
         </section>
       )}
       {enginePhase !== "error" && playPackMissing && (
-        <section className="mt-4 px-5">
+        <section className="mt-4 px-6">
           <div className="flex flex-wrap items-center gap-3 rounded-xl border border-border bg-card/70 px-4 py-3">
             <PackageOpen className="h-4 w-4 shrink-0 text-primary" />
             <div className="min-w-0 flex-1 text-xs leading-relaxed text-muted-foreground">
@@ -359,7 +311,7 @@ export function DiscoverPage(): React.JSX.Element {
           比原来的横向封面行多给了一层信息，所以原来那条「热门榜单」行已经删掉，
           不再重复展示同一批榜单。 */}
       {showCharts && (
-      <section className="mt-6 px-5">
+      <section className="mt-8 px-6">
         <SectionTitle
           title="榜单精选"
           action={
@@ -413,7 +365,7 @@ export function DiscoverPage(): React.JSX.Element {
 
       {/* 新歌速递（跟随当前源；当前源无新歌流时整块隐藏） */}
       {showLatest && (
-      <section className="mt-6 px-5">
+      <section className="mt-8 px-6">
         <SectionTitle
           title="新歌速递"
           action={
@@ -445,7 +397,7 @@ export function DiscoverPage(): React.JSX.Element {
 
       {/* 推荐歌单（跟随当前源；当前源无歌单载体时整块隐藏） */}
       {showPlaylists && (
-      <section className="mt-6 px-5">
+      <section className="mt-8 px-6">
         <SectionTitle
           title="推荐歌单"
           action={

@@ -14,6 +14,7 @@ import { QueuePanel } from "@/components/player/QueuePanel";
 import { useFramelessWindow } from "@/hooks/useFramelessWindow";
 import { usePlaybackEvents } from "@/hooks/usePlaybackEvents";
 import { usePodcastAutoSubtitles } from "@/hooks/usePodcastAutoSubtitles";
+import { usePodcastProgress } from "@/hooks/usePodcastProgress";
 import { usePodcastSubtitleBroadcast } from "@/hooks/usePodcastSubtitleBroadcast";
 import { usePlaybackLyricBroadcast } from "@/hooks/usePlaybackLyricBroadcast";
 import { usePlayUrlBridge } from "@/hooks/usePlayUrlBridge";
@@ -53,10 +54,16 @@ import { FirstRunDisclaimer } from "@/components/common/FirstRunDisclaimer";
 import { usePageEnter } from "@/hooks/usePageEnter";
 import { useTransportKeys } from "@/hooks/useTransportKeys";
 import { useRadioRefill } from "@/hooks/useRadioRefill";
+import { useBroadcastPlayback } from "@/hooks/useBroadcastPlayback";
+import { useBroadcastStore } from "@/stores/broadcast";
+import { LiveCaptionsButton } from "@/components/player/LiveCaptionsButton";
+import { isPlaybackPage } from "@/lib/playback-page";
+import { BroadcastBar } from "@/components/player/BroadcastBar";
 import { useContextMenuGuard } from "@/hooks/useContextMenuGuard";
 import { ScreenReaderAnnouncer } from "@/components/layout/ScreenReaderAnnouncer";
 import { PageFallback } from "@/lib/lazyPage";
 import { usePlaylistFollow } from "@/hooks/usePlaylistFollow";
+import { cn } from "@/lib/utils";
 
 /**
  * 全局布局（DESIGN §5.1）：标题栏 + 侧边栏 + 内容区 + 播放条。
@@ -69,6 +76,7 @@ export function AppShell(): React.JSX.Element {
   useFramelessWindow();
   usePlaybackEvents();
   usePodcastAutoSubtitles();
+  usePodcastProgress();
   usePodcastSubtitleBroadcast();
   usePlaybackLyricBroadcast();
   // 引擎→前端取链桥：聚合/脚本方案覆盖引擎主导的换歌（自动切歌/随机/重取）
@@ -83,6 +91,7 @@ export function AppShell(): React.JSX.Element {
   useTransportKeys();
   // 私人 FM 补歌心跳（A7）：不依赖 FM 页可见，离页也照常按余量补歌
   useRadioRefill();
+  useBroadcastPlayback();
   usePlaylistFollow();
   // 右键守卫：没用处的区域不再弹浏览器原生菜单（输入框与划选文本仍放行）
   useContextMenuGuard();
@@ -122,7 +131,7 @@ export function AppShell(): React.JSX.Element {
     void loadSourceQualities();
   }, []);
 
-  const bgImage = useAppearanceStore((s) => s.preference.bgImage);
+  const bgImage = useAppearanceStore((s) => s.preference.uiTheme === "codex" ? "" : s.preference.bgImage);
   // 无封面 URL 的曲目（部分 wyy 曲 picUrl 为空）不渲染背景，避免退化成固定 --primary 色
   const playCoverUrl = usePlayerStore((s) =>
     s.state?.track?.picUrl ? qtresCoverUrl(s.state.track.picUrl) : null,
@@ -131,7 +140,8 @@ export function AppShell(): React.JSX.Element {
   const pathname = useLocation().pathname;
   // 非常驻路由的入场动画（常驻页由 display 切换自然重播，见 usePageEnter）
   const enterClass = usePageEnter(pathname);
-  const isPlayingPage = pathname === "/playing";
+  const isPlayingPage = isPlaybackPage(pathname);
+  const broadcastActive = useBroadcastStore(s => s.status.state !== "idle");
 
   // 切页后把焦点交给内容区（B7）：否则键盘用户切页时焦点还留在侧边栏那一条上，
   // Tab 会继续在侧边栏里走，想操作新页面得先按十几次。首次挂载不抢焦点。
@@ -306,54 +316,66 @@ export function AppShell(): React.JSX.Element {
         </div>
       )}
 
-      {isPlayingPage ? <PlayingBackground kind={playingBackgroundKind} background={playingBackground} /> : null}
+      {pathname === "/playing" || pathname === "/radio/playing" ? <PlayingBackground kind={playingBackgroundKind} background={playingBackground} /> : null}
 
-      {!isPlayingPage && <TitleBar />}
-
-      <div className="relative z-10 flex min-h-0 flex-1">
-        {!isPlayingPage && <Sidebar />}
-        <main
-          ref={mainRef}
-          // 可编程聚焦的落点（切页后焦点回到这里，见上面的 effect）；Tab 顺序不经过它
-          tabIndex={-1}
-          aria-label="主内容"
-          className="relative min-h-0 min-w-0 flex-1 overflow-hidden outline-none"
-        >
-          <div className="relative z-10 h-full">
-            {/* 内容区独立边界：页面崩掉不连累侧边栏/播放条，切路由会自动重试一次 */}
-            <ErrorBoundary label="内容区" resetKey={pathname}>
-              {/* 页面路由是懒加载的（见 lib/lazyPage）：这里给 Outlet 兜一层，
-                  否则首次进入未下载完的路由会同步挂起报错。常驻页各自在
-                  KeepAliveOutlet 内部有自己的兜底。 */}
-              <Suspense fallback={<PageFallback shape="detail" />}>
-                {/* 一级页面常驻缓存（切 tab 不再整页重载）；其余路由仍走 Outlet */}
-                <KeepAliveOutlet pathname={pathname} />
-                {!isKeepAlivePath(pathname) && (
-                  // 入场类名由 usePageEnter 一并带出 h-full（页面根节点普遍是 h-full/flex）
-                  <div className={enterClass}>
-                    <Outlet />
-                  </div>
-                )}
-              </Suspense>
-            </ErrorBoundary>
-          </div>
-          {/* 「回到顶部」浮层（用户 m05249）：统一挂在这里，十几处长列表不必逐个挂 ref。
-              位置固定在内容区右下角；播放队列是 main 的兄弟节点，面板展开时按钮
-              自动停在面板左侧，不会钻到面板底下。 */}
-          <ErrorBoundary label="回到顶部">
-            <ScrollTopLayer resetKey={pathname} />
-          </ErrorBoundary>
-        </main>
-        {!isPlayingPage && (
-          <ErrorBoundary label="播放队列">
-            <QueuePanel />
-          </ErrorBoundary>
+      <div
+        className={cn(
+          "relative flex min-h-0 flex-1 flex-col",
+          !isPlayingPage && "codex:grid codex:grid-cols-[auto_minmax(0,1fr)_auto] codex:grid-rows-[auto_minmax(0,1fr)_auto]",
         )}
-      </div>
+      >
+        {!isPlayingPage && <TitleBar />}
 
-      <ErrorBoundary label="播放条">
-        <PlayerBar />
-      </ErrorBoundary>
+        <div className={cn("relative z-10 flex min-h-0 flex-1", !isPlayingPage && "codex:contents")}>
+          {!isPlayingPage && <Sidebar />}
+          <main
+            ref={mainRef}
+            // 可编程聚焦的落点（切页后焦点回到这里，见上面的 effect）；Tab 顺序不经过它
+            tabIndex={-1}
+            aria-label="主内容"
+            className="@container/workspace relative min-h-0 min-w-0 flex-1 overflow-hidden outline-none codex:col-start-2 codex:row-start-2"
+          >
+            <div className="relative z-10 h-full">
+              {/* 内容区独立边界：页面崩掉不连累侧边栏/播放条，切路由会自动重试一次 */}
+              <ErrorBoundary label="内容区" resetKey={pathname}>
+                {/* 页面路由是懒加载的（见 lib/lazyPage）：这里给 Outlet 兜一层，
+                    否则首次进入未下载完的路由会同步挂起报错。常驻页各自在
+                    KeepAliveOutlet 内部有自己的兜底。 */}
+                <Suspense fallback={<PageFallback shape="detail" />}>
+                  {/* 一级页面常驻缓存（切 tab 不再整页重载）；其余路由仍走 Outlet */}
+                  <KeepAliveOutlet pathname={pathname} />
+                  {!isKeepAlivePath(pathname) && (
+                    // 入场类名由 usePageEnter 一并带出 h-full（页面根节点普遍是 h-full/flex）
+                    <div className={enterClass}>
+                      <Outlet />
+                    </div>
+                  )}
+                </Suspense>
+              </ErrorBoundary>
+            </div>
+            {/* 「回到顶部」浮层（用户 m05249）：统一挂在这里，十几处长列表不必逐个挂 ref。
+                位置固定在内容区右下角；播放队列是 main 的兄弟节点，面板展开时按钮
+                自动停在面板左侧，不会钻到面板底下。 */}
+            <ErrorBoundary label="回到顶部">
+              <ScrollTopLayer resetKey={pathname} />
+            </ErrorBoundary>
+          </main>
+          {!isPlayingPage && (
+            <div className="contents codex:col-start-3 codex:row-start-2 codex:block codex:min-h-0 codex:min-w-0">
+              <ErrorBoundary label="播放队列">
+                <QueuePanel />
+              </ErrorBoundary>
+            </div>
+          )}
+        </div>
+
+        <div className={cn("@container/player-dock relative z-20 shrink-0", !isPlayingPage && "codex:col-start-2 codex:col-span-2 codex:row-start-3")}>
+          <ErrorBoundary label="播放条">
+            {/* FM 放的是歌：与普通播放页一样保留底部播放条（进度、音量、音质、投屏、桌面歌词…） */}
+            {pathname === "/broadcast/playing" ? null : broadcastActive ? <BroadcastBar /> : <PlayerBar />}
+          </ErrorBoundary>
+        </div>
+      </div>
 
       {/* 读屏播报：切歌 / 暂停时把当前曲目说出来（视觉上不可见，只在读屏里响） */}
       <ScreenReaderAnnouncer />
@@ -365,6 +387,7 @@ export function AppShell(): React.JSX.Element {
       </ErrorBoundary>
 
       <ErrorBoundary label="对话框">
+        <LiveCaptionsButton trigger={false} />
         {/* 首次启动的免责声明 / 开源通知（装完第一次启动弹一次）。
             层内最先挂，且自身用 z-[60] 高过其他 z-50 弹窗，两重保险都留着 */}
         {/* 命令面板（Ctrl/Cmd+K）：页面 / 设置 / 播放操作 / 搜索的统一入口 */}

@@ -1,6 +1,7 @@
 import { memo, useRef, useState } from "react";
 import { Check, ImagePlus, PanelsTopLeft } from "lucide-react";
 import { Popover } from "@/components/common/Popover";
+import { Button, buttonClass, CONTROL_TRACK } from "@/components/ui/button";
 import { PLAYING_STYLES, usePlayingStyleStore } from "@/stores/playingStyle";
 import { cn } from "@/lib/utils";
 import { PLAYING_BACKGROUNDS, readPlayingBackgroundImage, type PlayingBackgroundKind } from "@/lib/playing-background";
@@ -65,7 +66,7 @@ export const PlayingStyleControl = memo(function PlayingStyleControl(): React.JS
             onMouseDown={(event) => event.stopPropagation()}
             onDoubleClick={(event) => event.stopPropagation()}
             onClick={t.toggle}
-            className="flex h-8 items-center gap-1.5 rounded-full px-3 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+            className={buttonClass({ variant: "ghost" })}
           >
             <PanelsTopLeft className="h-4 w-4" aria-hidden />
             风格
@@ -81,23 +82,20 @@ export const PlayingStyleControl = memo(function PlayingStyleControl(): React.JS
             className="qt-style-panel absolute right-0 top-full z-30 mt-2 rounded-xl border border-border bg-popover p-3 text-popover-foreground shadow-raised"
           >
             <p className="mb-3 text-sm font-medium">播放页风格</p>
-            <div className="grid grid-cols-2 gap-2">
+            <div className={cn("grid grid-cols-2 gap-1", CONTROL_TRACK)}>
               {PLAYING_STYLES.map((item) => (
-                <button
+                <Button
                   key={item.id}
-                  type="button"
+                  variant="choice"
+                  selected={style === item.id}
                   aria-label={item.label}
-                  aria-pressed={style === item.id}
                   autoFocus={style === item.id}
                   onClick={() => {
                     void select(item.id);
                     close();
                     triggerRef.current?.focus();
                   }}
-                  className={cn(
-                    "rounded-lg border p-1.5 text-left transition-colors duration-fast hover:bg-accent",
-                    style === item.id ? "border-primary bg-primary/10" : "border-border",
-                  )}
+                  className="block h-auto p-1.5"
                 >
                   <span className={`qt-style-preview qt-style-preview-${item.id}`} aria-hidden>
                     {item.id === "classic" ? (
@@ -115,7 +113,7 @@ export const PlayingStyleControl = memo(function PlayingStyleControl(): React.JS
                     {style === item.id ? <Check className="h-3.5 w-3.5 text-primary" aria-hidden /> : null}
                   </span>
                   <span className="mt-1 block text-2xs leading-relaxed text-muted-foreground">{item.description}</span>
-                </button>
+                </Button>
               ))}
             </div>
             <div role="group" aria-label="播放页背景" className="mt-3 border-t border-border pt-3">
@@ -125,22 +123,22 @@ export const PlayingStyleControl = memo(function PlayingStyleControl(): React.JS
               </div>
               <div className="flex gap-2">
                 {PLAYING_BACKGROUNDS.map((item) => (
-                  <button key={item.id} type="button" title={item.label} aria-label={item.label}
-                    aria-pressed={background.kind === item.id} disabled={readingImage}
+                  <Button key={item.id} variant="choice" selected={background.kind === item.id} title={item.label} aria-label={item.label}
+                    disabled={readingImage}
                     onClick={() => chooseBackground(item.id)}
-                    className={cn("qt-background-swatch", `qt-background-swatch-${item.id}`)}>
+                    className={cn("qt-background-swatch p-0", `qt-background-swatch-${item.id}`)}>
                     {item.id === "image" ? background.image ? <img src={background.image} alt="" /> : <ImagePlus className="h-4 w-4" aria-hidden /> : null}
                     {background.kind === item.id ? <Check className="qt-background-check h-3.5 w-3.5" aria-hidden /> : null}
-                  </button>
+                  </Button>
                 ))}
               </div>
               {background.image ? (
                 <div className="mt-2 flex justify-end gap-3 text-2xs text-muted-foreground">
-                  <button type="button" disabled={readingImage} onClick={() => inputRef.current?.click()} className="rounded hover:text-foreground">更换图片</button>
-                  <button type="button" disabled={readingImage} onClick={() => {
+                  <Button variant="ghost" size="xs" disabled={readingImage} onClick={() => inputRef.current?.click()}>更换图片</Button>
+                  <Button variant="ghost" size="xs" disabled={readingImage} onClick={() => {
                     setImageError("");
                     void selectBackground({ kind: background.kind === "image" ? "auto" : background.kind, image: "" });
-                  }} className="rounded hover:text-foreground">移除图片</button>
+                  }}>移除图片</Button>
                 </div>
               ) : null}
               {readingImage ? <p role="status" className="mt-2 text-2xs text-muted-foreground">正在处理图片…</p> : null}
@@ -149,7 +147,7 @@ export const PlayingStyleControl = memo(function PlayingStyleControl(): React.JS
             {unsaved ? (
               <p role="status" className="mt-3 text-xs text-destructive">
                 选择已生效，但未能保存。
-                <button type="button" onClick={() => void retrySave()} className="ml-1 underline">重试</button>
+                <Button variant="link" onClick={() => void retrySave()} className="ml-1">重试</Button>
               </p>
             ) : <p className="mt-3 text-2xs text-muted-foreground">风格与背景可自由搭配，下次打开沿用。</p>}
           </div>

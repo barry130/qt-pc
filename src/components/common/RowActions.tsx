@@ -3,6 +3,7 @@ import { FolderOpen, Trash2 } from "lucide-react";
 import { errMsg } from "@/lib/utils";
 import { IconButton } from "./IconButton";
 import { Popover } from "./Popover";
+import { Button, buttonClass } from "@/components/ui/button";
 
 /**
  * 列表行内操作（本地曲库 / 下载管理共用）：定位文件 + 删除菜单。
@@ -19,22 +20,18 @@ function MenuItem(props: {
   danger?: boolean;
 }): React.JSX.Element {
   return (
-    <button
-      type="button"
+    <Button
+      variant={props.danger ? "danger" : "ghost"}
       role="menuitem"
       disabled={props.disabled}
       onClick={(e) => {
         e.stopPropagation();
         props.onClick();
       }}
-      className={`block w-full px-2 py-1.5 text-left text-xs transition-colors disabled:opacity-50 ${
-        props.danger
-          ? "text-destructive hover:bg-destructive/10"
-          : "hover:bg-secondary"
-      }`}
+      className="w-full justify-start"
     >
       {props.children}
-    </button>
+    </Button>
   );
 }
 
@@ -97,7 +94,7 @@ export function RowActions(props: {
                 e.stopPropagation();
                 void reveal();
               }}
-              className="rounded p-1 text-muted-foreground transition-colors hover:bg-background hover:text-foreground disabled:opacity-50"
+              className={buttonClass({ variant: "ghost", size: "xs", className: "w-[1.625rem] p-0" })}
             >
               <FolderOpen className="h-3.5 w-3.5" />
             </button>
@@ -114,7 +111,7 @@ export function RowActions(props: {
               t.toggle();
               setConfirming(false);
             }}
-            className="rounded p-1 text-muted-foreground transition-colors hover:bg-background hover:text-destructive disabled:opacity-50"
+            className={buttonClass({ variant: "ghost", size: "xs", className: "w-[1.625rem] p-0 hover:text-destructive" })}
           >
             <Trash2 className="h-3.5 w-3.5" />
           </button>

@@ -7,6 +7,7 @@ import { type DesktopLyricState, type DesktopLyricStylePatch } from "@/types";
 import { Segmented, SettingRow, Switch, cssToHex } from "../controls";
 import { getAllWindows } from "@tauri-apps/api/window";
 import { buttonClass } from "@/components/ui";
+import { Select } from "@/components/ui/form";
 
 export function DesktopLyricSection(): React.JSX.Element {
   const tr = useT();
@@ -79,10 +80,11 @@ export function DesktopLyricSection(): React.JSX.Element {
       </SettingRow>
 
       <SettingRow title={tr("settings.desktopLyric.font")}>
-        <select
+        <Select
           value={state.fontFamily}
           onChange={(e) => patch({ fontFamily: e.target.value })}
-          className="w-36 rounded-md border border-border bg-background px-2 py-1 text-xs"
+          wrapperClassName="w-40 max-w-full"
+          aria-label={tr("settings.desktopLyric.font")}
         >
           <option value="">{tr("settings.desktopLyric.fontSystemDefault")}</option>
           <option value="Microsoft YaHei">{tr("settings.desktopLyric.fontMicrosoftYaHei")}</option>
@@ -94,7 +96,7 @@ export function DesktopLyricSection(): React.JSX.Element {
           <option value="Arial">Arial</option>
           <option value="Georgia">Georgia</option>
           <option value="Consolas">Consolas</option>
-        </select>
+        </Select>
       </SettingRow>
       <SettingRow
         title={tr("settings.desktopLyric.fontSize", { size: state.fontSize })}

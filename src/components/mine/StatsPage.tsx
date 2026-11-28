@@ -12,6 +12,7 @@ import { IconButton } from "@/components/common/IconButton";
 import { ArtistAvatar } from "@/components/common/ArtistAvatar";
 import { SourceLogo } from "@/components/common/SourceLogo";
 import { SourceTag } from "@/components/common/SourceTag";
+import { Button, PageHeader } from "@/components/ui";
 import { useKeepAliveActive } from "@/components/layout/keepAliveActive";
 import { ListenReportDetail } from "./ListenReportDetail";
 import { ListenTrendSection } from "./ListenTrendSection";
@@ -71,21 +72,17 @@ export function StatsPage(): React.JSX.Element {
   const playTrack = (track: Track): void => { void play(track); };
 
   return (
-    <div className="h-full min-w-0 overflow-y-auto px-6 py-6">
-      <div className="mx-auto max-w-4xl">
-        <header className="flex flex-wrap items-end justify-between gap-3">
-          <div>
-            <p className="mb-1 text-xs text-muted-foreground">全部听歌记录</p>
-            <h1 className="text-2xl font-bold tracking-tight">听歌报告</h1>
-            <p className="mt-1 text-xs text-muted-foreground">把听过的歌，重新听一遍</p>
-          </div>
-          <div className="flex items-center gap-2">
-            <IconButton label="刷新听歌报告" variant="outline" size="md" disabled={loading} onClick={retry}><RefreshCw /></IconButton>
-            {!!data?.tracks.length && !error && <IconButton label="播放常听歌曲" variant="outline" size="md" onClick={() => void playQueue(data.tracks.map((item) => item.track), 0)}><Play /></IconButton>}
-          </div>
-        </header>
-
-        <details className="mt-4 rounded-lg border border-border/60 bg-card/60 px-3 py-2 text-xs text-muted-foreground">
+    <div className="h-full min-w-0 overflow-y-auto">
+      <PageHeader
+        title="听歌报告"
+        description="把听过的歌，重新听一遍"
+        actions={<>
+          <IconButton label="刷新听歌报告" variant="outline" size="md" disabled={loading} onClick={retry}><RefreshCw /></IconButton>
+          {!!data?.tracks.length && !error && <IconButton label="播放常听歌曲" variant="outline" size="md" onClick={() => void playQueue(data.tracks.map((item) => item.track), 0)}><Play /></IconButton>}
+        </>}
+      />
+      <div className="px-6 pb-6 pt-2">
+        <details className="rounded-lg border border-border/60 bg-card/60 px-3 py-2 text-xs text-muted-foreground">
           <summary className="w-fit cursor-pointer select-none"><Info className="mr-1 inline h-3.5 w-3.5 align-text-bottom" />统计说明</summary>
           <div className="mt-2 space-y-1.5 leading-relaxed">
             <p>时长按实际收听累计，未播完也计入；暂停、缓冲和拖动跳过的时间不计入。</p>
@@ -99,13 +96,13 @@ export function StatsPage(): React.JSX.Element {
         {loading ? <ReportSkeleton /> : error ? (
           <div role="alert" className="flex flex-col items-center gap-3 py-20 text-center">
             <p className="text-sm text-destructive">听歌报告读取失败：{error}</p>
-            <button type="button" className="rounded-md border border-border px-3 py-1.5 text-xs hover:bg-secondary" onClick={retry}>重试</button>
+            <Button onClick={retry}>重试</Button>
           </div>
         ) : empty ? (
           <div className="flex flex-col items-center gap-3 py-24 text-center">
             <span className="flex h-14 w-14 items-center justify-center rounded-full bg-secondary"><Music4 className="h-6 w-6 text-muted-foreground" /></span>
             <p className="text-sm text-muted-foreground">还没有听歌记录，去听几首歌再回来看。</p>
-            <button type="button" className="rounded-md bg-primary px-4 py-1.5 text-xs text-primary-foreground" onClick={() => void navigate({ to: "/" })}>去听歌</button>
+            <Button variant="primary" onClick={() => void navigate({ to: "/" })}>去听歌</Button>
           </div>
         ) : data && (
           <>
@@ -167,7 +164,7 @@ function trackEntry(item: PlayStatItem): ListenReportEntry {
 }
 
 function SectionTitle(props: { title: string; onOpen: () => void }): React.JSX.Element {
-  return <div className="mb-3 flex items-center justify-between gap-2"><h2 className="text-sm font-medium text-muted-foreground">{props.title}</h2><button type="button" className="flex items-center gap-0.5 text-xs text-primary hover:underline" aria-label={`查看全部${props.title}`} onClick={props.onOpen}>全部<ChevronRight className="h-3 w-3" /></button></div>;
+  return <div className="mb-3 flex items-center justify-between gap-2"><h2 className="text-sm font-medium text-muted-foreground">{props.title}</h2><Button variant="link" aria-label={`查看全部${props.title}`} onClick={props.onOpen}>全部<ChevronRight className="h-3 w-3" /></Button></div>;
 }
 
 function HeroStat(props: { label: string; value: string }): React.JSX.Element {

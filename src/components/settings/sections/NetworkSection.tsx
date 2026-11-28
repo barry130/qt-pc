@@ -4,6 +4,7 @@ import { errMsg } from "@/lib/utils";
 import * as ipc from "@/services/ipc";
 import { type NetConfigView, type NetTestResult } from "@/types";
 import { Segmented, SettingRow } from "../controls";
+import { Button } from "@/components/ui/button";
 
 // ---------- 网络设置（第二波：代理与单源超时） ----------
 
@@ -226,14 +227,14 @@ export function NetworkSection(): React.JSX.Element {
         description={tr("settings.network.test.description")}
       >
         <span className="flex w-full flex-col items-end gap-1">
-          <button
-            type="button"
+          <Button
+            variant="outline"
+            loading={testing}
             disabled={testing || !cfg}
             onClick={() => void runTest()}
-            className="rounded-md border border-border px-3 py-1 text-xs transition-colors hover:border-primary disabled:opacity-40"
           >
             {testing ? tr("settings.network.testing") : tr("settings.network.test")}
-          </button>
+          </Button>
           {testResult && (
             <p
               className={`text-xs ${

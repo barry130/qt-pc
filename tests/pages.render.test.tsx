@@ -54,10 +54,10 @@ describe("页面渲染冒烟", () => {
     expect(container.textContent).toContain("还没有扫描目录");
   });
 
-  it("我的歌单页：空态提示（已与收藏合并为一页）", async () => {
+  it("我的收藏页：空态提示（已与歌单合并为一页）", async () => {
     const { MyPlaylistsPage } = await import("@/components/mine/MyPlaylistsPage");
     const container = await renderAfterEffects(<MyPlaylistsPage />);
-    expect(container.textContent).toContain("我的歌单");
+    expect(container.textContent).toContain("我的收藏");
     // 歌单是唯一组织单位：建单 / 导入 / 收藏都在这一页；
     // 云端收藏改为进页自动拉取，没有手动同步按钮（MyPlaylistsPage 头注）
     expect(container.textContent).toContain("还没有歌单");
@@ -72,7 +72,7 @@ describe("页面渲染冒烟", () => {
     expect(container.textContent).toContain("常用");
     // 统计格与常用入口是登录与否都在的
     expect(container.textContent).toContain("本地歌曲");
-    expect(container.textContent).toContain("我的歌单");
+    expect(container.textContent).toContain("我的收藏");
   });
 
   it("最近播放页：空态提示", async () => {

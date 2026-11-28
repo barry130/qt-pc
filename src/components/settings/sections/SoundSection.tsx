@@ -8,6 +8,7 @@ import { PitchControls } from "@/components/player/PitchControl";
 import { usePitchSync } from "@/hooks/usePitchSync";
 import { usePlayerStore } from "@/stores/player";
 import { Segmented, SettingRow, Switch } from "../controls";
+import { Select } from "@/components/ui/form";
 
 /** 预设名在 lib/fx.ts 里是中文标识（下拉 value 必须与之一致），显示时再查词条 */
 const PRESET_KEYS: Record<string, MessageKey> = {
@@ -151,7 +152,7 @@ export function SoundSection(): React.JSX.Element {
             </p>
           </div>
           <div className="flex shrink-0 items-center gap-2">
-            <select
+            <Select
               value={activePreset?.name ?? "自定义"}
               disabled={!eq.enabled}
               aria-label={tr("settings.sound.eq.preset")}
@@ -159,7 +160,7 @@ export function SoundSection(): React.JSX.Element {
                 const preset = EQ_PRESETS.find((p) => p.name === e.target.value);
                 if (preset) pushEq({ ...eq, gainsDb: [...preset.gains] });
               }}
-              className="rounded-md border border-input bg-background px-2 py-1.5 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+              wrapperClassName="w-36"
             >
               {EQ_PRESETS.map((p) => (
                 <option key={p.name} value={p.name}>
@@ -169,7 +170,7 @@ export function SoundSection(): React.JSX.Element {
               {!activePreset && (
                 <option value="自定义">{tr("settings.sound.eq.custom")}</option>
               )}
-            </select>
+            </Select>
             <Switch
               checked={eq.enabled}
               onToggle={() => pushEq({ ...eq, enabled: !eq.enabled })}

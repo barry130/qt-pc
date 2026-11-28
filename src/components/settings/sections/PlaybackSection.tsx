@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
 import { SPEED_OPTIONS, speedLabel } from "@/lib/fx";
-import { GAPLESS_KEY } from "@/lib/storageKeys";
+import { GAPLESS_KEY, STARTUP_AUTOPLAY_KEY } from "@/lib/storageKeys";
 import { useT } from "@/lib/i18n";
 import { errMsg } from "@/lib/utils";
 import * as ipc from "@/services/ipc";
 import { SettingRow, Switch } from "../controls";
+import { Select } from "@/components/ui/form";
 
 export function PlaybackSection(): React.JSX.Element {
   const tr = useT();
@@ -12,18 +13,21 @@ export function PlaybackSection(): React.JSX.Element {
   const [current, setCurrent] = useState<string>("");
   const [speed, setSpeedState] = useState(1);
   const [gapless, setGaplessState] = useState(false);
+  const [startupAutoplay, setStartupAutoplay] = useState(false);
   const [localFirst, setLocalFirstState] = useState(true);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async (): Promise<void> => {
     try {
-      const [list, snap, savedGapless, savedLocalFirst] = await Promise.all([
+      const [list, snap, savedGapless, savedLocalFirst, savedStartupAutoplay] = await Promise.all([
         ipc.listOutputDevices(),
         ipc.getPlaybackState(),
         ipc.getSetting(GAPLESS_KEY),
         ipc.getLocalFirst().catch(() => true),
+        ipc.getSetting(STARTUP_AUTOPLAY_KEY),
       ]);
+      setStartupAutoplay(savedStartupAutoplay === "true");
       setGaplessState(savedGapless === "true");
       setLocalFirstState(savedLocalFirst);
       setDevices(list);
@@ -31,6 +35,8 @@ export function PlaybackSection(): React.JSX.Element {
       if (snap?.speed) setSpeedState(snap.speed);
     } catch (err) {
       setError(errMsg(err));
+    } finally {
+      setBusy(false);
     }
   }, []);
 
@@ -58,6 +64,19 @@ export function PlaybackSection(): React.JSX.Element {
     try {
       await ipc.setGapless(!gapless);
       setGaplessState(!gapless);
+    } catch (err) {
+      setError(errMsg(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const chooseStartupAutoplay = async (): Promise<void> => {
+    setBusy(true);
+    setError(null);
+    try {
+      await ipc.setSetting(STARTUP_AUTOPLAY_KEY, String(!startupAutoplay));
+      setStartupAutoplay(!startupAutoplay);
     } catch (err) {
       setError(errMsg(err));
     } finally {
@@ -94,14 +113,20 @@ export function PlaybackSection(): React.JSX.Element {
   return (
     <div className="max-w-4xl divide-y divide-border">
       <SettingRow
+        title={tr("settings.playback.startupAutoplay.title")}
+        description={tr("settings.playback.startupAutoplay.desc")}
+      >
+        <Switch checked={startupAutoplay} disabled={busy} onToggle={() => void chooseStartupAutoplay()} />
+      </SettingRow>
+      <SettingRow
         title={tr("settings.playback.outputDevice.title")}
         description={tr("settings.playback.outputDevice.desc")}
       >
-        <select
+        <Select
           value={current}
           disabled={busy}
           onChange={(e) => void choose(e.target.value)}
-          className="max-w-52 rounded-md border border-input bg-background px-2 py-1.5 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+          wrapperClassName="w-52 max-w-full"
           aria-label={tr("settings.playback.outputDevice.title")}
         >
           <option value="">{tr("settings.playback.outputDevice.followSystem")}</option>
@@ -110,7 +135,7 @@ export function PlaybackSection(): React.JSX.Element {
               {d}
             </option>
           ))}
-        </select>
+        </Select>
       </SettingRow>
       {/* 默认播放音质已改为按平台独立设置（音源平台管理页），此处不再有全局入口 */}
       <SettingRow
@@ -133,19 +158,19 @@ export function PlaybackSection(): React.JSX.Element {
         title={tr("settings.playback.speed.title")}
         description={tr("settings.playback.speed.desc", { speed: speedLabel(speed) })}
       >
-        <select
+        <Select
           value={speed}
           disabled={busy}
           aria-label={tr("settings.playback.speed.title")}
           onChange={(e) => void chooseSpeed(Number(e.target.value))}
-          className="rounded-md border border-input bg-background px-2 py-1.5 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+          wrapperClassName="w-28"
         >
           {SPEED_OPTIONS.map((v) => (
             <option key={v} value={v}>
               {speedLabel(v)}
             </option>
           ))}
-        </select>
+        </Select>
       </SettingRow>
       {error && <p className="py-2 text-xs text-destructive">{error}</p>}
     </div>

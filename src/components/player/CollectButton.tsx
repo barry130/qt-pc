@@ -19,8 +19,8 @@ import { useT } from "@/lib/i18n";
  * 查重口径、新建歌单、勾选状态只存在一份实现，两边不可能漂移。
  * 这里只负责播放条特有的圆形按钮外观、定位，以及「曲目切换就收起」。
  */
-export function CollectButton(props: { track: Track | null }): React.JSX.Element {
-  const { track } = props;
+export function CollectButton(props: { track: Track | null; large?: boolean }): React.JSX.Element {
+  const { track, large = false } = props;
   const tr = useT();
   const [open, setOpen] = useState(false);
   const version = useFavoritesStore((s) => s.version);
@@ -64,12 +64,14 @@ export function CollectButton(props: { track: Track | null }): React.JSX.Element
           disabled={!track}
           onClick={t.toggle}
           className={[
-            "flex h-8 w-8 items-center justify-center rounded-full transition-colors hover:bg-secondary/50",
+            large
+              ? "flex h-11 w-11 items-center justify-center rounded-full border border-border/60 bg-background/40 backdrop-blur transition-colors hover:bg-secondary/70"
+              : "flex h-8 w-8 items-center justify-center rounded-full transition-colors hover:bg-secondary/50",
             liked ? "text-primary" : "text-foreground/80",
             !track && "cursor-not-allowed opacity-40",
           ].join(" ")}
         >
-          <Heart className={liked ? "h-4 w-4 fill-current" : "h-4 w-4"} />
+          <Heart className={[large ? "h-5 w-5" : "h-4 w-4", liked ? "fill-current" : ""].join(" ")} />
         </button>
       )}
     >

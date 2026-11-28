@@ -2,7 +2,9 @@ import { useCallback, useEffect, useState } from "react";
 import { useT } from "@/lib/i18n";
 import { errMsg } from "@/lib/utils";
 import * as ipc from "@/services/ipc";
-import { SettingRow, Switch } from "../controls";
+import { Segmented, SettingRow, Switch } from "../controls";
+import { Select } from "@/components/ui/form";
+import { Button } from "@/components/ui/button";
 
 /** 可选的同时下载数（用户 2026-11-14：只保留 1、2）。Rust 侧仍接受 1-6
  * （download::MIN/MAX_CONCURRENCY，后台钳制不受影响）；老配置存了 3-6 的
@@ -155,29 +157,27 @@ export function DownloadSection(): React.JSX.Element {
         title={tr("settings.download.dir.title")}
         description={tr("settings.download.dir.description")}
       >
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center justify-end gap-2">
           <span
             className="max-w-52 truncate rounded border border-input bg-background px-2 py-1.5 text-xs text-muted-foreground"
             title={dir}
           >
             {dir || "…"}
           </span>
-          <button
-            type="button"
+          <Button
+            variant="outline"
             onClick={() => void choose()}
             disabled={busy}
-            className="rounded-md border border-border px-3 py-1.5 text-xs transition-colors hover:bg-accent disabled:opacity-50"
           >
             {tr("common.changeLocation")}
-          </button>
-          <button
-            type="button"
+          </Button>
+          <Button
+            variant="ghost"
             onClick={() => void reset()}
             disabled={busy}
-            className="rounded-md border border-border px-3 py-1.5 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50"
           >
             {tr("common.restoreDefault")}
-          </button>
+          </Button>
         </div>
       </SettingRow>
       {/* 默认下载音质已改为按平台独立设置（音源平台管理页），此处不再有全局入口 */}
@@ -185,16 +185,16 @@ export function DownloadSection(): React.JSX.Element {
         title={tr("settings.download.nameFormat.title")}
         description={tr("settings.download.nameFormat.description")}
       >
-        <select
+        <Select
           value={nameFormat}
           disabled={busy}
           aria-label={tr("settings.download.nameFormat.title")}
           onChange={(e) => void chooseNameFormat(e.target.value as "artist" | "song")}
-          className="rounded-md border border-input bg-background px-2 py-1.5 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+          wrapperClassName="w-40 max-w-full"
         >
           <option value="artist">{tr("settings.download.nameFormat.artistFirst")}</option>
           <option value="song">{tr("settings.download.nameFormat.songFirst")}</option>
-        </select>
+        </Select>
       </SettingRow>
       <SettingRow
         title={tr("settings.download.saveCover.title")}
@@ -220,48 +220,31 @@ export function DownloadSection(): React.JSX.Element {
         title={tr("settings.download.storage.title")}
         description={tr("settings.download.storage.description")}
       >
-        <select
+        <Select
           value={storage}
           disabled={busy}
           aria-label={tr("settings.download.storage.title")}
           onChange={(e) => void chooseStorage(e.target.value as ipc.DownloadStorageMode)}
-          className="rounded-md border border-input bg-background px-2 py-1.5 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+          wrapperClassName="w-40 max-w-full"
         >
           <option value="embed">{tr("settings.download.storage.embed")}</option>
           <option value="sidecar">{tr("settings.download.storage.sidecar")}</option>
-        </select>
+        </Select>
       </SettingRow>
       <SettingRow
         title={tr("settings.download.concurrency.title")}
         description={tr("settings.download.concurrency.description")}
       >
-        <div className="flex items-center gap-2">
-          {/* 存量值是 3-6 的老配置：追加为当前值按钮（active），显示与实际
-              存储保持一致，不悄悄改用户的值；点 1/2 即切换。 */}
-          {(CONCURRENCY_CHOICES.includes(concurrency)
+        <Segmented
+          value={concurrency}
+          disabled={busy}
+          label={tr("settings.download.concurrency.title")}
+          options={(CONCURRENCY_CHOICES.includes(concurrency)
             ? CONCURRENCY_CHOICES
             : [...CONCURRENCY_CHOICES, concurrency]
-          ).map((n) => {
-            const active = concurrency === n;
-            return (
-              <button
-                key={n}
-                type="button"
-                onClick={() => chooseConcurrency(n)}
-                disabled={busy}
-                aria-label={tr("settings.download.concurrency.ariaSet", { n })}
-                aria-pressed={active}
-                className={
-                  active
-                    ? "rounded-md border border-primary bg-primary/10 px-3 py-1.5 text-xs font-medium text-primary transition-colors disabled:opacity-50"
-                    : "rounded-md border border-border px-3 py-1.5 text-xs transition-colors hover:bg-accent disabled:opacity-50"
-                }
-              >
-                {String(n)}
-              </button>
-            );
-          })}
-        </div>
+          ).map((count) => ({ value: count, label: String(count), title: tr("settings.download.concurrency.ariaSet", { n: count }) }))}
+          onChange={chooseConcurrency}
+        />
       </SettingRow>
       {error && <p className="py-2 text-xs text-destructive">{error}</p>}
     </div>

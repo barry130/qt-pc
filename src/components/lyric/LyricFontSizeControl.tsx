@@ -8,6 +8,7 @@ import {
   type LyricFontSize,
 } from "@/hooks/useLyricFontSize";
 import { Popover } from "@/components/common/Popover";
+import { Button } from "@/components/ui";
 import { cn } from "@/lib/utils";
 
 /**
@@ -28,23 +29,19 @@ export function LyricFontSizeControl(props: {
     <Popover
       className={cn("relative", className)}
       trigger={(t) => (
-        <button
-          type="button"
+        <Button
+          variant="ghost"
           data-testid="lyric-font-size-toggle"
           aria-label="歌词字号"
           aria-expanded={t.open}
           title="歌词字号（调大调小歌词文字）"
           onClick={t.toggle}
-          className={cn(
-            "flex items-center gap-1 rounded-md px-2 py-1 text-xs transition-colors",
-            "text-foreground/80 hover:bg-foreground/10",
-            changed && "text-lyric-highlight",
-          )}
+          className={cn("px-2 text-foreground/80", changed && "text-lyric-highlight")}
         >
           <span className="tabular-nums">
             {changed ? `字号 ${size.px}` : "字号"}
           </span>
-        </button>
+        </Button>
       )}
     >
       {() => (
@@ -75,39 +72,39 @@ export function LyricFontSizeControl(props: {
           />
 
           <div className="mt-1 flex items-center justify-between gap-1">
-            <button
-              type="button"
+            <Button
+              variant="ghost"
+              size="xs"
               data-testid="lyric-font-size-minus"
               aria-label="缩小歌词字号"
               disabled={size.px <= LYRIC_FONT_SIZE_MIN}
               onClick={() => size.bump(-LYRIC_FONT_SIZE_STEP)}
-              className="flex items-center gap-1 rounded px-2 py-0.5 text-xs text-foreground/80 hover:bg-foreground/10 disabled:opacity-40"
             >
               <Minus size={12} />
               变小
-            </button>
-            <button
-              type="button"
+            </Button>
+            <Button
+              variant="ghost"
+              size="xs"
               data-testid="lyric-font-size-plus"
               aria-label="放大歌词字号"
               disabled={size.px >= LYRIC_FONT_SIZE_MAX}
               onClick={() => size.bump(LYRIC_FONT_SIZE_STEP)}
-              className="flex items-center gap-1 rounded px-2 py-0.5 text-xs text-foreground/80 hover:bg-foreground/10 disabled:opacity-40"
             >
               <Plus size={12} />
               变大
-            </button>
-            <button
-              type="button"
+            </Button>
+            <Button
+              variant="ghost"
+              size="xs"
               data-testid="lyric-font-size-reset"
               aria-label="重置歌词字号"
               title={`重置为 ${LYRIC_FONT_SIZE_DEFAULT}px`}
               onClick={() => size.reset()}
-              className="flex items-center gap-1 rounded px-2 py-0.5 text-xs text-foreground/80 hover:bg-foreground/10"
             >
               <RotateCcw size={12} />
               重置
-            </button>
+            </Button>
           </div>
 
           <p className="mt-2 text-2xs leading-snug text-muted-foreground">

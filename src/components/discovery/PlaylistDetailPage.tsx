@@ -486,7 +486,7 @@ function PlaylistDetailContent(props: PlaylistDetailPageProps): React.JSX.Elemen
             ) : null}
           </div>
           <div className="flex min-w-0 flex-1 flex-col justify-end pb-1">
-            <HeroEyebrow>{isLocal ? "我的歌单" : isChart ? "榜单" : "歌单"}</HeroEyebrow>
+            <HeroEyebrow>{isLocal ? tr("nav.myPlaylists") : isChart ? "榜单" : "歌单"}</HeroEyebrow>
             <h1 className="mt-1 truncate text-2xl font-bold tracking-tight">
               {name || fallbackTitle}
             </h1>

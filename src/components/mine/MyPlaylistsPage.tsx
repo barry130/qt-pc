@@ -21,7 +21,7 @@ import { IconButton } from "@/components/common/IconButton";
 import { useKeepAliveActive } from "@/components/layout/keepAliveActive";
 import { useDismissOnOutside } from "@/hooks/useDismissOnOutside";
 
-import { EmptyState, RowsSkeleton } from "@/components/ui";
+import { EmptyState, PageHeader, RowsSkeleton } from "@/components/ui";
 /**
  * 我的歌单（路由 /my/playlists，DESIGN §5.3）——「我的歌单」与「收藏」已合成一页。
  *
@@ -238,12 +238,12 @@ export function MyPlaylistsPage(): React.JSX.Element {
 
   return (
     <div className="flex h-full min-w-0 flex-col">
-      <div className="border-b border-border px-4 py-3">
-        <h1 className="text-xl font-bold tracking-tight">我的歌单</h1>
-        <p className="mt-1 text-xs text-muted-foreground">
-          共 {local.length} 个本地歌单 · {online.length} 个在线歌单
-        </p>
-        <div className="mt-2 flex gap-2">
+      <PageHeader
+        title={tr("nav.myPlaylists")}
+        description={`共 ${local.length} 个本地歌单 · ${online.length} 个在线歌单`}
+        className="border-b border-border/70"
+      >
+        <div className="flex gap-2">
           <input
             value={name}
             onChange={(e) => setName(e.target.value)}
@@ -282,16 +282,16 @@ export function MyPlaylistsPage(): React.JSX.Element {
             <SlidersHorizontal />
           </IconButton>
         </div>
-      </div>
+      </PageHeader>
 
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      <div className="min-h-0 flex-1 overflow-y-auto pb-6 pt-2">
         {error && (
           <div className="p-6 text-center text-sm text-destructive">
             操作失败：{error}
           </div>
         )}
         {loading ? (
-          <RowsSkeleton rows={6} />
+          <RowsSkeleton rows={6} className="px-2" />
         ) : !error && list.length === 0 ? (
           <EmptyState title="还没有歌单。可以新建一个，或点上方「导入」粘贴分享链接， 也可以在歌单详情页点「收藏」" />
         ) : (
@@ -390,12 +390,12 @@ function Group(props: {
   const sourceLabel = useSourceLabelFn();
   return (
     <div className="pb-2">
-      <h2 className="px-4 pb-1 pt-3 text-xs text-muted-foreground">
+      <h2 className="px-6 pb-2 pt-3 text-xs text-muted-foreground">
         {props.title}
       </h2>
       {/* 空分组也保留标题与引导：另一组有内容时，这组空着要说得清为什么 */}
       {props.items.length === 0 ? (
-        <p className="px-4 py-2 text-xs text-muted-foreground">{props.emptyHint}</p>
+        <p className="px-6 py-2 text-xs text-muted-foreground">{props.emptyHint}</p>
       ) : (
         <ul>
         {props.items.map((p) => {
@@ -403,7 +403,7 @@ function Group(props: {
           return (
             <li
               key={`${p.platform}:${p.pid}`}
-              className="flex items-center gap-3 border-b border-border/50 px-4 py-2"
+            className="flex items-center gap-3 border-b border-border/50 px-6 py-2"
             >
               <PlaylistCoverImage p={p} />
 

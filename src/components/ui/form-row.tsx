@@ -26,15 +26,15 @@ export function FormRow(props: {
   return (
     <div
       className={cn(
-        "flex justify-between gap-6 py-3",
+        "flex justify-between gap-6 py-3 codex:py-4",
         props.align === "start" ? "items-start" : "items-center",
         props.className,
       )}
     >
       <div className="min-w-0 flex-1">
-        <p className="text-sm">{props.title}</p>
+        <p className="text-sm codex:font-medium">{props.title}</p>
         {props.description !== undefined && (
-          <p className="mt-0.5 text-xs text-muted-foreground">{props.description}</p>
+          <p className="mt-1 text-xs leading-relaxed text-muted-foreground">{props.description}</p>
         )}
       </div>
       {/* 右侧封顶 60%：否则长内容（如方案单选列表）会把左列压到一字一行 */}

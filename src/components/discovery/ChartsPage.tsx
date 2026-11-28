@@ -9,7 +9,7 @@ import { usePlayerStore } from "@/stores/player";
 import { useSourceLabel, useSourceRegistryStore } from "@/stores/sourceRegistry";
 import { ChartSpotlightCard, SPOTLIGHT_TRACKS, useSpotlightColumns } from "./ChartSpotlight";
 
-import { EmptyState, GridSkeleton } from "@/components/ui";
+import { EmptyState, GridSkeleton, PageHeader } from "@/components/ui";
 /**
  * 排行榜（路由 /charts，DESIGN §5.2）。
  *
@@ -157,14 +157,12 @@ export function ChartsPage(): React.JSX.Element {
 
   return (
     <div className="flex h-full min-w-0 flex-col">
-      <div className="border-b border-border px-4 py-3">
-        <h1 className="text-xl font-bold tracking-tight">排行榜</h1>
-        <p className="mt-0.5 text-xs text-muted-foreground">
-          跟随当前音源（{sourceLabel}），点歌名直接播放，点榜单名看全部歌曲
-        </p>
-      </div>
+      <PageHeader
+        title="排行榜"
+        description={`跟随当前音源（${sourceLabel}），点歌名直接播放，点榜单名看全部歌曲`}
+      />
 
-      <div className="min-h-0 flex-1 overflow-y-auto p-4">
+      <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-6 pt-2">
         {loading && charts.length === 0 && (
           <GridSkeleton count={12} padded={false} />
         )}

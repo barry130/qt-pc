@@ -24,6 +24,7 @@
 import type { JSX } from "react";
 import { Check, ChevronDown } from "lucide-react";
 import { Popover } from "@/components/common/Popover";
+import { Button } from "@/components/ui";
 import { cn } from "@/lib/utils";
 import {
   DEFAULT_TRACK_SORT,
@@ -43,13 +44,9 @@ interface TrackSortSelectProps {
   className?: string;
 }
 
-/** 触发按钮的公共样式：与列表页工具列里的其它控件同高（h-7）、同边框 */
-const TRIGGER_CLASS =
-  "flex h-7 min-w-[4.5rem] shrink-0 items-center justify-between gap-1 rounded-md border border-border bg-background px-2 text-xs text-foreground outline-none transition-colors hover:bg-secondary disabled:cursor-not-allowed disabled:opacity-40";
-
 /** 弹层面板的公共样式（absolute 定位由面板自己带，上下文由 Popover 包裹层提供） */
 const PANEL_CLASS =
-  "absolute right-0 top-full z-50 mt-1 overflow-hidden rounded-xl border border-border bg-popover/95 py-1 shadow-raised backdrop-blur-xl";
+  "absolute right-0 top-full z-50 mt-1 overflow-hidden rounded-xl border border-border bg-popover/95 p-1 shadow-raised backdrop-blur-xl";
 
 export function TrackSortSelect(props: TrackSortSelectProps): JSX.Element {
   const { value, onChange, label = "排序方式", className } = props;
@@ -80,19 +77,18 @@ export function TrackSortSelect(props: TrackSortSelectProps): JSX.Element {
     >
       <Popover
         trigger={(state) => (
-          <button
-            type="button"
+          <Button
             aria-label="排序字段"
             aria-haspopup="listbox"
             aria-expanded={state.open}
             onClick={state.toggle}
-            className={cn(TRIGGER_CLASS, state.open && "bg-secondary")}
+            className={cn("min-w-[4.5rem] justify-between px-2", state.open && "bg-card")}
           >
             <span className={cn("truncate", fieldLabel === null && "text-muted-foreground")}>
               {fieldLabel ?? "排序"}
             </span>
             <ChevronDown className="h-3 w-3 shrink-0 opacity-60" aria-hidden />
-          </button>
+          </Button>
         )}
       >
         {(close) => (
@@ -101,8 +97,9 @@ export function TrackSortSelect(props: TrackSortSelectProps): JSX.Element {
               const active = field === item.key;
               return (
                 <li key={item.key}>
-                  <button
-                    type="button"
+                  <Button
+                    variant="choice"
+                    selected={active}
                     role="option"
                     aria-selected={active}
                     title={active ? "再点一次取消排序" : undefined}
@@ -110,14 +107,11 @@ export function TrackSortSelect(props: TrackSortSelectProps): JSX.Element {
                       close();
                       pickField(item.key);
                     }}
-                    className={cn(
-                      "flex w-full items-center justify-between px-3 py-1.5 text-xs transition-colors hover:bg-secondary hover:text-foreground",
-                      active ? "text-primary" : "text-popover-foreground",
-                    )}
+                    className="w-full justify-between"
                   >
                     <span>{item.label}</span>
-                    {active ? <Check className="h-3.5 w-3.5 text-primary" aria-hidden /> : null}
-                  </button>
+                    {active ? <Check className="h-3.5 w-3.5" aria-hidden /> : null}
+                  </Button>
                 </li>
               );
             })}
@@ -127,21 +121,20 @@ export function TrackSortSelect(props: TrackSortSelectProps): JSX.Element {
 
       <Popover
         trigger={(state) => (
-          <button
-            type="button"
+          <Button
             aria-label="排序方向"
             aria-haspopup="listbox"
             aria-expanded={state.open}
             disabled={field === null}
             title={field === null ? "先选排序字段" : "排序方向"}
             onClick={state.toggle}
-            className={cn(TRIGGER_CLASS, state.open && "bg-secondary")}
+            className={cn("min-w-[4.5rem] justify-between px-2", state.open && "bg-card")}
           >
             <span className={cn("truncate", directionLabel === null && "text-muted-foreground")}>
               {directionLabel ?? "方向"}
             </span>
             <ChevronDown className="h-3 w-3 shrink-0 opacity-60" aria-hidden />
-          </button>
+          </Button>
         )}
       >
         {(close) => (
@@ -150,22 +143,20 @@ export function TrackSortSelect(props: TrackSortSelectProps): JSX.Element {
               const active = direction === item.value;
               return (
                 <li key={item.value}>
-                  <button
-                    type="button"
+                  <Button
+                    variant="choice"
+                    selected={active}
                     role="option"
                     aria-selected={active}
                     onClick={() => {
                       close();
                       pickDirection(item.desc);
                     }}
-                    className={cn(
-                      "flex w-full items-center justify-between px-3 py-1.5 text-xs transition-colors hover:bg-secondary hover:text-foreground",
-                      active ? "text-primary" : "text-popover-foreground",
-                    )}
+                    className="w-full justify-between"
                   >
                     <span>{item.label}</span>
-                    {active ? <Check className="h-3.5 w-3.5 text-primary" aria-hidden /> : null}
-                  </button>
+                    {active ? <Check className="h-3.5 w-3.5" aria-hidden /> : null}
+                  </Button>
                 </li>
               );
             })}

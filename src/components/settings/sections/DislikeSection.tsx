@@ -4,6 +4,7 @@ import { errMsg } from "@/lib/utils";
 import { useDislikesStore } from "@/stores/dislikes";
 import { SettingRow } from "../controls";
 import { Ban, X } from "lucide-react";
+import { Button, IconButton } from "@/components/ui";
 
 export function DislikeSection(): React.JSX.Element {
   const tr = useT();
@@ -55,8 +56,8 @@ export function DislikeSection(): React.JSX.Element {
         <div className="flex items-center gap-2 text-xs text-muted-foreground">
           <span>{loaded ? tr("settings.dislike.count", { n: rules.length }) : "…"}</span>
           {rules.length > 0 && (
-            <button
-              type="button"
+            <Button
+              variant={confirming ? "danger" : "outline"}
               disabled={busy}
               onClick={() => {
                 if (confirming) {
@@ -65,14 +66,9 @@ export function DislikeSection(): React.JSX.Element {
                   setConfirming(true);
                 }
               }}
-              className={`rounded-md border px-2 py-1 text-xs transition-colors disabled:opacity-50 ${
-                confirming
-                  ? "border-destructive text-destructive hover:bg-destructive/10"
-                  : "border-border text-muted-foreground hover:bg-accent hover:text-foreground"
-              }`}
             >
               {confirming ? tr("settings.dislike.clearConfirm") : tr("settings.dislike.clear")}
-            </button>
+            </Button>
           )}
         </div>
       </SettingRow>
@@ -107,16 +103,13 @@ export function DislikeSection(): React.JSX.Element {
                     ? tr("settings.dislike.kind.singer")
                     : tr("settings.dislike.kind.song")}
                 </span>
-                <button
-                  type="button"
-                  aria-label={tr("settings.dislike.unbanAria", { name: r.nameRaw })}
-                  title={tr("settings.dislike.unban")}
+                <IconButton
+                  label={tr("settings.dislike.unbanAria", { name: r.nameRaw })}
                   disabled={busy}
                   onClick={() => void unban(r.id)}
-                  className="shrink-0 rounded p-1 text-muted-foreground transition-colors hover:bg-background hover:text-foreground disabled:opacity-50"
                 >
                   <X className="h-3.5 w-3.5" />
-                </button>
+                </IconButton>
               </li>
             ))}
           </ul>

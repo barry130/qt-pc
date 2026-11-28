@@ -63,7 +63,7 @@ export function LocalMixPage({ mixKey }: { mixKey: string }): React.JSX.Element 
 
   return (
     <div className="flex h-full min-w-0 flex-col">
-      <header className="flex flex-wrap items-center gap-3 border-b border-border px-5 py-5">
+      <header className="flex shrink-0 flex-wrap items-center gap-3 border-b border-border/70 px-6 pb-4 pt-5">
         <button
           type="button" aria-label="返回发现音乐" title="返回发现音乐"
           onClick={() => void navigate({ to: "/" })}
@@ -72,8 +72,8 @@ export function LocalMixPage({ mixKey }: { mixKey: string }): React.JSX.Element 
           <ArrowLeft className="h-5 w-5" />
         </button>
         <div className="min-w-0 flex-1">
-          <h1 className="text-xl font-bold">{mix?.title ?? "本地合辑"}</h1>
-          <p className="mt-1 text-xs text-muted-foreground">
+          <h1 className="text-xl font-semibold leading-tight tracking-tight">{mix?.title ?? "本地合辑"}</h1>
+          <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">
             {mix?.subtitle ?? "根据本机收听记录和收藏整理"}
             {!loading && tracks.length > 0 ? ` · 精选 ${tracks.length} 首` : ""}
           </p>
@@ -94,12 +94,12 @@ export function LocalMixPage({ mixKey }: { mixKey: string }): React.JSX.Element 
           播放全部
         </button>
       </header>
-      {error && <p role="alert" className="px-5 pt-4 text-sm text-destructive">{error}</p>}
-      <div className="flex shrink-0 items-center justify-end px-6 pb-2">
+      {error && <p role="alert" className="px-6 pt-4 text-sm text-destructive">{error}</p>}
+      <div className="flex shrink-0 items-center justify-end px-6 py-2">
         <TrackSortSelect value={sortValue} onChange={setSortValue} />
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto p-5">
+      <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-6">
         {loading ? (
           <p className="py-12 text-center text-sm text-muted-foreground">正在整理合辑…</p>
         ) : tracks.length > 0 ? (

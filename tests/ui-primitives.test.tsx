@@ -20,9 +20,11 @@ import {
   FormRow,
   Input,
   Modal,
+  Select,
   Segmented,
   Spinner,
   Switch,
+  Textarea,
 } from "@/components/ui";
 
 describe("Button", () => {
@@ -49,7 +51,7 @@ describe("Button", () => {
 
   it("buttonClass 给链接元素套同一套外观", () => {
     expect(buttonClass({ variant: "outline" })).toContain("border-border");
-    expect(buttonClass({ variant: "primary" })).toContain("bg-primary");
+    expect(buttonClass({ variant: "primary" })).toContain("bg-card");
   });
 });
 
@@ -66,6 +68,51 @@ describe("Spinner / Badge", () => {
 });
 
 describe("表单原语", () => {
+  it("Textarea 自定义布局不会覆盖基础样式与字段语义", () => {
+    render(
+      <Field label="歌单链接" hint="粘贴分享链接">
+        <Textarea className="resize-none" disabled rows={3} />
+      </Field>,
+    );
+    const textarea = screen.getByRole("textbox", { name: "歌单链接" });
+    expect(textarea.className).toContain("resize-none");
+    expect(textarea.className).toContain("border-input");
+    expect(textarea.className).toContain("focus-visible:ring-2");
+    expect(textarea.hasAttribute("disabled")).toBe(true);
+    expect(document.getElementById(textarea.getAttribute("aria-describedby") ?? "")?.textContent).toBe("粘贴分享链接");
+  });
+
+  it("Select 包装后仍关联标签、说明和错误，并转发原生选择事件", () => {
+    const onChange = vi.fn();
+    const { rerender } = render(
+      <Field label="地区" hint="选择电台地区" error="请重新选择">
+        <Select defaultValue="national" onChange={onChange} wrapperClassName="w-36">
+          <option value="national">全国</option>
+          <option value="anhui">安徽</option>
+        </Select>
+      </Field>,
+    );
+    const select = screen.getByRole("combobox", { name: "地区" });
+    expect(select).toBe(screen.getByLabelText("地区"));
+    expect(select.getAttribute("aria-invalid")).toBe("true");
+    const describedIds = select.getAttribute("aria-describedby")?.split(" ") ?? [];
+    expect(describedIds.map(id => document.getElementById(id)?.textContent)).toEqual(["选择电台地区", "请重新选择"]);
+    fireEvent.change(select, { target: { value: "anhui" } });
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect((select as HTMLSelectElement).value).toBe("anhui");
+    rerender(<Select aria-label="地区" disabled value="anhui"><option value="anhui">安徽</option></Select>);
+    expect(screen.getByRole("combobox", { name: "地区" }).hasAttribute("disabled")).toBe(true);
+  });
+
+  it("Select 多选保留原生列表语义", () => {
+    render(<Select aria-label="地区" multiple defaultValue={["national", "anhui"]}>
+      <option value="national">全国</option>
+      <option value="anhui">安徽</option>
+    </Select>);
+    const select = screen.getByRole("listbox", { name: "地区" }) as HTMLSelectElement;
+    expect(Array.from(select.selectedOptions, option => option.value)).toEqual(["national", "anhui"]);
+  });
+
   it("Field 自动把 label 关联到子控件", () => {
     render(
       <Field label="歌单名" hint="最多 40 字">
@@ -122,6 +169,23 @@ describe("表单原语", () => {
     );
     expect(screen.getByText("开机自启")).toBeTruthy();
     expect(screen.getByText("登录后自动启动")).toBeTruthy();
+  });
+
+  it("Segmented 禁用期间保留选中项且不切换", () => {
+    const onChange = vi.fn();
+    const { rerender } = render(
+      <Segmented label="导入方式" value="songs" disabled onChange={onChange}
+        options={[{ value: "songs", label: "导入歌曲" }, { value: "collect", label: "收藏歌单" }]} />,
+    );
+    expect(screen.getByRole("radio", { name: "导入歌曲" }).getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(screen.getByRole("radio", { name: "收藏歌单" }));
+    expect(onChange).not.toHaveBeenCalled();
+    rerender(
+      <Segmented label="导入方式" value="songs" onChange={onChange}
+        options={[{ value: "songs", label: "导入歌曲" }, { value: "collect", label: "收藏歌单" }]} />,
+    );
+    fireEvent.click(screen.getByRole("radio", { name: "收藏歌单" }));
+    expect(onChange).toHaveBeenCalledWith("collect");
   });
 });
 

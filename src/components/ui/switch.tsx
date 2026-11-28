@@ -1,15 +1,5 @@
 import { cn } from "@/lib/utils";
-
-/**
- * 开关（`role="switch"`）。
- *
- * 原先定义在 `settings/controls.tsx`，于是设置页之外的开关（桌面歌词、音源账号、
- * 下载设置）各写了一遍，尺寸与轨道颜色都不统一。这里作为唯一实现：
- * 轨道 36×20、滑块 16、开启用 `bg-primary`、关闭用 `bg-muted-foreground/30`，
- * 位移用 `duration-base`（关掉动效时全局 `.reduce-motion *` 会兜住）。
- *
- * 只有「立即生效的开关」才用它；需要提交后生效的用 `Checkbox` 或 `Button` 更诚实。
- */
+import { Button, CONTROL_SURFACE, CONTROL_TRACK } from "./button";
 export function Switch(props: {
   checked: boolean;
   onToggle: () => void;
@@ -20,28 +10,33 @@ export function Switch(props: {
   className?: string;
 }): React.JSX.Element {
   return (
-    <button
-      type="button"
+    <Button
+      variant="ghost"
+      size="xs"
       role="switch"
       aria-checked={props.checked}
       aria-label={props.label}
+      title={props.label}
       aria-disabled={props.disabled}
       disabled={props.disabled}
       onClick={() => {
         if (props.disabled !== true) props.onToggle();
       }}
       className={cn(
-        "relative h-5 w-9 shrink-0 rounded-full transition-colors disabled:opacity-40 disabled:hover:cursor-not-allowed",
-        props.checked ? "bg-primary" : "bg-muted-foreground/30",
+        CONTROL_TRACK,
+        "relative h-6 w-11 rounded-full p-0 hover:bg-muted/70",
         props.className,
       )}
     >
       <span
         className={cn(
-          "absolute top-[0.125rem] h-4 w-4 rounded-full bg-background shadow transition-[left,transform] duration-base",
-          props.checked ? "left-[1.125rem]" : "left-[0.125rem]",
+          CONTROL_SURFACE,
+          "absolute top-0.5 flex h-5 w-5 items-center justify-center rounded-full transition-[left] duration-base motion-reduce:transition-none",
+          props.checked ? "left-[1.375rem]" : "left-0.5",
         )}
-      />
-    </button>
+      >
+        {props.checked ? <span className="h-1.5 w-1.5 rounded-full bg-current" /> : null}
+      </span>
+    </Button>
   );
 }

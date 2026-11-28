@@ -22,7 +22,7 @@
 // 环境用 jsdom（页面/弹窗用例需要）；lib 用例在 jsdom 下跑纯逻辑无碍。
 // @vitest-environment jsdom
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 const ipcState = vi.hoisted(() => ({
   store: new Map<string, string>(),
@@ -47,6 +47,7 @@ const scriptsState = vi.hoisted(() => ({
   playlists: [] as SourceAccountPlaylist[],
   /** 非空 = accountPlaylists 抛该错误（模拟包旧/未登录） */
   error: null as string | null,
+  pending: null as Promise<SourceAccountPlaylist[]> | null,
   calls: [] as string[],
 }));
 
@@ -98,6 +99,7 @@ vi.mock("@/services/ipc", () => ({
 vi.mock("@/source-scripts", () => ({
   accountPlaylists: (source: string) => {
     scriptsState.calls.push(source);
+    if (scriptsState.pending !== null) return scriptsState.pending;
     if (scriptsState.error !== null) return Promise.reject(new Error(scriptsState.error));
     return Promise.resolve(scriptsState.playlists);
   },
@@ -165,7 +167,9 @@ import {
 } from "@/lib/source-playlist-sync";
 import {
   parseSourceAuthToggles,
+  readSourceAuthAccounts,
   resetSourceAuthCaches,
+  saveSourceAuthAccount,
 } from "@/lib/source-auth";
 import { SOURCE_AUTH_ACCOUNTS_KEY, SOURCE_AUTH_TOGGLES_KEY } from "@/lib/storageKeys";
 import { SourcePlaylistSyncDialog } from "@/components/mine/SourcePlaylistSyncDialog";
@@ -226,6 +230,7 @@ beforeEach(() => {
   ipcState.precheckFail.clear();
   scriptsState.playlists.length = 0;
   scriptsState.error = null;
+  scriptsState.pending = null;
   scriptsState.calls.length = 0;
   toastState.toast.mockClear();
   toastState.toastSuccess.mockClear();
@@ -317,6 +322,60 @@ describe("accountSyncPreview（平台侧全量清单 + 本地收藏态）", () =
     expect(isAccountSyncNeedsMetaLoginError(err)).toBe(false);
     expect((err as Error).message).toBe("未登录");
     expect(scriptsState.calls).toEqual(["bili"]);
+  });
+
+  it("QQ 同步返回 code=4000 时保留账号并持久标记失效", async () => {
+    seedAccount("qq");
+    scriptsState.error = "音源包调用失败：qq 账户歌单同步失败：平台应答 code=4000（登录态可能已失效，请重新登录）";
+    await expect(accountSyncPreview("qq")).rejects.toThrow("登录已失效，请重新登录");
+    const expired = (await readSourceAuthAccounts()).qq;
+    expect(expired.expired).toBe(true);
+    expect(expired.user.nickname).toBe("张三");
+    resetSourceAuthCaches();
+    expect((await readSourceAuthAccounts()).qq.expired).toBe(true);
+    await expect(accountSyncPreview("qq")).rejects.toThrow("登录已失效");
+    expect(scriptsState.calls).toEqual(["qq"]);
+  });
+
+  it.each(["请求超时", "HTTP 503", PACK_OUTDATED_MSG,
+    "qq 账户歌单同步失败：平台应答 code=500003（登录态可能已失效，请重新登录）"])(
+    "同步错误不会无条件标记账号过期：%s", async (message) => {
+      seedAccount("qq");
+      scriptsState.error = message;
+      await expect(accountSyncPreview("qq")).rejects.toThrow(message);
+      expect((await readSourceAuthAccounts()).qq.expired).toBeUndefined();
+    },
+  );
+
+  it("旧请求的失效应答不能覆盖重新登录的账号", async () => {
+    seedAccount("qq");
+    let rejectRequest!: (reason: Error) => void;
+    scriptsState.pending = new Promise<SourceAccountPlaylist[]>((_resolve, reject) => { rejectRequest = reject; });
+    const pending = accountSyncPreview("qq");
+    const rejection = expect(pending).rejects.toThrow("code=4000");
+    await waitFor(() => expect(scriptsState.calls).toEqual(["qq"]));
+    await saveSourceAuthAccount("qq", "new-login", {
+      id: "2", nickname: "新账号", avatar: "", vip: false, vipLabel: "",
+    });
+    rejectRequest(new Error("qq 账户歌单同步失败：平台应答 code=4000"));
+    await rejection;
+    const current = (await readSourceAuthAccounts()).qq;
+    expect(current.user.id).toBe("2");
+    expect(current.expired).toBeUndefined();
+  });
+
+  it("旧账号的成功歌单应答不能显示为新账号歌单", async () => {
+    seedAccount("qq");
+    let resolveRequest!: (rows: SourceAccountPlaylist[]) => void;
+    scriptsState.pending = new Promise<SourceAccountPlaylist[]>((resolve) => { resolveRequest = resolve; });
+    const pending = accountSyncPreview("qq");
+    const rejection = expect(pending).rejects.toThrow("账号或数据授权已改变");
+    await waitFor(() => expect(scriptsState.calls).toEqual(["qq"]));
+    await saveSourceAuthAccount("qq", "new-login", {
+      id: "2", nickname: "新账号", avatar: "", vip: false, vipLabel: "",
+    });
+    resolveRequest([remoteRow({ id: "old-account-playlist", name: "旧账号歌单" })]);
+    await rejection;
   });
 });
 
@@ -608,14 +667,15 @@ describe("SourcePlaylistSyncDialog（同步弹窗组件）", () => {
     expect(await screen.findByText(PACK_OUTDATED_MSG)).toBeTruthy();
   });
 
-  it("数据面开着但仍报未登录 → 文案之下补「登录态可能已失效」提示", async () => {
+  it("未登录应答提示重新登录，未确认失效时保留账号状态", async () => {
     seedAccount();
     seedToggles("bili", true);
     scriptsState.error = "未登录";
     renderDialog();
 
     expect(await screen.findByText("未登录")).toBeTruthy();
-    expect(screen.getByText(/通常是登录态已失效/)).toBeTruthy();
+    expect(screen.getByText("请在音源平台管理中重新登录后再同步。")).toBeTruthy();
+    expect((await readSourceAuthAccounts()).bili.expired).toBeUndefined();
   });
 
   it("已登录但数据面关着 → 可操作面板，一键开启后自动重试并列出歌单", async () => {
@@ -625,7 +685,7 @@ describe("SourcePlaylistSyncDialog（同步弹窗组件）", () => {
     const { onMetaLoginEnabled } = renderDialog();
 
     // 不展示误导性的包侧「未登录」，而是解释开关并给一键入口
-    expect(await screen.findByText(/「数据请求使用登录态」是关闭的/)).toBeTruthy();
+    expect(await screen.findByText("同步歌单需要开启「数据请求使用登录态」。")).toBeTruthy();
     expect(screen.queryByText("未登录")).toBeNull();
     expect(scriptsState.calls).toEqual([]);
 
@@ -699,6 +759,38 @@ describe("SourceAccountsPage：登录成功自动触发同步", () => {
 });
 
 describe("SourceAccountsPage：卡片折叠与开关行", () => {
+  it("同步确认登录失效后即时更新账号卡，并可直接重新登录", async () => {
+    seedAccount();
+    scriptsState.error = "ACCOUNT_AUTH_EXPIRED: 登录态已失效";
+    const page = render(<SourceAccountsPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "同步歌单" }));
+    const heading = await screen.findByRole("button", { name: /B站 凭据已过期/ });
+    const card = heading.closest("[data-source-card]") as HTMLElement;
+    expect(within(card).queryByText("已登录")).toBeNull();
+    expect(within(card).getByText("张三")).toBeTruthy();
+    expect(within(card).getByRole("button", { name: "重新登录" })).toBeTruthy();
+    fireEvent.click(await screen.findByRole("button", { name: "关闭" }));
+    fireEvent.click(within(card).getByRole("button", { name: "重新登录" }));
+    expect(await screen.findByPlaceholderText("粘贴 Cookie…")).toBeTruthy();
+    page.unmount();
+    resetSourceAuthCaches();
+    render(<SourceAccountsPage />);
+    expect(await screen.findByRole("button", { name: /B站 凭据已过期/ })).toBeTruthy();
+  });
+
+  it("重新导入有效凭据后账号卡恢复已登录", async () => {
+    seedAccount();
+    const stored = JSON.parse(ipcState.store.get(SOURCE_AUTH_ACCOUNTS_KEY) as string);
+    stored.bili.expired = true;
+    ipcState.store.set(SOURCE_AUTH_ACCOUNTS_KEY, JSON.stringify(stored));
+    render(<SourceAccountsPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "重新登录" }));
+    fireEvent.change(screen.getByPlaceholderText("粘贴 Cookie…"), { target: { value: "SESSDATA=new" } });
+    fireEvent.click(screen.getByRole("button", { name: "导入" }));
+    expect(await screen.findByRole("button", { name: /B站 已登录/ })).toBeTruthy();
+    expect((await readSourceAuthAccounts()).bili.expired).toBeUndefined();
+  });
+
   it("默认全部折叠：下面的开关/音质行都不可见，右上角是「全部展开」", async () => {
     render(<SourceAccountsPage />);
     await screen.findByText("B站");

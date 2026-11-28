@@ -13,7 +13,7 @@ import {
 } from "lucide-react";
 import * as ipc from "@/services/ipc";
 import { usePlayerStore } from "@/stores/player";
-import { useRadioStore } from "@/stores/radio";
+import { radioOwnsQueue, useRadioStore } from "@/stores/radio";
 import { qtresCoverUrl, formatTime } from "@/lib/lrc";
 import { cn, errMsg } from "@/lib/utils";
 import { SourceTag } from "@/components/common/SourceTag";
@@ -25,6 +25,8 @@ import { IconButton } from "@/components/common/IconButton";
 import { PlayNextIcon } from "@/components/common/PlayNextIcon";
 import { useT } from "@/lib/i18n";
 import type { Track } from "@/types";
+import { Button } from "@/components/ui";
+import { SaveQueueDialog } from "./SaveQueueDialog";
 
 type QueueSnapshot = {
   queue: Track[];
@@ -97,7 +99,7 @@ export function QueuePanel(): React.JSX.Element | null {
   const open = usePlayerStore((s) => s.queueOpen);
   const setQueueOpen = usePlayerStore((s) => s.setQueueOpen);
   // FM 持有队列期间，这个面板展示的是 FM 的无限队列，不是用户的播放列表。
-  const radioActive = useRadioStore((s) => s.active);
+  const radioActive = useRadioStore(radioOwnsQueue);
 
   // 私人 FM 期间不给开播放列表（用户 m18755「私人 FM 时将播放列表禁止打开」）：
   // 入口那头由 PlayerBar 的队列按钮置灰，这里兜住"FM 开始时面板正开着"的情况。
@@ -143,6 +145,8 @@ export function QueuePanel(): React.JSX.Element | null {
     indices: Set<number>;
   } | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [saveSnapshot, setSaveSnapshot] = useState<Track[] | null>(null);
+  useEffect(() => { if (!open || radioActive) setSaveSnapshot(null); }, [open, radioActive]);
 
   // 行组件 memo 的配套：queueKeys 只在队列变化时重算一次，行 key 与选择校验
   // 共用，不再每行每渲染各做一次 JSON.stringify（#14）。
@@ -489,7 +493,7 @@ export function QueuePanel(): React.JSX.Element | null {
   };
 
   return (
-    <aside className="flex h-full w-[320px] shrink-0 flex-col border-l border-border bg-card/60 backdrop-blur-sm">
+    <aside className="flex h-full w-[320px] shrink-0 flex-col border-l border-border bg-card/60 backdrop-blur-sm codex:bg-background codex:backdrop-blur-none">
       <div className="flex h-11 shrink-0 items-center justify-between border-b border-border px-3">
         {selecting ? (
           <>
@@ -623,6 +627,12 @@ export function QueuePanel(): React.JSX.Element | null {
           </>
         )}
       </div>
+      {queue.length > 0 && !selecting && <div className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-2">
+        <Button size="xs" variant="outline" onClick={() => setSaveSnapshot(queue.map((track) => ({ ...track })))}>{tr("queue.save")}</Button>
+        {new Set(queueKeys).size < queue.length && <Button size="xs" variant="ghost" onClick={() =>
+          void ipc.queueDeduplicate().catch((err) => toastError(tr("tools.queue.dedupeFailed", { error: errMsg(err) })))}>{tr("queue.deduplicate")}</Button>}
+      </div>}
+      {saveSnapshot && <SaveQueueDialog tracks={saveSnapshot} onClose={() => setSaveSnapshot(null)} />}
       <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto">
         {queue.length === 0 ? (
           <p className="p-6 text-center text-sm text-muted-foreground">
@@ -817,7 +827,7 @@ const QueueRow = memo(function QueueRow({
       )}
       {/* 行内操作：悬停才出现，避免平时干扰阅读；批量模式下不显示（点击行本身即选择） */}
       {!selecting && (
-        <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">
+        <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
           <IconButton
             label={tr("queue.playNext")}
             disabled={active}

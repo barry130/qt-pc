@@ -90,17 +90,17 @@ export function LibraryFoldersPage(): React.JSX.Element {
   };
 
   return (
-    <div className="h-full min-w-0 overflow-y-auto px-5 py-5">
-      <div className="mb-3 flex items-center gap-2">
+    <div className="h-full min-w-0 overflow-y-auto px-6 pb-6 pt-5">
+      <div className="flex items-center gap-2">
         <BackButton />
-        <h1 className="text-xl font-bold tracking-tight">音乐文件夹</h1>
+        <h1 className="text-xl font-semibold leading-tight tracking-tight">音乐文件夹</h1>
       </div>
-      <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+      <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">
         添加存放音乐的文件夹，轻听会把里面的音频文件读进本地曲库。
         增删文件夹后点「立即扫描」刷新。
       </p>
 
-      <div className="mt-4 flex flex-wrap items-center gap-2">
+      <div className="mt-6 flex flex-wrap items-center gap-2">
         <AddDirButtons onPick={(p) => void add(p)} disabled={busy} />
         <IconButton
           label={busy ? "处理中…" : "立即扫描"}
@@ -115,7 +115,7 @@ export function LibraryFoldersPage(): React.JSX.Element {
       </div>
 
       {loading ? (
-        <RowsSkeleton rows={5} cover="none" />
+        <RowsSkeleton rows={5} cover="none" className="-mx-4" />
       ) : dirs.length === 0 ? (
         <p className="py-16 text-center text-sm text-muted-foreground">
           还没有添加任何文件夹

@@ -14,8 +14,9 @@ import { DownloadSection } from "@/components/settings/sections/DownloadSection"
 import { DislikeSection } from "@/components/settings/sections/DislikeSection";
 import { NetworkSection } from "@/components/settings/sections/NetworkSection";
 import { AiSection } from "@/components/settings/sections/AiSection";
-import { ScrobbleSection } from "@/components/settings/sections/ScrobbleSection";
 import { useT, type MessageKey } from "@/lib/i18n";
+import { useEffect, useRef } from "react";
+import { useAppearanceStore } from "@/stores/appearance";
 
 // 页签文案走 i18n（B6 第二轮，R84）：这里只存键，显示时再取当前语言的词条
 const SECTION_TITLES: Record<string, MessageKey> = {
@@ -28,7 +29,6 @@ const SECTION_TITLES: Record<string, MessageKey> = {
   sound: "settings.section.sound",
   download: "settings.section.download",
   network: "settings.section.network",
-  scrobble: "settings.section.scrobble",
   ai: "settings.section.ai",
   dislike: "settings.section.dislike",
   "source-package": "settings.section.sourcePackage",
@@ -39,22 +39,36 @@ const SECTION_TITLES: Record<string, MessageKey> = {
 function SettingsTabs(props: { active: string }): React.JSX.Element {
   const navigate = useNavigate();
   const tr = useT();
+  const navigationRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const navigation = navigationRef.current;
+    if (!navigation) return;
+    const current = navigation.querySelector<HTMLElement>('[aria-current="page"]');
+    const reveal = (): void => current?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    reveal();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(reveal);
+    observer.observe(navigation);
+    if (current) observer.observe(current);
+    return () => observer.disconnect();
+  }, [props.active]);
   // 音源包有可用更新时标签亮红点（发现只提示，进设置页逐条应用）
   const offers = useSourceUpdateStore((s) => s.offers);
   const sourceDot = offers.length > 0;
   return (
-    <div className="mb-4 flex gap-1 border-b border-border">
+    <nav ref={navigationRef} aria-label={tr("settings.title")} className="mb-1 flex gap-1 overflow-x-auto border-b border-border/70 pb-2 codex:@min-[42rem]/workspace:flex-col codex:@min-[42rem]/workspace:overflow-visible codex:@min-[42rem]/workspace:border-b-0">
       {Object.entries(SECTION_TITLES).map(([key, labelKey]) => (
         <button
           key={key}
           type="button"
+          aria-current={props.active === key ? "page" : undefined}
           onClick={() =>
             void navigate({ to: "/settings/$section", params: { section: key } })
           }
-          className={`relative px-3 py-2 text-xs transition-colors ${
+          className={`relative shrink-0 whitespace-nowrap rounded-lg px-3 py-2 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring codex:@min-[42rem]/workspace:text-left ${
             props.active === key
-              ? "border-b-2 border-[var(--primary)] font-medium text-[var(--primary)]"
-              : "text-muted-foreground hover:text-foreground"
+              ? "bg-primary/10 font-semibold text-primary codex:bg-secondary codex:text-foreground"
+              : "text-muted-foreground hover:bg-secondary/60 hover:text-foreground"
           }`}
         >
           {tr(labelKey)}
@@ -66,19 +80,20 @@ function SettingsTabs(props: { active: string }): React.JSX.Element {
           )}
         </button>
       ))}
-    </div>
+    </nav>
   );
 }
 
 export function SettingsPage(props: { section: string }): React.JSX.Element {
   const tr = useT();
+  const codex = useAppearanceStore((state) => state.preference.uiTheme === "codex");
   const labelKey = SECTION_TITLES[props.section];
   const title = labelKey ? tr(labelKey) : tr("settings.title");
   return (
-    // 分节标签固定在顶部（滚动区外），内容滚动时始终可见
     <PageContainer
       title={tr("settings.titleWithSection", { section: title })}
       stickyHeader={<SettingsTabs active={props.section} />}
+      headerLayout={codex ? "side" : "top"}
     >
       {props.section === "general" ? (
         <GeneralSection />
@@ -95,8 +110,6 @@ export function SettingsPage(props: { section: string }): React.JSX.Element {
         <DownloadSection />
       ) : props.section === "network" ? (
         <NetworkSection />
-      ) : props.section === "scrobble" ? (
-        <ScrobbleSection />
       ) : props.section === "ai" ? (
         // 两步一页：AI 引擎 + （仅本地模型精选时展开的）模型配置，详见 AiSection
         <AiSection />

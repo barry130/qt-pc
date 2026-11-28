@@ -6,7 +6,7 @@ function MixCover({ url }: { url: string }): React.JSX.Element {
   const [failed, setFailed] = useState(false);
   const cover = qtresCoverUrl(url);
   return (
-    <div className="flex aspect-square items-center justify-center overflow-hidden rounded-lg bg-muted shadow-sm">
+    <div className="flex aspect-square items-center justify-center overflow-hidden rounded-lg bg-muted shadow-sm codex:shadow-none">
       {cover && !failed ? (
         <img src={cover} alt="" loading="lazy" className="h-full w-full object-cover" onError={() => setFailed(true)} />
       ) : <Music2 className="h-7 w-7 text-muted-foreground/50" />}
@@ -26,7 +26,7 @@ export function LocalMixCard(props: {
     <button
       type="button"
       onClick={props.onOpen}
-      className="group min-w-0 rounded-xl border border-border bg-card/60 p-4 text-left transition-colors hover:border-primary/50 hover:bg-secondary/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      className="group w-[clamp(12.5rem,calc((100cqw-3.5rem)/4),16rem)] min-w-0 shrink-0 snap-start rounded-xl border border-border/60 bg-card/70 p-4 text-left transition-colors hover:border-primary/30 hover:bg-card focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring codex:rounded-lg codex:border-transparent codex:bg-muted/60 codex:p-3 codex:hover:border-border codex:hover:bg-muted"
     >
       <div className="mb-4 grid grid-cols-3 gap-2" aria-hidden="true">
         {[0, 1, 2].map((i) => <MixCover key={`${i}:${covers[i] ?? ""}`} url={covers[i] ?? ""} />)}

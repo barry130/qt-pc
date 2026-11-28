@@ -1,6 +1,7 @@
 import { CircleAlert } from "lucide-react";
 
 import { GridSkeleton, RowsSkeleton } from "@/components/ui/skeleton";
+import { Button } from "@/components/ui/button";
 
 /**
  * 骨架屏（UX 审查 High：加载超过 300ms 必须有形状反馈，「加载中…」文字算空白态）。
@@ -28,13 +29,11 @@ export function ErrorRetry(props: {
     <div className="flex flex-col items-center gap-3 py-12 text-center">
       <CircleAlert className="h-8 w-8 text-muted-foreground/50" />
       <p className="max-w-md text-sm text-destructive">{props.message}</p>
-      <button
-        type="button"
+      <Button
         onClick={props.onRetry}
-        className="h-8 rounded-md border border-border px-4 text-sm transition-colors hover:bg-secondary"
       >
         重试
-      </button>
+      </Button>
     </div>
   );
 }
