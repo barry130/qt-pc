@@ -372,6 +372,26 @@ impl Queue {
         removed
     }
 
+    /// Keep the playing occurrence, an explicit next song, then the first other occurrence.
+    /// Source and CUE boundaries are identity; equal titles are not duplicates.
+    pub fn deduplicate(&mut self) -> usize {
+        let key = |track: &Track| (
+            track.platform.clone(), track.id.clone(), track.start_ms, track.end_ms,
+        );
+        let mut seen = std::collections::HashSet::new();
+        if let Some(track) = self.current() {
+            seen.insert(key(track));
+        }
+        let keep_next = self.pinned_next_index()
+            .filter(|&i| seen.insert(key(&self.tracks[i])));
+        let duplicates: Vec<_> = self.tracks.iter().enumerate()
+            .filter_map(|(i, track)| {
+                if Some(i) == self.index || Some(i) == keep_next || seen.insert(key(track)) { None } else { Some(i) }
+            })
+            .collect();
+        self.remove_indices(&duplicates)
+    }
+
     /// 拖动排序：把 `from` 位置的曲目移到 `to`。当前曲目跟着走，
     /// 其余受影响的元素整体平移。返回是否真的发生了移动。
     pub fn move_item(&mut self, from: usize, to: usize) -> bool {
@@ -476,6 +496,44 @@ mod tests {
         // 非末尾：正常前进一首
         q.index = Some(0);
         assert_eq!(q.next_index(PlayMode::ListLoop, true), Some(1));
+    }
+
+    #[test]
+    fn deduplicate_keeps_playing_occurrence_source_and_cue_boundaries() {
+        let mut q = queue_of(3);
+        let current = q.tracks[1].clone();
+        let mut other_source = current.clone();
+        other_source.platform = crate::provider::types::SourceId::new("qq");
+        let mut cue = current.clone();
+        cue.start_ms = Some(1000);
+        cue.end_ms = Some(2000);
+        q.tracks = vec![current.clone(), q.tracks[0].clone(), current.clone(),
+                        current.clone(), other_source, cue, q.tracks[2].clone()];
+        q.index = Some(2);
+        let revision = q.revision();
+        assert_eq!(q.deduplicate(), 2);
+        assert_eq!(q.index, Some(1));
+        assert_eq!(q.current().unwrap().id, current.id);
+        assert_eq!(q.tracks.len(), 5);
+        assert_eq!(q.tracks[2].platform.as_str(), "qq");
+        assert_eq!(q.tracks[3].start_ms, Some(1000));
+        assert!(q.revision() > revision);
+        let revision = q.revision();
+        assert_eq!(q.deduplicate(), 0);
+        assert_eq!(q.revision(), revision);
+    }
+
+    #[test]
+    fn deduplicate_preserves_explicit_next_even_when_its_duplicate_was_earlier() {
+        let mut q = queue_of(3);
+        q.index = Some(1);
+        let next = q.tracks[0].clone();
+        q.insert_next(next.clone());
+        assert_eq!(q.deduplicate(), 1);
+        assert_eq!(q.index, Some(0));
+        assert_eq!(q.pinned_next_index(), Some(1));
+        assert_eq!(q.tracks[1].id, next.id);
+        assert_eq!(q.next_index(PlayMode::Random, true), Some(1));
     }
 
     #[test]

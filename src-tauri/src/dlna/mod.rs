@@ -5,7 +5,7 @@ pub mod protocol;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use reqwest::blocking::Client;
 use serde::Serialize;
@@ -331,7 +331,7 @@ impl Connection {
                 .unwrap_or_default()
         };
         let metadata = metadata(track, &uri, &mime, &cover);
-        protocol::transport(&self.client, &self.device, "Stop", &[]).ok();
+        self.stop_before_load(generation)?;
         self.qualify(generation)?;
         protocol::transport(
             &self.client,
@@ -389,6 +389,32 @@ impl Connection {
             playing,
             position_ms: if seekable { start_ms } else { 0 },
         })
+    }
+    /// Stop acknowledgements can precede decoder teardown on televisions.
+    /// Keep the I/O gate through the bounded wait and recheck the media generation.
+    fn stop_before_load(&self, generation: u64) -> Result<(), String> {
+        self.qualify(generation)?;
+        if protocol::transport(&self.client, &self.device, "Stop", &[]).is_err() {
+            // Empty renderers may reject Stop; the following URI load is authoritative.
+            return Ok(());
+        }
+        let deadline = Instant::now() + Duration::from_secs(3);
+        for _ in 0..12 {
+            self.qualify(generation)?;
+            let state = protocol::transport(&self.client, &self.device, "GetTransportInfo", &[])?;
+            self.qualify(generation)?;
+            if matches!(
+                state.av_field("CurrentTransportState").to_ascii_uppercase().as_str(),
+                "STOPPED" | "NO_MEDIA_PRESENT"
+            ) {
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        Err("接收设备尚未停止旧曲，请重试".into())
     }
     pub fn action(&self, generation: u64, revision: u64, action: Action) -> Result<(), String> {
         let _gate = self.io.lock().unwrap_or_else(|error| error.into_inner());
@@ -454,20 +480,49 @@ impl Connection {
                 .map(|_| ())
             }
         }
+        .map_err(String::from)
     }
-    pub fn poll(&self, generation: u64) -> Result<Poll, String> {
+    pub fn poll(&self, generation: u64, known_duration_ms: u64) -> Result<Poll, String> {
         let _gate = self.io.lock().unwrap_or_else(|error| error.into_inner());
         self.qualify(generation)?;
         let revision = self.revision.load(Ordering::Acquire);
+        let (position, position_error) = match protocol::transport(&self.client, &self.device, "GetPositionInfo", &[]) {
+            Ok(position) => (position, None),
+            Err(error) if matches!(error.fault_code, Some(701 | 702)) => (Default::default(), Some(error)),
+            Err(error) => return Err(error.into()),
+        };
+        let position_at = Instant::now();
+        self.qualify(generation)?;
+        let duration_ms = protocol::parse_time(position.av_field("TrackDuration"));
+        let relative = position.av_field("RelTime");
+        let position_ms = if relative.is_empty() {
+            let limit = duration_ms.filter(|&ms| ms > 0).unwrap_or(known_duration_ms);
+            protocol::parse_time(position.av_field("AbsTime")).filter(|&ms| limit > 0 && ms <= limit)
+        } else {
+            protocol::parse_time(relative)
+        };
+        let mut uri = position.av_field("TrackURI").to_owned();
+        if position_ms.is_some_and(|ms| ms > 0) && uri.is_empty() {
+            let media = protocol::transport(&self.client, &self.device, "GetMediaInfo", &[]);
+            self.qualify(generation)?;
+            if let Ok(media) = media {
+                uri = media.av_field("CurrentURI").to_owned();
+            }
+        }
         let transport = protocol::transport(&self.client, &self.device, "GetTransportInfo", &[])?;
         self.qualify(generation)?;
-        let position = protocol::transport(&self.client, &self.device, "GetPositionInfo", &[])?;
-        self.qualify(generation)?;
+        let phase = transport.av_field("CurrentTransportState").to_ascii_uppercase();
+        if let Some(error) = position_error {
+            if !matches!(phase.as_str(), "STOPPED" | "NO_MEDIA_PRESENT") {
+                return Err(error.into());
+            }
+        }
         Ok(Poll {
-            phase: protocol::xml_value(&transport, "CurrentTransportState")?,
-            position_ms: protocol::parse_time(&protocol::xml_value(&position, "RelTime")?),
-            duration_ms: protocol::parse_time(&protocol::xml_value(&position, "TrackDuration")?),
-            uri: protocol::xml_value(&position, "TrackURI")?,
+            phase,
+            position_ms,
+            position_at,
+            duration_ms,
+            uri,
             revision,
         })
     }
@@ -524,6 +579,7 @@ pub enum Action {
 pub struct Poll {
     pub phase: String,
     pub position_ms: Option<u64>,
+    pub position_at: Instant,
     pub duration_ms: Option<u64>,
     pub uri: String,
     pub revision: u64,
@@ -558,11 +614,15 @@ pub fn metadata(track: &Track, uri: &str, mime: &str, cover: &str) -> String {
 #[derive(Default)]
 pub struct NaturalEndTracker {
     playing: Option<(u64, std::time::Instant, u64)>,
+    /// Near-end position the renderer keeps reporting while PLAYING/PAUSED:
+    /// (anchor position, revision, first seen, already completed).
+    stall: Option<(u64, u64, std::time::Instant, bool)>,
 }
 
 impl NaturalEndTracker {
     pub fn reset(&mut self) {
         self.playing = None;
+        self.stall = None;
     }
 
     /// Stale control receipts are ignored without consuming current evidence.
@@ -579,6 +639,7 @@ impl NaturalEndTracker {
             return false;
         }
         let same_uri = !expected_uri.is_empty() && poll.uri == expected_uri;
+        let uri_owned = same_uri || poll.uri.is_empty();
         let previous = self.playing.take();
         let ended = previous.is_some_and(|(position_ms, received_at, revision)| {
             let Some(elapsed) = now.checked_duration_since(received_at) else {
@@ -591,15 +652,52 @@ impl NaturalEndTracker {
             let estimated = position_ms.saturating_add(elapsed.as_millis() as u64);
             let candidate = estimated.max(poll.position_ms.unwrap_or(0)).min(duration_ms);
             natural_end(true, &poll.phase, candidate, duration_ms,
-                desired_play, same_uri || poll.uri.is_empty())
+                desired_play, uri_owned)
         });
+        // Some renderers pass through TRANSITIONING between the last PLAYING
+        // sample and STOPPED; that hop keeps (never renews) the earlier sample.
+        if desired_play && uri_owned && poll.phase == "TRANSITIONING" {
+            self.playing = previous.filter(|(_, _, revision)| *revision == current_revision);
+        }
         if desired_play && same_uri && poll.phase == "PLAYING" {
             if let Some(position_ms) = poll.position_ms.filter(|position| *position > 0) {
-                self.playing = Some((position_ms, now, current_revision));
+                self.playing = Some((position_ms, poll.position_at, current_revision));
             }
         }
-        ended
+        ended || self.observe_stall(poll, same_uri, duration_ms, desired_play, current_revision)
     }
+
+    /// Renderers that never report STOPPED keep PLAYING/PAUSED with a frozen
+    /// position at the end. Three seconds without movement there completes once.
+    fn observe_stall(&mut self, poll: &Poll, same_uri: bool, duration_ms: u64,
+        desired_play: bool, current_revision: u64) -> bool {
+        let near_end = poll.position_ms.filter(|position| {
+            desired_play && same_uri && duration_ms > 2000 && *position > 0
+                && matches!(poll.phase.as_str(), "PLAYING" | "PAUSED_PLAYBACK")
+                && position.saturating_add(STALL_END_WINDOW_MS) >= duration_ms
+        });
+        let Some(position_ms) = near_end else {
+            self.stall = None;
+            return false;
+        };
+        let (anchor, since, fired) = match self.stall {
+            Some((anchor, revision, since, fired))
+                if revision == current_revision && anchor.abs_diff(position_ms) <= 500 => (anchor, since, fired),
+            _ => (position_ms, poll.position_at, false),
+        };
+        let stalled = !fired && poll.position_at.checked_duration_since(since)
+            .is_some_and(|frozen| frozen >= Duration::from_millis(STALL_END_MS));
+        self.stall = Some((anchor, current_revision, since, fired || stalled));
+        stalled
+    }
+}
+
+const STALL_END_WINDOW_MS: u64 = 1500;
+const STALL_END_MS: u64 = 3000;
+
+/// Reported durations often exceed the streamed audio by a few seconds.
+pub fn end_tolerance_ms(duration_ms: u64) -> u64 {
+    (duration_ms * 3 / 100).clamp(1800, 8000)
 }
 
 /// Terminal state and URI compatibility alone do not establish natural completion.
@@ -618,7 +716,7 @@ pub fn natural_end(
         && matches!(phase, "STOPPED" | "NO_MEDIA_PRESENT")
         && duration_ms > 2000
         && previous_ms > 0
-        && previous_ms.saturating_add(1800) >= duration_ms
+        && previous_ms.saturating_add(end_tolerance_ms(duration_ms)) >= duration_ms
 }
 
 /// Isolated real transport for adapter regressions; never discovers LAN devices.
@@ -718,9 +816,11 @@ mod tests {
         assert!(!natural_end(true, "NO_MEDIA_PRESENT", 29_000, 0, true, true));
     }
 
-    fn sample(phase: &str, uri: &str, position_ms: u64, revision: u64) -> Poll {
-        Poll { phase: phase.into(), uri: uri.into(), position_ms: Some(position_ms),
-            duration_ms: Some(60_000), revision }
+    fn samples_at(position_at: Instant) -> impl Fn(&str, &str, u64, u64) -> Poll {
+        move |phase, uri, position_ms, revision| Poll {
+            phase: phase.into(), uri: uri.into(), position_ms: Some(position_ms),
+            position_at, duration_ms: Some(60_000), revision,
+        }
     }
 
     #[test]
@@ -729,6 +829,7 @@ mod tests {
         for duration in [0, 1, 1000, 2000] {
             let mut tracker = NaturalEndTracker::default();
             let now = std::time::Instant::now();
+            let sample = samples_at(now);
             assert!(!tracker.observe(&sample("PLAYING", uri, 900, 1), uri, duration, true, 1, now));
             assert!(!tracker.observe(&sample("STOPPED", "", 0, 1), uri, duration, true, 1,
                 now + Duration::from_millis(100)), "duration={duration}");
@@ -739,6 +840,7 @@ mod tests {
     fn natural_end_tracker_accepts_owned_or_empty_terminal_uri_once() {
         let uri = "http://127.0.0.1/media/current";
         let now = std::time::Instant::now();
+        let sample = samples_at(now);
         for phase in ["STOPPED", "NO_MEDIA_PRESENT"] {
             for terminal_uri in [uri, ""] {
                 let mut tracker = NaturalEndTracker::default();
@@ -755,6 +857,7 @@ mod tests {
     fn natural_end_tracker_requires_fresh_owned_device_playing_evidence() {
         let uri = "http://127.0.0.1/media/current";
         let now = std::time::Instant::now();
+        let sample = samples_at(now);
         for (first_phase, first_uri, first_position, terminal_uri, intent, elapsed) in [
             ("PLAYING", uri, 59_000, uri, true, 5001),
             ("PLAYING", uri, 59_000, "http://127.0.0.1/foreign", true, 100),
@@ -773,13 +876,18 @@ mod tests {
         }
         let mut tracker = NaturalEndTracker::default();
         assert!(!tracker.observe(&sample("STOPPED", "", 59_000, 1), uri, 60_000, true, 1, now), "fresh load");
+        let slow = samples_at(now - Duration::from_secs(6))("PLAYING", uri, 59_000, 1);
+        tracker.observe(&slow, uri, 60_000, true, 1, now);
+        assert!(!tracker.observe(&sample("STOPPED", "", 0, 1), uri, 60_000, true, 1, now),
+            "delayed transport or media lookup must not renew an old position");
     }
 
     #[test]
     fn natural_end_tracker_invalidates_on_nonplaying_error_and_control_changes() {
         let uri = "http://127.0.0.1/media/current";
         let now = std::time::Instant::now();
-        for phase in ["PAUSED_PLAYBACK", "TRANSITIONING", "UNKNOWN", "PLAYING"] {
+        let sample = samples_at(now);
+        for phase in ["PAUSED_PLAYBACK", "UNKNOWN", "PLAYING"] {
             let mut tracker = NaturalEndTracker::default();
             tracker.observe(&sample("PLAYING", uri, 59_000, 1), uri, 60_000, true, 1, now);
             // Even PLAYING with no usable raw position cannot preserve older evidence.
@@ -801,6 +909,7 @@ mod tests {
     fn natural_end_tracker_uses_current_position_and_bounded_monotonic_time() {
         let uri = "http://127.0.0.1/media/current";
         let now = std::time::Instant::now();
+        let sample = samples_at(now);
         for (previous, current, elapsed, expected) in [
             (58_000, 59_500, 0, true), (58_000, 0, 199, false),
             (58_000, 0, 200, true), (53_200, 0, 5000, true),
@@ -815,6 +924,69 @@ mod tests {
         tracker.observe(&sample("PLAYING", uri, 59_000, 1), uri, 60_000, true, 1, now);
         assert!(!tracker.observe(&sample("STOPPED", uri, 0, 1), uri, 60_000, true, 1,
             now - Duration::from_millis(1)), "clock moved backwards");
+    }
+
+    #[test]
+    fn natural_end_tracker_keeps_playing_evidence_across_transitioning() {
+        let uri = "http://127.0.0.1/media/current";
+        let now = std::time::Instant::now();
+        let sample = samples_at(now);
+        for (position, expected) in [(59_000, true), (20_000, false)] {
+            let mut tracker = NaturalEndTracker::default();
+            assert!(!tracker.observe(&sample("PLAYING", uri, position, 1), uri, 60_000, true, 1, now));
+            assert!(!tracker.observe(&sample("TRANSITIONING", "", 0, 1), uri, 60_000, true, 1,
+                now + Duration::from_millis(500)));
+            let stop = sample("STOPPED", "", 0, 1);
+            assert_eq!(tracker.observe(&stop, uri, 60_000, true, 1, now + Duration::from_millis(1000)), expected, "{position}");
+            assert!(!tracker.observe(&stop, uri, 60_000, true, 1, now + Duration::from_millis(2000)), "completes once");
+        }
+        let mut tracker = NaturalEndTracker::default();
+        tracker.observe(&sample("PLAYING", uri, 59_000, 1), uri, 60_000, true, 1, now);
+        tracker.observe(&sample("TRANSITIONING", "", 0, 1), uri, 60_000, false, 1, now);
+        assert!(!tracker.observe(&sample("STOPPED", "", 0, 1), uri, 60_000, true, 1, now), "pause intent revokes evidence");
+    }
+
+    #[test]
+    fn natural_end_tolerates_streams_shorter_than_reported_duration() {
+        assert_eq!(end_tolerance_ms(60_000), 1800);
+        assert_eq!(end_tolerance_ms(180_000), 5400);
+        assert_eq!(end_tolerance_ms(600_000), 8000);
+        assert!(natural_end(true, "STOPPED", 175_000, 180_000, true, true));
+        assert!(!natural_end(true, "STOPPED", 170_000, 180_000, true, true));
+        let uri = "http://127.0.0.1/media/current";
+        let now = std::time::Instant::now();
+        let sample = samples_at(now);
+        let mut tracker = NaturalEndTracker::default();
+        tracker.observe(&sample("PLAYING", uri, 175_500, 1), uri, 180_000, true, 1, now);
+        assert!(tracker.observe(&sample("STOPPED", "", 0, 1), uri, 180_000, true, 1, now + Duration::from_millis(1000)));
+    }
+
+    #[test]
+    fn natural_end_tracker_completes_a_renderer_frozen_at_the_end_once() {
+        let uri = "http://127.0.0.1/media/current";
+        let start = std::time::Instant::now();
+        for phase in ["PLAYING", "PAUSED_PLAYBACK"] {
+            let mut tracker = NaturalEndTracker::default();
+            let mut completions = 0;
+            for second in 0..8 {
+                let poll = samples_at(start + Duration::from_secs(second))(phase, uri, 59_500, 1);
+                if tracker.observe(&poll, uri, 60_000, true, 1, poll.position_at) { completions += 1; }
+                assert_eq!(completions, usize::from(second >= 3), "{phase}/{second}");
+            }
+        }
+        for (desired_play, position, poll_uri) in [(false, 59_500, uri), (true, 50_000, uri), (true, 59_500, "")] {
+            let mut tracker = NaturalEndTracker::default();
+            for second in 0..8 {
+                let poll = samples_at(start + Duration::from_secs(second))("PAUSED_PLAYBACK", poll_uri, position, 1);
+                assert!(!tracker.observe(&poll, uri, 60_000, desired_play, 1, poll.position_at),
+                    "{desired_play}/{position}/{poll_uri}");
+            }
+        }
+        let mut tracker = NaturalEndTracker::default();
+        for (second, position) in [(0, 58_600), (1, 59_600), (2, 59_600), (3, 59_600)] {
+            let poll = samples_at(start + Duration::from_secs(second))("PLAYING", uri, position, 1);
+            assert!(!tracker.observe(&poll, uri, 60_000, true, 1, poll.position_at), "moving then frozen < 3s");
+        }
     }
 
     #[test]
@@ -860,7 +1032,7 @@ mod tests {
                 0,
             )
             .unwrap();
-        let state = connection.poll(1).unwrap();
+        let state = connection.poll(1, 30_000).unwrap();
         assert_eq!(state.phase, "PLAYING");
         assert_eq!(state.uri, loaded.uri);
         let head = client.head(&loaded.uri).send().unwrap();
@@ -877,7 +1049,7 @@ mod tests {
         connection
             .action(1, connection.effect_revision(Action::Pause), Action::Pause)
             .unwrap();
-        assert_eq!(connection.poll(1).unwrap().phase, "PAUSED_PLAYBACK");
+        assert_eq!(connection.poll(1, 30_000).unwrap().phase, "PAUSED_PLAYBACK");
         connection.change_intent(true);
         let play_revision = connection.effect_revision(Action::Play);
         connection.change_volume();
@@ -890,7 +1062,7 @@ mod tests {
                 Action::Volume(0.4),
             )
             .unwrap();
-        assert_eq!(connection.poll(1).unwrap().phase, "PLAYING");
+        assert_eq!(connection.poll(1, 30_000).unwrap().phase, "PLAYING");
         connection.change_seek();
         connection
             .action(
@@ -899,13 +1071,13 @@ mod tests {
                 Action::Seek(5000),
             )
             .unwrap();
-        assert!(connection.poll(1).unwrap().position_ms.unwrap() >= 5000);
+        assert!(connection.poll(1, 30_000).unwrap().position_ms.unwrap() >= 5000);
         connection.begin_load(2, false);
         assert!(connection.action(1, play_revision, Action::Play).is_err());
         connection
             .action(2, connection.effect_revision(Action::Stop), Action::Stop)
             .unwrap();
-        assert_eq!(connection.poll(2).unwrap().phase, "STOPPED");
+        assert_eq!(connection.poll(2, 30_000).unwrap().phase, "STOPPED");
         manager.disconnect();
     }
 }

@@ -149,7 +149,9 @@ fn translate_at(directory: &Path, input: &str, cancel: Arc<Cancellation>) -> Res
     let output_path = work.path.join("output.json");
     fs::write(&input_path, input).map_err(|_| "写入待翻译字幕失败")?;
     let mut command = Command::new(directory.join("runtime/python.exe"));
-    command.arg("-I").arg(directory.join("runtime/worker.py")).arg("--model").arg(directory.join("translate-en_zh-1_9"))
+    // Use this app's worker, including after upgrading an already installed runtime.
+    // Passing code as a process argument avoids rewriting a shared script mid-job.
+    command.arg("-I").arg("-c").arg(WORKER).arg("--model").arg(directory.join("translate-en_zh-1_9"))
         .arg("--input").arg(input_path).arg("--output").arg(&output_path)
         .current_dir(directory.join("runtime")).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     #[cfg(windows)] { use std::os::windows::process::CommandExt; command.creation_flags(0x0800_0000); }

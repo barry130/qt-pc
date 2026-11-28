@@ -286,9 +286,13 @@ pub(super) fn decode_transcript_chunk(path: &Path, chunk: i64, cancel: Arc<Cance
     extract_with_overlap(decoder, chunk, cancel, 0)
 }
 
-pub(super) fn decode_window(path: &Path, window: i64, cancel: Arc<Cancellation>) -> Result<AudioChunk, String> {
+/// 解码连续 count 个小窗（各 20 秒，前后各带 1 秒上下文）。
+/// 前端只在播放位置前方合并小窗；首窗仍单窗请求，保证尽快出字。
+pub(super) fn decode_window_range(path: &Path, window: i64, count: i64, cancel: Arc<Cancellation>) -> Result<AudioChunk, String> {
     let decoder = crate::audio::engine::decode_local_file(path)?;
-    extract_range(decoder, (window * WINDOW_MS - 1000).max(0), (window + 1) * WINDOW_MS + 1000, cancel)
+    let first = (window * WINDOW_MS - 1000).max(0);
+    let last = (window + count) * WINDOW_MS + 1000;
+    extract_range(decoder, first, last, cancel)
 }
 
 fn extract_with_overlap<S: Source>(

@@ -1,6 +1,7 @@
 //! whisper.cpp CLI 通过原生选择器或校验后的官方下载配置；启动不经 shell。
 use super::{
     audio::{AudioChunk, Cancellation},
+    install::recommended_whisper_model_path as model_path,
     Cue,
 };
 use crate::{
@@ -76,20 +77,6 @@ fn engine_path(raw: &str) -> Result<PathBuf, String> {
         "whisper-cli"
     }) {
         return Err("请选择解压后的 whisper-cli 引擎，保留同目录的依赖文件".into());
-    }
-    Ok(path)
-}
-
-fn model_path(raw: &str) -> Result<PathBuf, String> {
-    let path = checked_file(raw, "Whisper 模型")?;
-    let mut file = std::fs::File::open(&path).map_err(|_| "无法读取 Whisper 模型")?;
-    let length = file.metadata().map_err(|_| "无法检查 Whisper 模型")?.len();
-    let mut header = [0u8; 4];
-    file.read_exact(&mut header).map_err(|_| "模型文件不完整")?;
-    if header != *b"lmgg" || !(1_000_000..=5_000_000_000).contains(&length) {
-        return Err(
-            "需要 whisper.cpp 的 GGML .bin 模型，请勿选择下载网页、GGUF 或未完成的文件".into(),
-        );
     }
     Ok(path)
 }
@@ -212,7 +199,7 @@ impl Drop for WorkFiles {
     }
 }
 
-pub(super) struct OwnedChild(pub Child);
+pub(crate) struct OwnedChild(pub Child);
 impl Drop for OwnedChild {
     fn drop(&mut self) {
         let _ = self.0.kill();
@@ -317,7 +304,9 @@ fn transcribe_windows(runtime: &Runtime, chunk: &AudioChunk, options: &Recogniti
     let output = files.directory.join("result");
     let duration = chunk.end_ms - chunk.start_ms;
     let mut cues = Vec::new();
-    for (core_start, core_end) in windows {
+    // whisper-cli 每次进程都要重新装载模型；把连续小窗按最长 60 秒合并成一次识别，
+    // 摊销装载成本（不改变逐窗完成记录，也不宣称实时）。
+    for (core_start, core_end) in group_windows(windows, 60_000) {
         cancel.check()?;
         let start = (core_start - 1000).max(0);
         let end = (core_end + 1000).min(duration);
@@ -336,6 +325,18 @@ fn transcribe_windows(runtime: &Runtime, chunk: &AudioChunk, options: &Recogniti
         merge_window(&mut cues, window, start, core_start, core_end);
     }
     Ok(cues)
+}
+
+/// 把连续小窗合并成最长 max_span 的识别组，一次 whisper-cli 进程处理一组。
+fn group_windows(windows: Vec<(i64, i64)>, max_span: i64) -> Vec<(i64, i64)> {
+    let mut groups: Vec<(i64, i64)> = Vec::new();
+    for (start, end) in windows {
+        match groups.last_mut() {
+            Some((group_start, group_end)) if end - *group_start <= max_span => *group_end = end,
+            _ => groups.push((start, end)),
+        }
+    }
+    groups
 }
 
 /// 自动语言只针对短窗口判断，避免五分钟内中英切换时把全部音频套用一种语言。
@@ -482,7 +483,8 @@ fn parse_output(raw: &str, duration_ms: i64) -> Result<Vec<Cue>, String> {
         cues.push(Cue {
             start_ms: start,
             end_ms: end.min(duration_ms),
-            text: text.into(),
+            // 本地语音识别输出统一转为简体；导入/发布方原文不经过这里。
+            text: super::simplified::to_simplified(text),
             translation: String::new(),
             chunk_index: None,
         });
@@ -506,24 +508,24 @@ mod tests {
     }
     #[test]
     fn model_validation_and_work_files_cleanup() {
-        use std::io::Write;
         let root = test_root();
         let files = WorkFiles::new(&root).unwrap();
         let directory = files.directory.clone();
-        let path = directory.join("input.wav");
+        let path = root.join("fixture-ggml-base.bin");
         std::fs::write(&path, b"<html>download page</html>").unwrap();
         assert!(model_path(path.to_str().unwrap()).is_err());
-        std::fs::write(&path, b"lmgg").unwrap();
-        assert!(model_path(path.to_str().unwrap()).is_err());
-        let mut model = std::fs::File::create(&path).unwrap();
-        model.write_all(b"lmgg").unwrap();
-        model.set_len(1_000_000).unwrap();
-        drop(model);
+        super::super::write_recommended_whisper_fixture(&path);
         assert!(model_path(path.to_str().unwrap()).is_ok());
         assert!(engine_path(path.to_str().unwrap()).is_err());
+        let tiny = root.join("ggml-tiny.bin");
+        std::fs::rename(&path, &tiny).unwrap();
+        assert!(model_path(tiny.to_str().unwrap()).is_err(), "非推荐模型必须拒绝");
+        std::fs::remove_file(tiny).unwrap();
+        assert!(model_path(path.to_str().unwrap()).is_err());
+        std::fs::write(directory.join("input.wav"), b"fixture").unwrap();
+        std::fs::write(directory.join("result.json"), b"{}").unwrap();
         drop(files);
         assert!(!directory.exists());
-        assert!(model_path(path.to_str().unwrap()).is_err());
         assert!(crate::ipc_guard::authorize_generic_setting(CONFIG_KEY).is_err());
         std::fs::remove_dir(root).unwrap();
     }
@@ -593,6 +595,15 @@ mod tests {
             );
             reader.join().unwrap();
         }
+    }
+    #[test]
+    fn local_asr_output_converts_traditional_to_simplified() {
+        let cues = parse_output(
+            r#"{"transcription":[{"offsets":{"from":100,"to":2200},"text":" 這裡的語音識別 "}]}"#,
+            3000,
+        )
+        .unwrap();
+        assert_eq!(cues[0].text, "这里的语音识别");
     }
     #[test]
     fn whisper_offsets_are_milliseconds_and_silence_is_valid() {
@@ -707,6 +718,11 @@ mod tests {
     fn short_windows_cover_audio_without_tiny_tails() {
         assert_eq!(recognition_windows(49_008), vec![(0, 20000), (20000, 49008)]);
         assert_eq!(recognition_windows(10_000), vec![(0, 10000)]);
+        // 合并组不跨 60 秒上限；单窗与空列表保持原样。
+        assert_eq!(group_windows(vec![(0, 20_000), (20_000, 40_000), (40_000, 49_008)], 60_000), vec![(0, 49_008)]);
+        assert_eq!(group_windows(vec![(0, 20_000), (20_000, 40_000), (40_000, 60_000), (60_000, 80_000)], 60_000), vec![(0, 60_000), (60_000, 80_000)]);
+        assert_eq!(group_windows(vec![(0, 10_000)], 60_000), vec![(0, 10_000)]);
+        assert_eq!(group_windows(Vec::new(), 60_000), Vec::<(i64, i64)>::new());
         let windows = recognition_windows(304_000);
         assert_eq!(windows.last(), Some(&(280000, 304000)));
         assert!(windows.windows(2).all(|w| w[0].1 == w[1].0));
@@ -771,7 +787,7 @@ mod tests {
                     .unwrap(),
             )
             .unwrap(),
-            model: model_path(root.join("ggml-tiny.bin").to_str().unwrap()).unwrap(),
+            model: model_path(root.join("ggml-base.bin").to_str().unwrap()).unwrap(),
             cpu_only: true,
         };
         let cancel = Arc::new(Cancellation::default());
@@ -801,7 +817,7 @@ mod tests {
         assert!(cues.iter().all(|c| c.end_ms > c.start_ms));
         println!(
             "{}",
-            serde_json::json!({ "model": "tiny", "threads": 4, "gpu": false, "elapsedMs": started.elapsed().as_millis(), "cues": cues })
+            serde_json::json!({ "model": "base", "threads": 4, "gpu": false, "elapsedMs": started.elapsed().as_millis(), "cues": cues })
         );
         assert_eq!(
             std::fs::read_dir(root.join("真实识别 输出"))
@@ -825,7 +841,7 @@ mod tests {
             };
             let cancel = Arc::new(Cancellation::default());
             let started = Instant::now();
-            let chunk = super::super::audio::decode_window(&input, index, cancel.clone()).unwrap();
+            let chunk = super::super::audio::decode_window_range(&input, index, 1, cancel.clone()).unwrap();
             let duration = chunk.end_ms - chunk.start_ms;
             std::fs::write(root.join(format!("window-{index}.wav")), &chunk.wav).unwrap();
             let cues = transcribe(runtime, chunk, String::new(), 4, false, root.join("work"), cancel).unwrap();

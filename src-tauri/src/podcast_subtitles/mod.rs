@@ -5,6 +5,12 @@ mod install;
 mod models;
 mod offline;
 mod parse;
+#[cfg(all(test, target_os = "windows"))]
+mod fetch_it;
+#[cfg(all(test, target_os = "windows"))]
+mod fetch_ipc;
+mod simplified;
+pub(crate) use simplified::to_simplified;
 mod translation;
 pub use commands::*;
 pub use install::*;

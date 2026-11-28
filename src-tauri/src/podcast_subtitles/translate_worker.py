@@ -2,13 +2,20 @@
 import argparse
 import json
 import re
+import unicodedata
 from pathlib import Path
 
 
-def has_chinese(text):
+def needs_translation(text):
     han = sum("\u3400" <= c <= "\u9fff" for c in text)
-    letters = sum(c.isalpha() for c in text)
-    return han >= 2 and han / max(1, letters) >= 0.15
+    latin = 0
+    for char in text:
+        if not char.isalpha() or "\u3400" <= char <= "\u9fff":
+            continue
+        if not unicodedata.name(char, "").startswith("LATIN "):
+            return False  # EN→ZH cannot translate Japanese, Korean or other scripts.
+        latin += 1
+    return latin > 0 and latin > han
 
 
 def pieces(text, tokenizer):
@@ -45,7 +52,7 @@ def main():
     output = []
     for row in rows:
         text = row["text"].strip()
-        if has_chinese(text):
+        if not needs_translation(text):
             translated = text
         else:
             groups = pieces(text, tokenizer)

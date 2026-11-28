@@ -28,11 +28,77 @@ pub(super) struct Asset {
     pub sha256: &'static str,
 }
 // Model repository revision 5359861c739e955e79d9a303bcbc70fb988958b1; LFS SHA-256.
-const MODELS: [(&str, &str, Asset); 3] = [
-    ("tiny", "tiny · 轻量快速", Asset { name: "ggml-tiny.bin", url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-tiny.bin", bytes: 77_691_713, sha256: "be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21" }),
-    ("base", "base · 推荐", Asset { name: "ggml-base.bin", url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-base.bin", bytes: 147_951_465, sha256: "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe" }),
-    ("small", "small · 更准确，较慢", Asset { name: "ggml-small.bin", url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small.bin", bytes: 487_601_967, sha256: "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b" }),
+pub const RECOMMENDED_MODEL_BYTES: u64 = 147_951_465;
+const MODELS: [(&str, &str, Asset); 1] = [
+    ("base", "base · 推荐", Asset { name: "ggml-base.bin", url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-base.bin", bytes: RECOMMENDED_MODEL_BYTES, sha256: "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe" }),
 ];
+pub(super) const RECOMMENDED_MODEL: Asset = MODELS[0].2;
+
+// whisper.cpp's legacy GGML header for the pinned multilingual base (F16) model.
+const RECOMMENDED_MODEL_HEADER: [u32; 12] = [
+    0x6767_6d6c, // GGML magic
+    51_865,      // vocabulary size
+    1_500,
+    512,
+    8,
+    6, // audio context, state, heads, layers
+    448,
+    512,
+    8,
+    6, // text context, state, heads, layers
+    80,
+    1, // mel bins, file type (F16)
+];
+
+pub(crate) fn recommended_whisper_model_path(raw: &str) -> Result<PathBuf, String> {
+    let path = Path::new(raw);
+    if !path.is_absolute() {
+        return Err("请先安装或选择推荐的 Whisper base 模型".into());
+    }
+    let path = path
+        .canonicalize()
+        .map_err(|_| "Whisper 模型不存在或无法访问，请重新选择")?;
+    if !path.is_file() {
+        return Err("Whisper 模型需要是一个文件".into());
+    }
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("");
+    // The installer may prefix the filename when replacing a corrupt managed asset.
+    if !name.eq_ignore_ascii_case(RECOMMENDED_MODEL.name)
+        && !name.to_ascii_lowercase().ends_with("-ggml-base.bin")
+    {
+        return Err("Whisper 固定使用推荐的 base 模型（ggml-base.bin）".into());
+    }
+
+    // Keep readiness checks cheap. Managed downloads also verify the complete SHA-256.
+    let mut file = File::open(&path).map_err(|_| "无法读取 Whisper 模型")?;
+    let length = file.metadata().map_err(|_| "无法检查 Whisper 模型")?.len();
+    if length != RECOMMENDED_MODEL.bytes {
+        return Err("Whisper 模型大小与推荐的 base 模型不符".into());
+    }
+    let mut header = [0u8; RECOMMENDED_MODEL_HEADER.len() * 4];
+    file.read_exact(&mut header).map_err(|_| "模型文件不完整")?;
+    if !header
+        .chunks_exact(4)
+        .zip(RECOMMENDED_MODEL_HEADER)
+        .all(|(field, expected)| field == expected.to_le_bytes())
+    {
+        return Err("Whisper 模型不是推荐的 GGML base 模型".into());
+    }
+    Ok(path)
+}
+
+#[cfg(test)]
+pub(crate) fn write_recommended_whisper_fixture(path: &Path) {
+    let mut file = File::create(path).unwrap();
+    for field in RECOMMENDED_MODEL_HEADER {
+        file.write_all(&field.to_le_bytes()).unwrap();
+    }
+    file.set_len(RECOMMENDED_MODEL.bytes).unwrap();
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DownloadModel {
@@ -67,7 +133,7 @@ fn job() -> &'static Mutex<Option<InstallJob>> {
     static JOB: OnceLock<Mutex<Option<InstallJob>>> = OnceLock::new();
     JOB.get_or_init(Mutex::default)
 }
-pub(super) fn with_idle<T>(work: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+pub(crate) fn with_idle<T>(work: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
     let guard = job().lock().unwrap_or_else(|p| p.into_inner());
     if guard.as_ref().is_some_and(|j| j.progress.running) {
         return Err("正在安装离线识别，请等待完成或取消".into());
@@ -132,7 +198,6 @@ pub async fn cmd_podcast_whisper_install(
         .map(|(_, _, a)| *a)
         .ok_or("不支持的模型")?;
     let db = state.db.as_ref().ok_or("数据库不可用")?.clone();
-    let root = crate::app_paths::data_root(&app).join("offline-whisper");
     let cancel = Arc::new(Cancellation::default());
     let initial = InstallProgress {
         id: format!("{:016x}", fastrand::u64(..)),
@@ -144,16 +209,18 @@ pub async fn cmd_podcast_whisper_install(
         total_bytes: 0,
         error: String::new(),
     };
-    {
+    let root = {
         let mut guard = job().lock().unwrap_or_else(|p| p.into_inner());
         if guard.as_ref().is_some_and(|j| j.progress.running) {
             return Err("已有离线模型正在下载".into());
         }
+        let root = crate::subtitle_models::root(&app, Some(&db))?.join("offline-whisper");
         *guard = Some(InstallJob {
             progress: initial.clone(),
             cancel: cancel.clone(),
         });
-    }
+        root
+    };
     let id = initial.id.clone();
     tauri::async_runtime::spawn(async move {
         let result = install(&root, asset, &cancel, &id).await;
@@ -386,7 +453,10 @@ fn engine_entries(
         cancel.check()?;
         let mut item = zip.by_index(i).map_err(|_| "无法读取引擎压缩包内容")?;
         // zip 9.x 起 name() 返回 Result<Cow<str>>：中央目录名读取/解码失败不再被静默忽略。
-        let name = item.name().map_err(|_| "无法读取引擎压缩包内容")?.into_owned();
+        let name = item
+            .name()
+            .map_err(|_| "无法读取引擎压缩包内容")?
+            .into_owned();
         if name.contains('\\')
             || name.contains(':')
             || name.split('/').any(|p| p == ".." || p == ".")
@@ -562,6 +632,9 @@ mod tests {
     }
     #[test]
     fn hash_verification_and_cancelled_staging_do_not_modify_previous_configuration() {
+        assert_eq!(MODELS.len(), 1);
+        assert_eq!(MODELS[0].0, "base");
+        assert_eq!(MODELS[0].2.name, "ggml-base.bin");
         let stage = fixture();
         let db = crate::db::Database::open_in_memory().unwrap();
         let engine = stage.path.join(if cfg!(windows) {
@@ -569,14 +642,12 @@ mod tests {
         } else {
             "whisper-cli"
         });
-        let model = stage.path.join("valid.bin");
+        let model = stage.path.join("fixture-ggml-base.bin");
         fs::write(&engine, b"fixture").unwrap();
-        let mut file = File::create(&model).unwrap();
-        file.write_all(b"lmgg").unwrap();
-        file.set_len(1_000_000).unwrap();
-        drop(file);
+        write_recommended_whisper_fixture(&model);
         offline::configure_install(&db, &engine, &model).unwrap();
         let before = serde_json::to_value(offline::status(&db).unwrap()).unwrap();
+        assert_eq!(before["ready"], true);
         assert!(offline::configure_install(&db, &engine, &stage.path.join("missing.bin")).is_err());
         assert_eq!(
             before,
@@ -649,7 +720,7 @@ mod tests {
             .any(|cue| cue.text.to_lowercase().contains("country")));
         assert!(cues.iter().all(|cue| cue.end_ms > cue.start_ms));
         println!(
-            "official engine + tiny verified; install reused; {} timestamped cues",
+            "official engine + recommended base verified; install reused; {} timestamped cues",
             cues.len()
         );
     }

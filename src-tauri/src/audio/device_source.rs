@@ -9,7 +9,7 @@ use std::time::Duration;
 use rodio::source::SeekError;
 use rodio::{ChannelCount, SampleRate, Source};
 
-pub(super) struct DeviceSource<S> {
+pub(crate) struct DeviceSource<S> {
     inner: S,
     channels: ChannelCount,
     sample_rate: SampleRate,
@@ -24,7 +24,7 @@ pub(super) struct DeviceSource<S> {
 }
 
 impl<S: Source> DeviceSource<S> {
-    pub(super) fn new(inner: S, channels: ChannelCount, sample_rate: SampleRate) -> Self {
+    pub(crate) fn new(inner: S, channels: ChannelCount, sample_rate: SampleRate) -> Self {
         let count = usize::from(channels.get());
         Self {
             inner,

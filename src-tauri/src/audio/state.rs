@@ -55,9 +55,12 @@ pub struct PlaybackStateSnapshot {
     /// 当前实际播放地址（在线曲目才有；前端播放条调试面板展示用）
     pub play_url: Option<String>,
     pub error: Option<String>,
-    /// 睡眠定时：Some(剩余毫秒) = 定时已武装（快照时刻的剩余量，前端本地倒计时）；
+    /// 睡眠定时：Some(请求的毫秒数) = 定时已武装；展示倒计时读取 end_at_ms。
     /// None = 未定时。到期 / 取消 / 「播完当前歌停止」触发后回 None。
     pub sleep_timer_ms: Option<u64>,
+    /// Absolute display deadline; the audio thread still expires on its monotonic clock.
+    /// Stable across track changes, remounts and re-arming the same duration.
+    pub sleep_timer_end_at_ms: Option<u64>,
     /// 睡眠定时模式：true = 播完当前曲目后停止（无倒计时语义）
     pub sleep_after_track: bool,
     /// 播放倍速（0.5 ~ 2.0，1.0 = 原速）。进度 / seek 的内容时间域已由引擎换算。
@@ -94,6 +97,7 @@ impl Default for PlaybackStateSnapshot {
             play_url: None,
             error: None,
             sleep_timer_ms: None,
+            sleep_timer_end_at_ms: None,
             sleep_after_track: false,
             speed: 1.0,
             track: None,

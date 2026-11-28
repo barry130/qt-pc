@@ -15,7 +15,47 @@ pub(super) struct RemotePlayback {
     duration_ms: u64,
     failures: u8,
     desired_volume: f32,
-    loaded_at: Instant,
+    startup: RendererStartup,
+}
+
+/// A television may accept SetAVTransportURI/Play before its state catches up.
+/// Only our immediately previous URI is tolerated, for a bounded interval.
+struct RendererStartup {
+    previous_uri: String,
+    deadline: Instant,
+    awaiting_play: bool,
+}
+
+impl RendererStartup {
+    fn new(previous_uri: String, autoplay: bool, now: Instant) -> Self {
+        Self { previous_uri, deadline: now + Duration::from_secs(8), awaiting_play: autoplay }
+    }
+
+    /// false means wait without committing the previous song's position or EOF.
+    fn accept(&mut self, poll: &Poll, expected: &str, desired_play: bool, now: Instant) -> Result<bool, String> {
+        let same_uri = !expected.is_empty() && poll.uri == expected;
+        if !same_uri && !self.previous_uri.is_empty() && poll.uri == self.previous_uri {
+            return if now < self.deadline { Ok(false) }
+                else { Err("接收设备未切换到新曲，请重试".into()) };
+        }
+        if !poll.uri.is_empty() && !same_uri {
+            return Err("电视已切换到其他内容，轻听投屏已停止".into());
+        }
+        if same_uri { self.previous_uri.clear(); }
+        // An empty identity still cannot supply NaturalEndTracker's owned evidence.
+        if !desired_play || matches!(poll.phase.as_str(), "PLAYING" | "PAUSED_PLAYBACK") {
+            self.awaiting_play = false;
+        }
+        if self.awaiting_play {
+            if now >= self.deadline {
+                return Err("接收设备未开始播放，请重试".into());
+            }
+            if matches!(poll.phase.as_str(), "STOPPED" | "NO_MEDIA_PRESENT") {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
 }
 
 impl RemotePlayback {
@@ -207,7 +247,7 @@ pub(super) fn route(inner: &mut EngineInner, cmd: AudioCmd) -> Option<AudioCmd> 
                         duration_ms: 0,
                         failures: 0,
                         desired_volume: snapshot.volume,
-                        loaded_at: Instant::now(),
+                        startup: RendererStartup::new(String::new(), false, Instant::now()),
                     });
                     inner.mutate(|snapshot| {
                         snapshot.cast = Some(state.clone());
@@ -360,14 +400,17 @@ pub(super) fn route(inner: &mut EngineInner, cmd: AudioCmd) -> Option<AudioCmd> 
                         // A retired generation's in-flight poll will be ignored. It
                         // must not keep the replacement media's poll loop blocked.
                         remote.poll_pending = false;
-                        remote.uri = loaded.uri;
+                        remote.startup = RendererStartup::new(
+                            std::mem::replace(&mut remote.uri, loaded.uri),
+                            loaded.playing,
+                            Instant::now(),
+                        );
                         remote.was_playing = false;
                         remote.natural_end.reset();
                         remote.last_position_ms = loaded.position_ms;
                         remote.duration_ms = duration_ms;
                         remote.failures = 0;
                         remote.last_poll = Instant::now() - Duration::from_secs(2);
-                        remote.loaded_at = Instant::now();
                     }
                     let pending_seek = inner.remote.as_mut().and_then(|remote| remote.pending_seek.take());
                     if let Some(request) = pending_seek {
@@ -432,10 +475,25 @@ pub(super) fn route(inner: &mut EngineInner, cmd: AudioCmd) -> Option<AudioCmd> 
                         return None;
                     }
                     remote.failures = 0;
-                    let same_uri = !remote.uri.is_empty() && poll.uri == remote.uri;
-                    if !poll.uri.is_empty() && !same_uri {
-                        remote_error(inner, "电视已切换到其他内容，轻听投屏已停止".into());
-                        return None;
+                    match remote.startup.accept(
+                        &poll,
+                        &remote.uri,
+                        remote.connection.desired_play.load(Ordering::Acquire),
+                        Instant::now(),
+                    ) {
+                        Ok(true) => {}
+                        Ok(false) => {
+                            inner.mutate(|state| {
+                                if state.status != PlaybackStatus::Paused {
+                                    state.status = PlaybackStatus::Buffering;
+                                }
+                            });
+                            return None;
+                        }
+                        Err(message) => {
+                            remote_error(inner, message);
+                            return None;
+                        }
                     }
                     let duration_ms = poll
                         .duration_ms
@@ -455,7 +513,7 @@ pub(super) fn route(inner: &mut EngineInner, cmd: AudioCmd) -> Option<AudioCmd> 
                         && matches!(poll.phase.as_str(), "STOPPED" | "NO_MEDIA_PRESENT")
                         && remote.connection.desired_play.load(Ordering::Acquire)
                         && (remote.was_playing
-                            || remote.loaded_at.elapsed() >= Duration::from_secs(3));
+                            || Instant::now() >= remote.startup.deadline);
                     let position_ms = if ended {
                         duration_ms
                     } else if matches!(poll.phase.as_str(), "STOPPED" | "NO_MEDIA_PRESENT")
@@ -554,7 +612,14 @@ pub(super) fn route(inner: &mut EngineInner, cmd: AudioCmd) -> Option<AudioCmd> 
             match result {
                 Ok(()) => {
                     match operation {
-                        Action::Play | Action::Pause => {}
+                        Action::Play => {
+                            if let Some(remote) = &mut inner.remote {
+                                remote.startup.awaiting_play = true;
+                                remote.startup.deadline = Instant::now() + Duration::from_secs(8);
+                            }
+                            inner.mutate(|state| state.status = PlaybackStatus::Buffering);
+                        }
+                        Action::Pause => {}
                         Action::Stop => {
                             inner.mutate(|state| state.status = PlaybackStatus::Stopped);
                             if let Some(remote) = &mut inner.remote {
@@ -755,9 +820,10 @@ pub(super) fn tick(inner: &mut EngineInner) {
     let session_id = connection.id;
     let generation = inner.load_gen;
     let revision = connection.revision.load(Ordering::Acquire);
+    let duration_ms = remote.duration_ms;
     let tx = inner.tx.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let result = connection.poll(generation);
+        let result = connection.poll(generation, duration_ms);
         let _ = tx.send(AudioCmd::DlnaPoll(Box::new(PollResult {
             session_id,
             generation,
@@ -771,6 +837,44 @@ pub(super) fn tick(inner: &mut EngineInner) {
 mod tests {
     use super::*;
     use crate::provider::types::SourceId;
+
+    fn startup_poll(phase: &str, uri: &str, now: Instant) -> Poll {
+        Poll { phase: phase.into(), uri: uri.into(), position_ms: Some(59_000),
+            position_at: now, duration_ms: Some(60_000), revision: 1 }
+    }
+
+    #[test]
+    fn dlna_startup_waits_for_our_previous_uri_but_never_accepts_foreign_content() {
+        let now = Instant::now();
+        for autoplay in [true, false] {
+            let mut guard = RendererStartup::new("previous".into(), autoplay, now);
+            let old = startup_poll("PLAYING", "previous", now);
+            assert!(!guard.accept(&old, "new", autoplay, now + Duration::from_secs(1)).unwrap());
+            assert!(guard.accept(&old, "new", autoplay, now + Duration::from_secs(8)).is_err());
+            assert!(guard.accept(&startup_poll("PLAYING", "foreign", now), "new", autoplay, now).is_err());
+            assert!(guard.accept(&startup_poll("PLAYING", "new", now), "new", autoplay, now).unwrap());
+            assert!(guard.accept(&old, "new", autoplay, now).is_err());
+        }
+    }
+
+    #[test]
+    fn dlna_startup_waits_for_playing_with_a_bounded_deadline() {
+        let now = Instant::now();
+        for phase in ["STOPPED", "NO_MEDIA_PRESENT", "TRANSITIONING", "UNKNOWN"] {
+            let mut guard = RendererStartup::new(String::new(), true, now);
+            let poll = startup_poll(phase, "new", now);
+            let accepted = guard.accept(&poll, "new", true, now + Duration::from_secs(1)).unwrap();
+            assert_eq!(accepted, matches!(phase, "TRANSITIONING" | "UNKNOWN"));
+            assert!(guard.accept(&poll, "new", true, now + Duration::from_secs(8)).is_err());
+        }
+        let mut guard = RendererStartup::new(String::new(), true, now);
+        assert!(guard.accept(&startup_poll("PLAYING", "", now), "new", true, now).unwrap());
+        // Missing identity cannot qualify EOF, but the device did leave startup.
+        assert!(guard.accept(&startup_poll("STOPPED", "", now), "new", true, now).unwrap());
+        let mut paused = RendererStartup::new(String::new(), true, now);
+        assert!(paused.accept(&startup_poll("STOPPED", "new", now), "new", false,
+            now + Duration::from_secs(10)).unwrap());
+    }
 
     #[test]
     fn unsupported_dlna_pause_keeps_natural_eof_eligible() {
@@ -904,8 +1008,16 @@ mod tests {
         Arc<super::super::super::render_control::SourceSeekPort>,
         u64,
     ) {
+        mounted_queue(vec![track("first"), track("second")])
+    }
+    fn mounted_queue(tracks: Vec<Track>) -> (
+        AudioEngine,
+        AudioCommandInbox,
+        Arc<super::super::super::render_control::SourceSeekPort>,
+        u64,
+    ) {
         let (engine, inbox) = AudioEngine::command_channel();
-        let _reply = engine.send_queue(vec![track("first"), track("second")], 0, None);
+        let _reply = engine.send_queue(tracks, 0, None);
         let mut generation = 0;
         let AudioDelivery::Playback(plan) = inbox
             .recv_timeout(Duration::from_secs(1), &mut generation)
@@ -955,12 +1067,12 @@ mod tests {
         let now = Instant::now();
         let playing = Poll {
             phase: "PLAYING".into(), position_ms: Some(58_000),
-            duration_ms: Some(60_000), uri: uri.into(), revision: 1,
+            position_at: now, duration_ms: Some(60_000), uri: uri.into(), revision: 1,
         };
         assert!(!tracker.observe(&playing, uri, 60_000, true, 1, now));
         let stopped = Poll {
             phase: "STOPPED".into(), position_ms: Some(0),
-            duration_ms: Some(0), uri: uri.into(), revision: 1,
+            position_at: now, duration_ms: Some(0), uri: uri.into(), revision: 1,
         };
         let ended_at = now + Duration::from_millis(1500);
         assert!(tracker.observe(&stopped, uri, 60_000, true, 1, ended_at),
@@ -976,72 +1088,199 @@ mod tests {
         assert!(!tracker.observe(&stopped, uri, 60_000, true, 1, ended_at));
     }
 
+    type SoapStep = (&'static str, u16, String);
+
+    fn soap_ok(action: &'static str, fields: &str) -> SoapStep {
+        (action, 200, format!("<u:{action}Response xmlns:u=\"urn:schemas-upnp-org:service:AVTransport:1\">{fields}</u:{action}Response>"))
+    }
+
+    fn soap_fault(action: &'static str, code: u16) -> SoapStep {
+        (action, 500, format!("<s:Fault><detail><UPnPError xmlns=\"urn:schemas-upnp-org:control-1-0\"><errorCode>{code}</errorCode></UPnPError></detail></s:Fault>"))
+    }
+
+    fn transport_state(phase: &str) -> SoapStep {
+        soap_ok("GetTransportInfo", &format!("<CurrentTransportState>{phase}</CurrentTransportState>"))
+    }
+
+    fn scripted_renderer(steps: Vec<SoapStep>) -> (tauri::Url, std::thread::JoinHandle<Vec<String>>) {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let url = tauri::Url::parse(&format!("http://{}/control", listener.local_addr().unwrap())).unwrap();
+        let renderer = std::thread::spawn(move || {
+            let mut requests = Vec::new();
+            let mut current_uri = String::new();
+            for (action, status, payload) in steps {
+                let started = Instant::now();
+                let mut socket = loop {
+                    match listener.accept() {
+                        Ok((socket, _)) => break socket,
+                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                            assert!(started.elapsed() < Duration::from_secs(5), "missing {action}");
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        Err(error) => panic!("accept: {error}"),
+                    }
+                };
+                socket.set_nonblocking(false).unwrap();
+                socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+                socket.set_write_timeout(Some(Duration::from_secs(3))).unwrap();
+                let mut reader = BufReader::new(&socket);
+                let mut length = 0;
+                let mut soap_action = String::new();
+                loop {
+                    let mut line = String::new();
+                    assert!(reader.read_line(&mut line).unwrap() > 0);
+                    if line == "\r\n" { break; }
+                    if let Some((name, value)) = line.split_once(':') {
+                        if name.eq_ignore_ascii_case("content-length") {
+                            length = value.trim().parse::<usize>().unwrap();
+                        } else if name.eq_ignore_ascii_case("soapaction") {
+                            soap_action = value.trim().to_string();
+                        }
+                    }
+                }
+                assert!(soap_action.ends_with(&format!("#{action}\"")), "expected {action}, got {soap_action}");
+                let mut request = vec![0; length];
+                reader.read_exact(&mut request).unwrap();
+                let request = String::from_utf8(request).unwrap();
+                if action == "SetAVTransportURI" {
+                    current_uri = request.split("<CurrentURI>").nth(1).unwrap()
+                        .split("</CurrentURI>").next().unwrap().to_owned();
+                }
+                requests.push(request);
+                let payload = payload.replace("__CURRENT_URI__", &current_uri);
+                let body = format!("<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Body>{payload}</s:Body></s:Envelope>");
+                write!(socket, "HTTP/1.1 {status} Test\r\nContent-Type: text/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            }
+            requests
+        });
+        (url, renderer)
+    }
+
+    #[test]
+    fn dlna_automatic_queue_request_loads_and_plays_the_next_resource() {
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let first = track(fixtures.join("self-authored-silence.wav").to_str().unwrap());
+        let second = track(fixtures.join("self-authored-silence.flac").to_str().unwrap());
+        let (engine, inbox, port, mut generation) = mounted_queue(vec![first.clone(), second.clone()]);
+        let (url, renderer) = scripted_renderer(vec![
+            soap_ok("Stop", ""), transport_state("STOPPED"), soap_ok("SetAVTransportURI", ""), soap_ok("Play", ""),
+            soap_ok("GetPositionInfo", "<RelTime>00:00:59</RelTime><TrackURI>__CURRENT_URI__</TrackURI>"),
+            transport_state("PLAYING"),
+            soap_fault("GetPositionInfo", 702), transport_state("NO_MEDIA_PRESENT"),
+            soap_ok("Stop", ""), transport_state("TRANSITIONING"), transport_state("STOPPED"), soap_ok("SetAVTransportURI", ""), soap_ok("Play", ""),
+            soap_ok("GetPositionInfo", "<RelTime>00:00:01</RelTime><TrackURI>__CURRENT_URI__</TrackURI>"),
+            transport_state("PLAYING"),
+        ]);
+        let (connection, _run) = dlna::loopback_test_connection(true, url);
+        connection.begin_load(generation, true);
+        let initial = connection.load(generation, PlaySource::Local { path: first.id.clone() }, &first, 0).unwrap();
+        let playing = connection.poll(generation, 60_000).unwrap();
+        let terminal = connection.poll(generation, 60_000).unwrap();
+        let mut tracker = dlna::NaturalEndTracker::default();
+        let revision = connection.revision.load(Ordering::Acquire);
+        assert!(!tracker.observe(&playing, &initial.uri, 60_000, true, revision, playing.position_at));
+        assert!(tracker.observe(&terminal, &initial.uri, 60_000, true, revision, terminal.position_at));
+        port.external_position(60_000);
+        assert!(port.external_finished());
+        engine.source_finished(port);
+        let AudioDelivery::AutomaticPlayback { request: Some(request), .. } = inbox
+            .recv_timeout(Duration::from_secs(1), &mut generation).unwrap()
+        else { panic!("missing next source load request"); };
+        assert_eq!(request.track.id, second.id);
+        assert_eq!(request.gen, generation);
+        assert!(request.autoplay);
+        connection.begin_load(request.gen, request.autoplay);
+        let next = connection.load(request.gen, PlaySource::Local { path: request.track.id.clone() },
+            &request.track, request.start_ms).unwrap();
+        assert!(next.playing);
+        assert_ne!(next.uri, initial.uri);
+        let received = connection.client.get(&next.uri).send().unwrap().error_for_status().unwrap().bytes().unwrap();
+        assert_eq!(received.as_ref(), std::fs::read(&second.id).unwrap().as_slice());
+        let next_poll = connection.poll(request.gen, 60_000).unwrap();
+        assert_eq!(next_poll.phase, "PLAYING");
+        assert_eq!(next_poll.uri, next.uri);
+        let next_port = request.port.as_ref().unwrap();
+        assert!(engine.complete_source_mount(next_port));
+        let mut state = engine.snapshot();
+        state.status = PlaybackStatus::Playing;
+        assert!(engine.publish_source_state(next_port, state));
+        assert_eq!(engine.snapshot().track.unwrap().id, second.id);
+        assert_eq!(engine.queue_snapshot().index, Some(1));
+        let requests = renderer.join().unwrap();
+        assert_eq!(requests.iter().filter(|body| body.contains("<u:Play ")).count(), 2);
+    }
+
+    #[test]
+    fn dlna_load_never_replaces_media_while_the_receiver_is_still_stopping() {
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/self-authored-silence.wav");
+        let song = track(fixture.to_str().unwrap());
+        let mut steps = vec![soap_ok("Stop", "")];
+        steps.extend((0..12).map(|_| transport_state("TRANSITIONING")));
+        let (url, renderer) = scripted_renderer(steps);
+        let (connection, _run) = dlna::loopback_test_connection(true, url);
+        connection.begin_load(1, true);
+        let result = connection.load(1, PlaySource::Local { path: song.id.clone() }, &song, 0);
+        assert!(matches!(result, Err(message) if message.contains("尚未停止旧曲")));
+        let requests = renderer.join().unwrap();
+        assert!(!requests.iter().any(|body| body.contains("<u:SetAVTransportURI ")));
+        assert!(!requests.iter().any(|body| body.contains("<u:Play ")));
+    }
+
+    #[test]
+    fn dlna_empty_receiver_can_reject_stop_before_accepting_a_new_song() {
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/self-authored-silence.wav");
+        let song = track(fixture.to_str().unwrap());
+        let (url, renderer) = scripted_renderer(vec![
+            soap_fault("Stop", 701), soap_ok("SetAVTransportURI", ""), soap_ok("Play", ""),
+        ]);
+        let (connection, _run) = dlna::loopback_test_connection(true, url);
+        connection.begin_load(1, true);
+        assert!(connection.load(1, PlaySource::Local { path: song.id.clone() }, &song, 0).unwrap().playing);
+        assert_eq!(renderer.join().unwrap().len(), 3);
+    }
+
     #[test]
     fn dlna_soap_terminal_matrix_advances_original_queue_once() {
-        use std::io::{BufRead, BufReader, Read, Write};
         let uri = "http://127.0.0.1/media/current";
         for phase in ["STOPPED", "NO_MEDIA_PRESENT"] {
-            for terminal_uri in [uri, ""] {
-                let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-                listener.set_nonblocking(true).unwrap();
-                let url = tauri::Url::parse(&format!("http://{}/control", listener.local_addr().unwrap())).unwrap();
-                let bodies = [
-                    "<CurrentTransportState>PLAYING</CurrentTransportState>".to_string(),
-                    format!("<RelTime>00:00:58</RelTime><TrackDuration>00:01:00</TrackDuration><TrackURI>{uri}</TrackURI>"),
-                    format!("<CurrentTransportState>{phase}</CurrentTransportState>"),
-                    format!("<RelTime>00:00:00</RelTime><TrackDuration>00:00:00</TrackDuration><TrackURI>{terminal_uri}</TrackURI>"),
-                    format!("<CurrentTransportState>{phase}</CurrentTransportState>"),
-                    format!("<RelTime>00:00:00</RelTime><TrackDuration>00:00:00</TrackDuration><TrackURI>{terminal_uri}</TrackURI>"),
-                ];
-                let renderer = std::thread::spawn(move || {
-                    for (index, payload) in bodies.iter().enumerate() {
-                        let started = Instant::now();
-                        let mut socket = loop {
-                            match listener.accept() {
-                                Ok((socket, _)) => break socket,
-                                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                                    assert!(started.elapsed() < Duration::from_secs(5), "missing SOAP request {index}");
-                                    std::thread::sleep(Duration::from_millis(5));
-                                }
-                                Err(error) => panic!("accept: {error}"),
-                            }
-                        };
-                        socket.set_nonblocking(false).unwrap();
-                        socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
-                        socket.set_write_timeout(Some(Duration::from_secs(3))).unwrap();
-                        let mut reader = BufReader::new(&socket);
-                        let mut headers = String::new();
-                        let mut length = 0;
-                        loop {
-                            let mut line = String::new();
-                            assert!(reader.read_line(&mut line).unwrap() > 0);
-                            if line == "\r\n" { break; }
-                            if let Some((name, value)) = line.split_once(':') {
-                                if name.eq_ignore_ascii_case("content-length") {
-                                    length = value.trim().parse::<usize>().unwrap();
-                                }
-                            }
-                            headers.push_str(&line);
-                        }
-                        assert!(headers.contains(if index % 2 == 0 { "#GetTransportInfo" } else { "#GetPositionInfo" }));
-                        let mut request = vec![0; length];
-                        reader.read_exact(&mut request).unwrap();
-                        drop(reader);
-                        let body = format!("<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Body><Response>{payload}</Response></s:Body></s:Envelope>");
-                        write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: text/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
-                    }
-                });
+            for terminal in [
+                soap_ok("GetPositionInfo", &format!("<RelTime>00:00:00</RelTime><TrackDuration>00:00:00</TrackDuration><TrackURI>{uri}</TrackURI>")),
+                soap_ok("GetPositionInfo", "<RelTime>00:00:00</RelTime><TrackURI/>"),
+                soap_fault("GetPositionInfo", 701),
+                soap_fault("GetPositionInfo", 702),
+            ] {
+                let mut steps = vec![soap_fault("GetPositionInfo", 701), transport_state("STOPPED")];
+                if terminal.1 == 500 {
+                    steps.extend([
+                        soap_ok("GetPositionInfo", "<RelTime>NOT_IMPLEMENTED</RelTime><AbsTime>00:00:58</AbsTime><TrackURI>NOT_IMPLEMENTED</TrackURI>"),
+                        soap_ok("GetMediaInfo", &format!("<CurrentURI>{uri}</CurrentURI>")),
+                        transport_state("PLAYING"),
+                    ]);
+                } else {
+                    steps.extend([
+                        soap_ok("GetPositionInfo", &format!("<RelTime>00:00:58</RelTime><TrackDuration>00:01:00</TrackDuration><TrackURI>{uri}</TrackURI>")),
+                        transport_state("PLAYING"),
+                    ]);
+                }
+                steps.extend([terminal.clone(), transport_state(phase), terminal, transport_state(phase)]);
+                let (url, renderer) = scripted_renderer(steps);
                 let (connection, _run) = dlna::loopback_test_connection(true, url);
                 connection.begin_load(1, true);
-                let polls: Vec<_> = (0..3).map(|_| connection.poll(1)).collect();
+                let startup = connection.poll(1, 60_000).unwrap();
+                let polls: Vec<_> = (0..3).map(|_| connection.poll(1, 60_000).unwrap()).collect();
                 renderer.join().unwrap();
                 let (engine, inbox, port, mut generation) = mounted();
                 let mut tracker = dlna::NaturalEndTracker::default();
                 let mut completions = 0;
-                let now = Instant::now();
+                let now = polls[0].position_at;
+                let revision = connection.revision.load(Ordering::Acquire);
+                assert!(!tracker.observe(&startup, uri, 60_000, true, revision, startup.position_at));
                 for (index, poll) in polls.into_iter().enumerate() {
-                    let poll = poll.unwrap();
-                    if tracker.observe(&poll, uri, 60_000, true, connection.revision.load(Ordering::Acquire),
+                    if tracker.observe(&poll, uri, 60_000, true, revision,
                         now + Duration::from_millis(index as u64 * 1500)) {
                         completions += 1;
                         port.external_position(60_000);
@@ -1053,9 +1292,101 @@ mod tests {
                         assert_eq!(advance.track.unwrap().id, "second");
                     }
                 }
-                assert_eq!(completions, 1, "{phase}/{terminal_uri}");
+                assert_eq!(completions, 1, "{phase}");
                 assert_eq!(engine.queue_snapshot().index, Some(1));
             }
+        }
+    }
+
+    fn poll_script(steps: Vec<SoapStep>) -> Result<Poll, String> {
+        let (url, renderer) = scripted_renderer(steps);
+        let (connection, _run) = dlna::loopback_test_connection(true, url);
+        connection.begin_load(1, true);
+        let result = connection.poll(1, 60_000);
+        renderer.join().unwrap();
+        result
+    }
+
+    #[test]
+    fn dlna_only_tolerates_position_faults_701_702_with_confirmed_terminal_state() {
+        for phase in ["PLAYING", "PAUSED_PLAYBACK", "TRANSITIONING", ""] {
+            for code in [701, 702] {
+                let result = poll_script(vec![soap_fault("GetPositionInfo", code), transport_state(phase)]);
+                assert!(result.err().unwrap().contains(&code.to_string()), "{phase}/{code}");
+            }
+        }
+        let mut unauthorized = soap_fault("GetPositionInfo", 701);
+        unauthorized.1 = 401;
+        for rejected in [
+            soap_fault("GetPositionInfo", 501),
+            unauthorized,
+            ("GetPositionInfo", 500, "<errorCode>701</errorCode>".into()),
+            ("GetPositionInfo", 500, "<s:Fault>".into()),
+        ] {
+            assert!(poll_script(vec![rejected]).is_err());
+        }
+        assert!(poll_script(vec![soap_fault("GetPositionInfo", 701), soap_fault("GetTransportInfo", 702)]).is_err());
+    }
+
+    #[test]
+    fn dlna_poll_preserves_relative_zero_and_rejects_unusable_absolute_time() {
+        for (fields, expected) in [
+            ("<RelTime>00:00:00</RelTime><AbsTime>00:00:59</AbsTime>", Some(0)),
+            ("<AbsTime>18:00:00</AbsTime>", None),
+            ("<RelTime>invalid</RelTime><AbsTime>00:00:59</AbsTime>", None),
+        ] {
+            let poll = poll_script(vec![soap_ok("GetPositionInfo", fields), transport_state("PLAYING")]).unwrap();
+            assert_eq!(poll.position_ms, expected);
+            assert!(poll.uri.is_empty());
+        }
+    }
+
+    #[test]
+    fn dlna_media_lookup_does_not_assume_uri_ownership() {
+        let uri = "http://127.0.0.1/media/current";
+        let foreign = "http://127.0.0.1/media/other";
+        for (media, expected) in [
+            (soap_ok("GetMediaInfo", &format!("<CurrentURI>{foreign}</CurrentURI>")), foreign),
+            (soap_ok("GetMediaInfo", "<CurrentURI>NOT_IMPLEMENTED</CurrentURI>"), ""),
+            (soap_fault("GetMediaInfo", 401), ""),
+        ] {
+            let poll = poll_script(vec![
+                soap_ok("GetPositionInfo", "<AbsTime>00:00:59</AbsTime>"),
+                media, transport_state("PLAYING"),
+            ]).unwrap();
+            assert_eq!(poll.uri, expected);
+            let mut tracker = dlna::NaturalEndTracker::default();
+            assert!(!tracker.observe(&poll, uri, 60_000, true, poll.revision, poll.position_at));
+            let terminal = Poll { phase: "STOPPED".into(), uri: String::new(), ..poll };
+            assert!(!tracker.observe(&terminal, uri, 60_000, true, terminal.revision, terminal.position_at));
+        }
+    }
+
+    #[test]
+    fn dlna_completion_during_media_lookup_advances_once() {
+        let uri = "http://127.0.0.1/media/current";
+        for phase in ["STOPPED", "NO_MEDIA_PRESENT"] {
+            let (url, renderer) = scripted_renderer(vec![
+                soap_ok("GetPositionInfo", "<RelTime>00:00:58</RelTime>"),
+                soap_ok("GetMediaInfo", &format!("<CurrentURI>{uri}</CurrentURI>")),
+                transport_state("PLAYING"),
+                soap_ok("GetPositionInfo", "<RelTime>00:00:59</RelTime>"),
+                soap_ok("GetMediaInfo", "<CurrentURI/>"),
+                transport_state(phase),
+                soap_ok("GetPositionInfo", "<RelTime>00:00:00</RelTime>"),
+                transport_state(phase),
+            ]);
+            let (connection, _run) = dlna::loopback_test_connection(true, url);
+            connection.begin_load(1, true);
+            let playing = connection.poll(1, 60_000).unwrap();
+            let terminal = connection.poll(1, 60_000).unwrap();
+            let repeated = connection.poll(1, 60_000).unwrap();
+            renderer.join().unwrap();
+            let mut tracker = dlna::NaturalEndTracker::default();
+            let revision = connection.revision.load(Ordering::Acquire);
+            assert!(!tracker.observe(&playing, uri, 60_000, true, revision, playing.position_at));
+            assert!(tracker.observe(&terminal, uri, 60_000, true, revision, terminal.position_at));
+            assert!(!tracker.observe(&repeated, uri, 60_000, true, revision, repeated.position_at));
         }
     }
 

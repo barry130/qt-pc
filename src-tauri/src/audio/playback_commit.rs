@@ -124,6 +124,7 @@ impl PlaybackCommitter {
             if sleep_fired {
                 snapshot.sleep_after_track = false;
                 snapshot.sleep_timer_ms = None;
+                snapshot.sleep_timer_end_at_ms = None;
             }
             (original, load_gen)
         };
@@ -161,6 +162,7 @@ impl PlaybackCommitter {
                 next.play_mode = current_snapshot.play_mode;
                 if !sleep_fired {
                     next.sleep_timer_ms = current_snapshot.sleep_timer_ms;
+                    next.sleep_timer_end_at_ms = current_snapshot.sleep_timer_end_at_ms;
                     next.sleep_after_track = current_snapshot.sleep_after_track;
                 }
             }
@@ -218,17 +220,27 @@ impl PlaybackCommitter {
         session: RestoredPlayback,
         load_gen: &mut u64,
     ) -> Option<PlaybackCommitPlan> {
+        self.commit_restore_with_autoplay(stamp, session, false, load_gen)
+    }
+
+    pub fn commit_restore_with_autoplay(
+        &self,
+        stamp: RestoreStamp,
+        session: RestoredPlayback,
+        autoplay: bool,
+        load_gen: &mut u64,
+    ) -> Option<PlaybackCommitPlan> {
         let generation = stamp.generation.wrapping_add(1);
         let mut queue = Queue::default();
         queue.set(session.tracks, session.index);
         let mut prepared = self.prepare(
-            generation, queue, false, session.position_ms, Some(session.quality),
+            generation, queue, autoplay, session.position_ms, Some(session.quality),
         );
-        // 启动恢复只恢复队列/进度，不代表用户要求立即联网播放；播放入口
-        // 会在用户明确点击播放时使用这个保留的 source reservation 取链。
         if let Some(track) = &prepared.track {
-            prepared.snapshot.status = PlaybackStatus::Paused;
-            prepared.snapshot.duration_ms = (track.duration.max(0.0) * 1000.0) as u64;
+            if !autoplay {
+                prepared.snapshot.status = PlaybackStatus::Paused;
+                prepared.snapshot.duration_ms = (track.duration.max(0.0) * 1000.0) as u64;
+            }
         }
         prepared.snapshot.play_mode = session.play_mode;
         prepared.snapshot.volume = session.volume.clamp(0.0, 1.0);
@@ -311,6 +323,22 @@ impl PlaybackCommitter {
         queue.set(tracks, index);
         let mut prepared = self.prepare(generation, queue, true, 0, None);
         prepared.expected_revision = Some(expected_revision);
+        self.commit_prepared(generation, prepared, load_gen)
+    }
+
+    pub fn commit_paused_queue(
+        &self,
+        generation: u64,
+        tracks: Vec<Track>,
+        index: usize,
+        position_ms: u64,
+        expected_revision: Option<u64>,
+        load_gen: &mut u64,
+    ) -> Option<PlaybackCommitPlan> {
+        let mut queue = Queue::default();
+        queue.set(tracks, index);
+        let mut prepared = self.prepare(generation, queue, false, position_ms, None);
+        prepared.expected_revision = expected_revision;
         self.commit_prepared(generation, prepared, load_gen)
     }
 
@@ -398,6 +426,60 @@ mod tests {
             start_ms: None,
             end_ms: None,
         }
+    }
+
+    #[test]
+    fn sleep_deadline_survives_queue_changes_and_automatic_snapshot_commit() {
+        let gate = PlayIntentGate::new();
+        let state = Arc::new(RwLock::new(PlaybackStateSnapshot::default()));
+        let committer = PlaybackCommitter::new(
+            gate.clone(), Arc::new(Mutex::new(Queue::default())), state.clone(),
+        );
+        let mut load_gen = 0;
+        {
+            let mut snapshot = state.write().unwrap();
+            snapshot.sleep_timer_ms = Some(1_800_000);
+            snapshot.sleep_timer_end_at_ms = Some(9_000_000);
+        }
+        let plan = committer.commit_queue(gate.begin(),
+            vec![track_of("local", "A"), track_of("local", "B")], 0, &mut load_gen).unwrap();
+        assert_eq!(plan.snapshot.sleep_timer_end_at_ms, Some(9_000_000));
+        state.write().unwrap().status = PlaybackStatus::Playing;
+        let original = plan.reply.target.unwrap();
+        let next = committer.prepare_automatic(original.clone(), load_gen, |_| false).unwrap();
+        // A timer re-armed while the automatic snapshot is being prepared wins.
+        state.write().unwrap().sleep_timer_end_at_ms = Some(9_060_000);
+        let committed = committer.commit_automatic(&original, next, &mut load_gen, |_| true).unwrap();
+        assert_eq!(committed.snapshot.sleep_timer_end_at_ms, Some(9_060_000));
+        assert_eq!(committer.snapshot().sleep_timer_end_at_ms, Some(9_060_000));
+        assert_eq!(committer.snapshot().track_id.as_deref(), Some("B"));
+    }
+
+    #[test]
+    fn sleep_after_track_clears_deadline_without_advancing_the_queue() {
+        let gate = PlayIntentGate::new();
+        let state = Arc::new(RwLock::new(PlaybackStateSnapshot::default()));
+        let committer = PlaybackCommitter::new(
+            gate.clone(), Arc::new(Mutex::new(Queue::default())), state.clone(),
+        );
+        let mut load_gen = 0;
+        let plan = committer.commit_queue(gate.begin(),
+            vec![track_of("local", "A"), track_of("local", "B")], 0, &mut load_gen).unwrap();
+        {
+            let mut snapshot = state.write().unwrap();
+            snapshot.status = PlaybackStatus::Playing;
+            snapshot.sleep_after_track = true;
+        }
+        let original = plan.reply.target.unwrap();
+        let next = committer.prepare_automatic(original.clone(), load_gen, |_| false).unwrap();
+        let committed = committer.commit_automatic(&original, next, &mut load_gen, |_| true).unwrap();
+        assert!(committed.sleep_fired);
+        let snapshot = committer.snapshot();
+        assert_eq!(snapshot.status, PlaybackStatus::Stopped);
+        assert!(!snapshot.sleep_after_track);
+        assert_eq!(snapshot.sleep_timer_ms, None);
+        assert_eq!(snapshot.sleep_timer_end_at_ms, None);
+        assert_eq!(committer.queue_snapshot().index, Some(0));
     }
 
     #[test]

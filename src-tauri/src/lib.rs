@@ -51,6 +51,8 @@ pub mod playlist_cover;
 pub mod playlist_io;
 mod playlist_follow;
 pub mod podcast;
+/// 网络广播电台板块（LX-FM 模式）：云听官方 + radio-browser + 央视预置，独立直播音路
+pub mod broadcast;
 pub mod podcast_subtitles;
 pub mod playurl_bridge;
 /// 私有配置的编译期常量（由 scripts/sync-config.mjs 生成；缺失时 build.rs 补空壳）
@@ -68,6 +70,7 @@ pub mod provider;
 pub mod qtres;
 /// 本地化推荐合辑（第二波）
 pub mod recommend;
+pub mod recognition;
 /// 运行期私有配置（自有域名 / 生产后端 / 官网地址，启动时按顺序找本地文件）
 pub mod runtime_config;
 /// 引擎 → 前端替身搜索桥（本地优先池 C，DESIGN §7.13）
@@ -89,6 +92,7 @@ pub mod source_policy;
 pub mod source_install;
 pub mod source_pack_header;
 pub mod source_window;
+mod subtitle_models;
 pub mod taskbar;
 pub mod tray;
 /// 自定义 URI scheme（B4，对照分析文档 §4.13）：`quietmusic://play?path=...`
@@ -590,6 +594,7 @@ pub fn run() {
             cmd_queue_move,
             cmd_queue_clear_after,
             cmd_queue_remove_indices,
+            cmd_queue_deduplicate,
             cmd_pause,
             cmd_resume,
             cmd_stop,
@@ -773,6 +778,31 @@ pub fn run() {
             podcast::cmd_list_podcast_episodes,
             podcast::cmd_save_podcast_progress,
             podcast::cmd_podcast_episode_audio,
+            broadcast::cmd_broadcast_categories,
+            broadcast::cmd_broadcast_provinces,
+            broadcast::cmd_broadcast_stations,
+            broadcast::cmd_broadcast_public_stations,
+            broadcast::cmd_broadcast_cctv_presets,
+            broadcast::cmd_broadcast_play,
+            broadcast::cmd_broadcast_pause,
+            broadcast::cmd_broadcast_resume,
+            broadcast::cmd_broadcast_stop,
+            broadcast::cmd_broadcast_status,
+            broadcast::cmd_broadcast_set_volume,
+            broadcast::cmd_broadcast_refresh_lines,
+            recognition::recognize_song,
+            recognition::recognition_cancel,
+            audio::live_subtitles::commands::cmd_live_subtitles_start,
+            audio::live_subtitles::commands::cmd_live_subtitles_stop,
+            audio::live_subtitles::commands::cmd_live_subtitles_status,
+            audio::live_subtitles::install::cmd_live_subtitles_model_status,
+            audio::live_subtitles::install::cmd_live_subtitles_model_install,
+            audio::live_subtitles::install::cmd_live_subtitles_model_cancel,
+            audio::live_subtitles::install::cmd_live_subtitles_model_pick_engine,
+            audio::live_subtitles::install::cmd_live_subtitles_model_reset_engine,
+            audio::live_subtitles::install::cmd_live_subtitles_model_uninstall,
+            subtitle_models::cmd_subtitle_model_directory,
+            subtitle_models::cmd_choose_subtitle_model_directory,
             podcast_subtitles::cmd_podcast_subtitles,
             podcast_subtitles::cmd_podcast_subtitles_fetch,
             podcast_subtitles::cmd_podcast_subtitles_import,

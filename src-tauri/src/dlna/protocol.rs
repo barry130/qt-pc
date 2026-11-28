@@ -76,7 +76,7 @@ fn canonical_mime(mime: &str) -> &str {
 }
 
 #[derive(Debug, Default)]
-struct Element {
+pub(super) struct Element {
     name: String,
     text: String,
     children: Vec<Element>,
@@ -93,6 +93,13 @@ impl Element {
             return Some(self);
         }
         self.children.iter().find_map(|node| node.find(name))
+    }
+    fn field(&self, name: &str) -> &str {
+        self.find(name).map_or("", |node| node.text.trim())
+    }
+    pub(super) fn av_field(&self, name: &str) -> &str {
+        let value = self.field(name);
+        if value.eq_ignore_ascii_case("NOT_IMPLEMENTED") { "" } else { value }
     }
 }
 
@@ -154,12 +161,6 @@ fn xml(raw: &str) -> Result<Element, String> {
         return Err("DLNA XML 未完整结束".into());
     }
     Ok(stack.pop().expect("XML root"))
-}
-
-pub fn xml_value(raw: &str, name: &str) -> Result<String, String> {
-    Ok(xml(raw)?
-        .find(name)
-        .map_or_else(String::new, |element| element.text.trim().into()))
 }
 
 pub fn client() -> Result<Client, String> {
@@ -324,7 +325,7 @@ pub fn inspect(client: &Client, location: Url) -> Result<Renderer, String> {
     }
     if let Some(connection) = &device.connection {
         if let Ok(reply) = soap(client, connection, "GetProtocolInfo", &[]) {
-            let sink = xml_value(&reply, "Sink").unwrap_or_default();
+            let sink = reply.field("Sink");
             device.mime_types = sink
                 .split(',')
                 .filter_map(|protocol| {
@@ -447,12 +448,31 @@ pub fn escape(value: &str) -> String {
     quick_xml::escape::escape(value).into_owned()
 }
 
-pub fn soap(
+#[derive(Debug, thiserror::Error)]
+#[error("{message}")]
+pub(super) struct SoapError {
+    pub(super) fault_code: Option<u16>,
+    message: String,
+}
+
+impl From<String> for SoapError {
+    fn from(message: String) -> Self {
+        Self { fault_code: None, message }
+    }
+}
+
+impl From<SoapError> for String {
+    fn from(error: SoapError) -> Self {
+        error.message
+    }
+}
+
+pub(super) fn soap(
     client: &Client,
     service: &Service,
     action: &str,
     args: &[(&str, String)],
-) -> Result<String, String> {
+) -> Result<Element, SoapError> {
     let args = args
         .iter()
         .map(|(key, value)| format!("<{key}>{}</{key}>", escape(value)))
@@ -466,23 +486,31 @@ pub fn soap(
         .send()
         .map_err(|error| error.to_string())?;
     let status = response.status();
-    let raw = read_xml(response)?;
-    if !status.is_success() || !xml_value(&raw, "errorCode")?.is_empty() {
-        return Err(format!(
-            "设备拒绝 {action}：{} {}",
-            xml_value(&raw, "errorCode").unwrap_or_default(),
-            xml_value(&raw, "errorDescription").unwrap_or_default()
-        ));
+    let tree = xml(&read_xml(response)?)?;
+    let fault = tree.child("Envelope")
+        .and_then(|envelope| envelope.child("Body"))
+        .and_then(|body| body.child("Fault"));
+    let code = tree.field("errorCode");
+    if !status.is_success() || fault.is_some() || !code.is_empty() {
+        let fault_code = fault
+            .filter(|_| status.is_success() || status.as_u16() == 500)
+            .and_then(|fault| fault.child("detail"))
+            .and_then(|detail| detail.child("UPnPError"))
+            .and_then(|error| error.value("errorCode").parse().ok());
+        return Err(SoapError {
+            fault_code,
+            message: format!("设备拒绝 {action}（HTTP {status}）：{code} {}", tree.field("errorDescription")),
+        });
     }
-    Ok(raw)
+    Ok(tree)
 }
 
-pub fn transport(
+pub(super) fn transport(
     client: &Client,
     device: &Renderer,
     action: &str,
     args: &[(&str, String)],
-) -> Result<String, String> {
+) -> Result<Element, SoapError> {
     let mut params = vec![("InstanceID", "0".into())];
     params.extend_from_slice(args);
     soap(client, &device.transport, action, &params)
@@ -564,15 +592,11 @@ mod tests {
     #[test]
     fn parser_handles_namespaces_and_rejects_dtd() {
         assert_eq!(
-            xml_value("<s:Body><u:Name>A &lt; B</u:Name></s:Body>", "Name").unwrap(),
+            xml("<s:Body><u:Name>A &lt; B</u:Name></s:Body>").unwrap().field("Name"),
             "A < B"
         );
-        assert!(xml_value(
-            "<!DOCTYPE foo [<!ENTITY x SYSTEM 'file:///secret'>]><foo>&x;</foo>",
-            "foo"
-        )
-        .is_err());
-        assert!(xml_value("<foo>", "foo").is_err());
+        assert!(xml("<!DOCTYPE foo [<!ENTITY x SYSTEM 'file:///secret'>]><foo>&x;</foo>").is_err());
+        assert!(xml("<foo>").is_err());
     }
     #[test]
     fn time_and_ssdp_are_strict() {

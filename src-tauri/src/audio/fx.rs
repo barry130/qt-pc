@@ -114,6 +114,10 @@ struct FadeCommand {
 
 /// 引擎线程与音频渲染线程共享的音效设置。所有字段独立加锁：
 /// 改均衡器不该跟改响度归一化互相排队。
+/// PCM 订阅槽上限：实时字幕 + 播放识曲 + 余量。订阅/注销只发生在管理线程，
+/// 渲染线程经 try_read 做固定容量快照（Copy 数组，无堆分配）。
+pub const MAX_PCM_TAPS: usize = 4;
+
 pub struct AudioFx {
     eq: RwLock<EqParams>,
     pitch_semitones: AtomicI32,
@@ -123,6 +127,13 @@ pub struct AudioFx {
     static_gain: AtomicU32,
     /// 播放条频谱背景开关：关掉时 DspSource 的采样路径零开销直通
     spectrum: AtomicBool,
+    /// 实时 PCM 采样订阅槽（live_subtitles 会话 / 识曲播放采样）：固定容量
+    /// 数组（堆分配只在订阅线程发生）；订阅即建独立 tap 占槽，注销即清槽并
+    /// 关闭；渲染线程只经 pcm_tap_on 原子感知 + try_read 固定容量快照
+    ///（Copy，零堆分配），无订阅者时采样路径零开销。多订阅者并存
+    ///（实时字幕 + 播放识曲可同时运行），同一解码帧喂给全部订阅者。
+    pcm_taps: RwLock<[Option<Arc<super::pcm_tap::PcmTap>>; MAX_PCM_TAPS]>,
+    pcm_tap_on: AtomicBool,
     fade: RwLock<FadeParams>,
     fade_cmd: RwLock<FadeCommand>,
 }
@@ -135,6 +146,8 @@ impl AudioFx {
             loudnorm: AtomicBool::new(false),
             static_gain: AtomicU32::new(1.0f32.to_bits()),
             spectrum: AtomicBool::new(false),
+            pcm_taps: RwLock::new(std::array::from_fn(|_| None)),
+            pcm_tap_on: AtomicBool::new(false),
             fade: RwLock::new(FadeParams::default()),
             fade_cmd: RwLock::new(FadeCommand {
                 kind: FadeKind::None,
@@ -194,6 +207,60 @@ impl AudioFx {
 
     pub fn spectrum_enabled(&self) -> bool {
         self.spectrum.load(Ordering::Relaxed)
+    }
+
+    /// 订阅实时 PCM 采样：创建独立 tap 注册进列表并返回给调用方排空
+    /// （live_subtitles 工作线程 / 播放识曲采样线程）。各订阅者独立环形缓冲
+    /// 与独立背压计数，同一解码帧喂全部订阅者，互不影响；无订阅者零开销。
+    pub fn subscribe_pcm_tap(&self) -> Result<Arc<super::pcm_tap::PcmTap>, String> {
+        let tap = super::pcm_tap::PcmTap::new();
+        let mut taps = self.pcm_taps.write().unwrap_or_else(|p| p.into_inner());
+        let Some(slot) = taps.iter_mut().find(|s| s.is_none()) else {
+            // 固定容量：订阅槽满显式失败，绝不静默丢订阅
+            return Err("PCM 订阅槽已满（最多同时 4 路采样）".into());
+        };
+        *slot = Some(Arc::clone(&tap));
+        self.pcm_tap_on.store(true, Ordering::Release);
+        Ok(tap)
+    }
+
+    /// 注销订阅：移出列表并关闭 tap（渲染线程在途 push 被 closed 挡住）；
+    /// 最后一个订阅者卸下后采样路径回到零开销直通。
+    pub fn unsubscribe_pcm_tap(&self, tap: &Arc<super::pcm_tap::PcmTap>) {
+        let mut taps = self.pcm_taps.write().unwrap_or_else(|p| p.into_inner());
+        if let Some(slot) = taps
+            .iter_mut()
+            .find(|s| s.as_ref().is_some_and(|t| Arc::ptr_eq(t, tap)))
+        {
+            *slot = None;
+        }
+        tap.close();
+        self.pcm_tap_on
+            .store(taps.iter().any(|s| s.is_some()), Ordering::Release);
+    }
+
+    /// 固定容量快照（渲染线程安全）：try_read + 数组 Copy，零堆分配。
+    /// 写端短暂持锁时返回 None，调用方沿用上一次快照（过期订阅已 closed,
+    /// push 自然 no-op），绝不阻塞音频回调。
+    pub fn pcm_taps(&self) -> Option<[Option<Arc<super::pcm_tap::PcmTap>>; MAX_PCM_TAPS]> {
+        // Copy 不可得（Option<Arc> 非 Copy）；clone = 4 次 Arc 引用计数
+        // 自增，无堆分配，音频回调开销可忽略
+        self.pcm_taps.try_read().map(|g| g.clone()).ok()
+    }
+
+    /// epoch 重置：seek/换轨/采样率变化时由引擎线程调用——清空全部订阅者的
+    /// 在途样本并推进 epoch；消费方据此丢弃半窗旧音频与"旧 epoch 迟到推理"。
+    pub fn reset_pcm_taps(&self) {
+        if let Ok(taps) = self.pcm_taps.read() {
+            for tap in taps.iter().flatten() {
+                tap.reset();
+            }
+        }
+    }
+
+    /// 渲染线程每块边界的快路径开关。
+    pub fn pcm_tap_enabled(&self) -> bool {
+        self.pcm_tap_on.load(Ordering::Acquire)
     }
 
     pub fn set_fade(&self, p: FadeParams) {
@@ -757,6 +824,13 @@ pub struct DspSource {
     spectrum_on: bool,
     /// 频谱混音累加器：交织流按帧（所有声道）求和取均值后再进采样器
     spectrum_acc: f32,
+    /// 实时 PCM 订阅者快照（live_subtitles / 播放识曲）：固定容量数组
+    ///（try_read 取，Copy 无堆分配），开关缓存在 pcm_on，关闭时 next()
+    /// 里的采样路径零开销；多订阅者同一解码帧逐个喂
+    pcm_taps: [Option<Arc<super::pcm_tap::PcmTap>>; MAX_PCM_TAPS],
+    pcm_on: bool,
+    /// PCM 采样混音累加器：与频谱同一口径（交织帧求均值），独立于频谱开关
+    pcm_acc: f32,
     /// 帧内声道游标（采样按声道交织到达）
     ch_pos: usize,
 }
@@ -769,6 +843,12 @@ impl DspSource {
         spectrum: Option<SpectrumTap>,
     ) -> Self {
         let spectrum_on = fx.spectrum_enabled();
+        let pcm_on = fx.pcm_tap_enabled();
+        let pcm_taps = if pcm_on {
+            fx.pcm_taps().unwrap_or([const { None }; MAX_PCM_TAPS])
+        } else {
+            [const { None }; MAX_PCM_TAPS]
+        };
         let inner = Box::new(super::pitch::PitchSource::new(inner, Arc::clone(&fx)));
         Self {
             inner,
@@ -790,6 +870,9 @@ impl DspSource {
             spectrum,
             spectrum_on,
             spectrum_acc: 0.0,
+            pcm_taps,
+            pcm_on,
+            pcm_acc: 0.0,
             ch_pos: 0,
         }
     }
@@ -814,6 +897,20 @@ impl DspSource {
             }
         }
         self.spectrum_on = on;
+
+        // 实时 PCM 采样：每块重新快照订阅列表，订阅/注销在下一个块边界
+        // 生效；采样率跟随当前流，喂给全部订阅者（帧口径一致）
+        self.pcm_on = self.fx.pcm_tap_enabled();
+        // try_read 失败沿用旧快照：被注销的 tap 已 closed（push no-op），
+        // 新订阅最迟在下一个拿到锁的块边界接入
+        if self.pcm_on {
+            // try_read 失败沿用旧快照（clone 仅引用计数）；新订阅最迟在
+            // 下一个块边界接入
+            self.pcm_taps = self.fx.pcm_taps().unwrap_or_else(|| self.pcm_taps.clone());
+        }
+        for tap in self.pcm_taps.iter().flatten() {
+            tap.set_rate(rate);
+        }
 
         // ReplayGain 静态增益：换曲目时引擎线程写，这里每块读一次原子
         // （块内保持一致，避免一个块里两种增益拼在一起）
@@ -916,6 +1013,20 @@ impl Iterator for DspSource {
                     if let Some(bands) = tap.push(frame) {
                         tap.emit(bands);
                     }
+                }
+            }
+        }
+
+        // 实时 PCM 采样：与频谱同一解码域/混音口径（交织帧求均值）；
+        // 读者是订阅方工作线程（live_subtitles / 识曲），push 永不阻塞
+        //（try_lock 语义）；多订阅者同帧逐个喂，无订阅者直通零开销
+        if self.pcm_on && self.pcm_taps.iter().any(|t| t.is_some()) {
+            self.pcm_acc += x;
+            if self.ch_pos == 0 {
+                let frame = self.pcm_acc / self.channels as f32;
+                self.pcm_acc = 0.0;
+                for tap in self.pcm_taps.iter().flatten() {
+                    tap.push(frame);
                 }
             }
         }
@@ -1522,5 +1633,74 @@ mod tests {
         let mut dm = DownmixToStereo::new(Box::new(src));
         let out: Vec<f32> = dm.by_ref().collect();
         assert!(out.is_empty(), "不足一帧不应产出任何样本");
+    }
+
+    // ---------- 实时 PCM 采样（live_subtitles / 识曲多订阅） ----------
+
+    /// 订阅契约：未订阅零采样；订阅后立体声按帧混单声道、采样率跟随解码器；
+    /// 多订阅者（字幕 + 识曲）同帧各得一份；reset 清空在途并推进 epoch；
+    /// 注销后零残留，最后一个订阅者卸下即回到零开销直通。
+    #[test]
+    fn pcm_taps_feed_all_subscribers_only_while_subscribed() {
+        let fx = Arc::new(AudioFx::new());
+        assert!(!fx.pcm_tap_enabled(), "未订阅不应存在采样路径");
+
+        let tap = fx.subscribe_pcm_tap().unwrap();
+        let tap2 = fx.subscribe_pcm_tap().unwrap();
+        assert!(fx.pcm_tap_enabled(), "订阅即生效");
+        assert_eq!(
+            fx.pcm_taps().unwrap().iter().filter(|t| t.is_some()).count(),
+            2
+        );
+
+        // 双订阅者同时活跃：8 个立体声样本 = 4 个单声道帧，各得一份
+        let src = RawSource::new(vec![0.5; 8], 2, Some(8));
+        let mut dsp = DspSource::new(Box::new(src), Arc::clone(&fx), std::time::Instant::now(), None);
+        let _ = dsp.by_ref().count();
+        let mut a = Vec::new();
+        let mut b = Vec::new();
+        assert!(tap.drain_into(&mut a).is_some());
+        assert!(tap2.drain_into(&mut b).is_some());
+        assert_eq!(a, vec![0.5; 4], "订阅者一：8 立体声样本 = 4 单声道帧");
+        assert_eq!(b, vec![0.5; 4], "订阅者二同帧各得一份");
+        assert_eq!(tap.sample_rate(), 44_100, "refresh_span 跟随解码器采样率");
+
+        // epoch reset：在途样本清空、epoch 推进（旧 epoch 迟到结果可丢弃）
+        tap.push(0.25);
+        let epoch = tap.epoch();
+        fx.reset_pcm_taps();
+        let mut stale = Vec::new();
+        assert!(tap.drain_into(&mut stale).is_some());
+        assert!(stale.is_empty(), "reset 清空在途样本");
+        assert_eq!(tap.epoch(), epoch + 1, "epoch 必须推进");
+
+        // 注销订阅者一：只剩订阅者二被喂
+        fx.unsubscribe_pcm_tap(&tap);
+        assert!(tap.is_closed(), "注销即关闭");
+        assert!(fx.pcm_tap_enabled(), "订阅者二仍在");
+        let src = RawSource::new(vec![0.25; 8], 2, Some(8));
+        let mut dsp = DspSource::new(Box::new(src), Arc::clone(&fx), std::time::Instant::now(), None);
+        let _ = dsp.by_ref().count();
+        let mut a2 = Vec::new();
+        let _ = tap.drain_into(&mut a2);
+        assert!(a2.is_empty(), "注销后不再被喂");
+        let mut b2 = Vec::new();
+        assert!(tap2.drain_into(&mut b2).is_some());
+        assert_eq!(b2, vec![0.25; 4], "在册订阅者继续采样");
+
+        // 注销最后一个：回到零开销直通
+        fx.unsubscribe_pcm_tap(&tap2);
+        assert!(!fx.pcm_tap_enabled());
+        assert!(fx.pcm_taps().unwrap().iter().all(|t| t.is_none()));
+
+        // 固定容量：最多 MAX_PCM_TAPS 路订阅，超限显式失败
+        let extra: Vec<_> = (0..MAX_PCM_TAPS)
+            .map(|_| fx.subscribe_pcm_tap().unwrap())
+            .collect();
+        assert!(fx.subscribe_pcm_tap().is_err(), "超过订阅槽上限必须显式失败");
+        for t in &extra {
+            fx.unsubscribe_pcm_tap(t);
+        }
+        assert!(!fx.pcm_tap_enabled());
     }
 }

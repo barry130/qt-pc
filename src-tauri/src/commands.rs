@@ -456,6 +456,7 @@ pub async fn cmd_play_queue(
     start_index: u32,
     play_intent: Option<u64>,
     expected_revision: Option<u64>,
+    paused_position_ms: Option<u64>,
 ) -> Result<QueueCommitReply, String> {
     let db = state.db.clone();
     state
@@ -465,6 +466,7 @@ pub async fn cmd_play_queue(
             start_index as usize,
             play_intent,
             expected_revision,
+            paused_position_ms,
             move |tracks, index| async move {
                 let filtered = match db {
                     Some(db) => {
@@ -525,6 +527,7 @@ pub async fn cmd_set_play_mode(state: State<'_, AppState>, mode: PlayMode) -> Re
 pub async fn cmd_get_queue(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
     let q = state.engine.queue_snapshot();
     Ok(serde_json::json!({
+        "queueRevision": q.revision(),
         "tracks": q.tracks,
         "index": q.index.map(|i| i as u32),
     }))
@@ -610,6 +613,12 @@ pub async fn cmd_queue_remove_indices(
     Ok(())
 }
 
+#[tauri::command(rename = "queue_deduplicate")]
+pub async fn cmd_queue_deduplicate(state: State<'_, AppState>) -> Result<(), String> {
+    state.engine.send(AudioCmd::DeduplicateQueue);
+    Ok(())
+}
+
 // ---------- 基础控制 ----------
 
 #[tauri::command(rename = "set_volume")]
@@ -632,17 +641,18 @@ pub async fn cmd_get_playback_state(
 }
 
 /// 恢复上次播放现场（DESIGN §8.3 / §11.2）：读 play_queue + settings，
-/// 引擎置队列、应用播放模式/音质/音量，并暂停态加载当前曲定位到上次进度。
+/// 引擎置队列、应用播放模式/音质/音量与上次进度；仅 auto_play=true 时起播。
 /// 无存档返回 null。
 #[tauri::command(rename = "restore_last_session")]
 pub async fn cmd_restore_last_session(
     state: State<'_, AppState>,
+    auto_play: Option<bool>,
 ) -> Result<Option<crate::audio::state::PlaybackStateSnapshot>, String> {
     let db = state.db.clone();
     // The public engine seam captures read-only eligibility before this loader runs.
     state
         .engine
-        .restore_after_load(move || async move {
+        .restore_after_load_with_autoplay(auto_play.unwrap_or(false), move || async move {
             let Some(db) = db else {
                 return Ok(None);
             };
@@ -1230,6 +1240,7 @@ pub async fn cmd_set_appearance(
 
 fn default_appearance() -> serde_json::Value {
     serde_json::json!({
+        "uiTheme": "default",
         "mode": "system",
         "skinId": "default",
         "customColor": "#6366f1",

@@ -65,3 +65,5 @@ pub const SETTING_DAILY_RECOMMEND_TASTE: &str = "dailyRecommend.taste";
 /// 关：完全回到在线取链（连老的「已下载文件离线播」一起关，用户要的就是
 /// 在线高音质时不能被本地文件截和）。
 pub const SETTING_PLAY_LOCAL_FIRST: &str = "play.localFirst";
+/// Live-caption recognizer preference (auto / sensevoice / whisper).
+pub const SETTING_LIVE_SUBTITLE_ENGINE: &str = "subtitle.liveEngine";

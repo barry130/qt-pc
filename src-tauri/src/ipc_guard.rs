@@ -74,6 +74,8 @@ const LYRICS_ALLOWED_COMMANDS: &[&str] = &[
     "previous",
     "pause",
     "resume",
+    "broadcast_pause",
+    "broadcast_resume",
     "get_desktop_lyric_state",
     "hide_desktop_lyric",
     "set_desktop_lyric_locked",
@@ -156,6 +158,7 @@ mod tests {
         for key in [
             "sourceAuth.accounts", "sourceAuth.toggles", "sourceAuth.useMeta", "sourceAuth.usePlay",
             "appearance", "lyric.window", "quality", "like.sync.seq", "dailyRecommend.mode",
+            "subtitle.liveEngine",
             "aiTheme", "astralux.preference", "scrobbleNotes",
         ] {
             assert!(authorize_generic_setting(key).is_ok(), "designed frontend setting {key} must remain available");
@@ -213,6 +216,7 @@ mod tests {
             "delete_downloads", "source_install", "source_uninstall_pack", "builtin_request",
             "astral_login", "astral_upload_avatar", "ai_chat", "diagnostics_export",
             "future_native_command", "source_pack_load_failed",
+            "broadcast_play", "broadcast_refresh_lines", "live_subtitles_start",
         ] {
             assert!(!is_allowed("lyrics", command), "lyrics exposed {command}");
         }
@@ -224,7 +228,7 @@ mod tests {
         // useLyricOffset and localOnline/sourceRegistry. Not derived from the allowlist.
         for command in [
             "write_log", "set_webview_memory_low", "get_playback_state", "get_queue",
-            "next", "previous", "pause", "resume", "get_desktop_lyric_state",
+            "next", "previous", "pause", "resume", "broadcast_pause", "broadcast_resume", "get_desktop_lyric_state",
             "hide_desktop_lyric", "set_desktop_lyric_locked", "set_desktop_lyric_style",
             "set_desktop_lyric_bounds", "open_lyric_settings", "get_lyric_offset",
             "set_lyric_offset", "get_lyric", "read_local_lyric", "save_lyric",

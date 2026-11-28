@@ -66,6 +66,10 @@ pub enum PlaySource {
 
 /// 音频命令（DESIGN §7.4 AudioCmd 的 M2 子集）。
 pub enum AudioCmd {
+    BroadcastPlayback {
+        request: crate::broadcast::BroadcastPlayback,
+        reply: tokio::sync::oneshot::Sender<Result<crate::broadcast::BroadcastStatus, String>>,
+    },
     DlnaConnect {
         device_id: String,
         reply: tokio::sync::oneshot::Sender<Result<crate::dlna::CastState, String>>,
@@ -140,6 +144,7 @@ pub enum AudioCmd {
         index: usize,
         play_intent: u64,
         expected_revision: Option<u64>,
+        paused_position_ms: Option<u64>,
         reply: tokio::sync::oneshot::Sender<QueueCommitReply>,
     },
     QueuedPlayAt {
@@ -163,6 +168,7 @@ pub enum AudioCmd {
     StampedRestore {
         stamp: super::playback_commit::RestoreStamp,
         session: super::playback_commit::RestoredPlayback,
+        autoplay: bool,
         reply: tokio::sync::oneshot::Sender<Option<(PlayTarget, PlaybackStateSnapshot)>>,
     },
     /// 单曲播放：**不替换队列** —— 队里已有这首（同 id + 同 platform）就播它原来那条，
@@ -182,6 +188,7 @@ pub enum AudioCmd {
     RemoveAt(usize),
     /// 批量移除（批量管理）：一次移除多个下标，只发一次队列事件
     RemoveIndices(Vec<usize>),
+    DeduplicateQueue,
     /// 拖动排序：把 from 位置的曲目移到 to
     MoveItem {
         from: usize,
@@ -527,11 +534,15 @@ impl AudioCommandInbox {
                 let _ = reply.send(receipt);
                 Ok(AudioDelivery::QueueEdit { changed })
             }
-            AudioCmd::QueuedSetQueue { tracks, index, play_intent, expected_revision, reply } => {
+            AudioCmd::QueuedSetQueue { tracks, index, play_intent, expected_revision, paused_position_ms, reply } => {
                 // Original ticket and optional structural owner meet in the same Native commit.
-                let plan = match expected_revision {
-                    Some(expected) => self.core.commit_queue_if_current(play_intent, tracks, index, expected, load_gen),
-                    None => self.core.commit_queue(play_intent, tracks, index, load_gen),
+                let plan = if let Some(position_ms) = paused_position_ms {
+                    self.core.commit_paused_queue(play_intent, tracks, index, position_ms, expected_revision, load_gen)
+                } else {
+                    match expected_revision {
+                        Some(expected) => self.core.commit_queue_if_current(play_intent, tracks, index, expected, load_gen),
+                        None => self.core.commit_queue(play_intent, tracks, index, load_gen),
+                    }
                 };
                 let plan = self.reserve_plan(plan);
                 let receipt = plan.as_ref().map(|plan| plan.reply.clone())
@@ -607,8 +618,8 @@ impl AudioCommandInbox {
                 Ok(plan.map(|plan| AudioDelivery::ManualPlayback(Box::new(plan)))
                     .unwrap_or(AudioDelivery::Rejected))
             }
-            AudioCmd::StampedRestore { stamp, session, reply } => {
-                let plan = self.core.commit_restore(stamp, session, load_gen);
+            AudioCmd::StampedRestore { stamp, session, autoplay, reply } => {
+                let plan = self.core.commit_restore_with_autoplay(stamp, session, autoplay, load_gen);
                 let plan = self.reserve_plan(plan);
                 let receipt = plan.as_ref().and_then(|plan| plan.target.clone()
                     .map(|target| (target, plan.snapshot.clone())));
@@ -741,6 +752,15 @@ pub fn notify_audio_thread_panic(msg: &str) {
 }
 
 impl AudioEngine {
+    pub(crate) async fn broadcast_playback(
+        &self, request: crate::broadcast::BroadcastPlayback,
+    ) -> Result<crate::broadcast::BroadcastStatus, String> {
+        let (reply, response) = tokio::sync::oneshot::channel();
+        self.tx.send(AudioCmd::BroadcastPlayback { request, reply })
+            .map_err(|_| "播放引擎已退出".to_string())?;
+        response.await.map_err(|_| "播放引擎已退出".to_string())?
+    }
+
     /// Allocate the production message/state boundary without any device, DB or network.
     pub fn command_channel() -> (Self, AudioCommandInbox) {
         let (tx, rx) = mpsc::channel();
@@ -880,6 +900,7 @@ impl AudioEngine {
                 next.speed = current_state.speed;
                 next.play_mode = current_state.play_mode;
                 next.sleep_timer_ms = current_state.sleep_timer_ms;
+                next.sleep_timer_end_at_ms = current_state.sleep_timer_end_at_ms;
                 next.sleep_after_track = current_state.sleep_after_track;
             }
             if let Some(port) = &port {
@@ -1096,6 +1117,20 @@ impl AudioEngine {
         self.source_mounts.lock().unwrap_or_else(|e| e.into_inner()).current.clone()
     }
 
+    /// Freeze the source itself, including a reserved loader. Pausing only the
+    /// software Player can be undone when a late decoder is appended and played.
+    fn pause_source_for_sleep(&self) {
+        let original = {
+            let mounts = self.source_mounts.lock().unwrap_or_else(|e| e.into_inner());
+            mounts.reserved.as_ref().filter(|port| port.is_live())
+                .or_else(|| mounts.current.as_ref().filter(|port| port.is_live())).cloned()
+        };
+        if let Some(original) = original {
+            let owner = SourceControlOwner { core: self.core.clone(), mounts: Arc::downgrade(&self.source_mounts) };
+            owner.commit_pause(&original, true);
+        }
+    }
+
     /// Register only startup's metadata-only plan; ordinary paused reloads stay eager.
     fn hold_restored_load(&self, plan: &PlaybackCommitPlan) {
         if plan.autoplay || plan.snapshot.status != PlaybackStatus::Paused { return; }
@@ -1207,6 +1242,10 @@ impl AudioEngine {
             message: "original source not mounted", source_intact: true,
         })?;
         let owner = SourceControlOwner { core: self.core.clone(), mounts: Arc::downgrade(&self.source_mounts) };
+        let _handover = (!paused).then(crate::broadcast::lock_playback_handover);
+        if !paused && owner.qualifies(&original) {
+            crate::broadcast::stop_for_music();
+        }
         if let Some(connection) = self.dlna.selected() {
             if !owner.qualifies(&original) {
                 return Err(BoundSeekFailure { message: "original source superseded", source_intact: true });
@@ -1331,6 +1370,7 @@ impl AudioEngine {
             prepared.queue_index = state.queue_index;
             prepared.queue_len = state.queue_len;
             prepared.sleep_timer_ms = state.sleep_timer_ms;
+            prepared.sleep_timer_end_at_ms = state.sleep_timer_end_at_ms;
             prepared.sleep_after_track = state.sleep_after_track;
             std::mem::swap(&mut prepared.output_device, &mut state.output_device);
             std::mem::swap(&mut prepared.track, &mut state.track);
@@ -1369,7 +1409,7 @@ impl AudioEngine {
     ) -> tokio::sync::oneshot::Receiver<QueueCommitReply> {
         let play_intent = play_intent.unwrap_or_else(|| self.begin_play_intent());
         let (reply, receipt) = tokio::sync::oneshot::channel();
-        let _ = self.tx.send(AudioCmd::QueuedSetQueue { tracks, index, play_intent, expected_revision: None, reply });
+        let _ = self.tx.send(AudioCmd::QueuedSetQueue { tracks, index, play_intent, expected_revision: None, paused_position_ms: None, reply });
         receipt
     }
 
@@ -1429,23 +1469,29 @@ impl AudioEngine {
         index: usize,
         play_intent: Option<u64>,
         expected_revision: Option<u64>,
+        paused_position_ms: Option<u64>,
         filter: F,
     ) -> Result<QueueCommitReply, String>
     where
         F: FnOnce(Vec<Track>, usize) -> Fut,
         Fut: std::future::Future<Output = Result<(Vec<Track>, usize), String>>,
     {
-        let Some(expected_revision) = expected_revision else {
+        if expected_revision.is_none() && paused_position_ms.is_none() {
             return self.queue_after_filter(tracks, index, play_intent, filter).await;
+        }
+        let play_intent = match play_intent {
+            Some(ticket) => ticket,
+            None if expected_revision.is_some() => return Ok(QueueCommitReply::rejected()),
+            None => self.begin_play_intent(),
         };
-        let Some(play_intent) = play_intent else { return Ok(QueueCommitReply::rejected()); };
-        if tracks.is_empty() { return Err("队列为空".into()); }
+        let allow_empty = tracks.is_empty() && paused_position_ms.is_some();
+        if tracks.is_empty() && !allow_empty { return Err("队列为空".into()); }
         let _pending = PendingQueueIntent { gate: self.core.gate().clone(), generation: play_intent };
         let (tracks, index) = filter(tracks, index).await?;
-        if tracks.is_empty() { return Err("队列为空".into()); }
+        if tracks.is_empty() && !allow_empty { return Err("队列为空".into()); }
         let (reply, receipt) = tokio::sync::oneshot::channel();
         let _ = self.tx.send(AudioCmd::QueuedSetQueue {
-            tracks, index, play_intent, expected_revision: Some(expected_revision), reply,
+            tracks, index, play_intent, expected_revision, paused_position_ms, reply,
         });
         let receipt = receipt.await.map_err(|_| "播放引擎未返回队列提交回执".to_string())?;
         Ok(self.core.gate().with_accepted(play_intent, || receipt)
@@ -1520,6 +1566,16 @@ impl AudioEngine {
         F: FnOnce() -> Fut,
         Fut: std::future::Future<Output = Result<Option<super::playback_commit::RestoredPlayback>, String>>,
     {
+        self.restore_after_load_with_autoplay(false, loader).await
+    }
+
+    pub async fn restore_after_load_with_autoplay<F, Fut>(
+        &self, autoplay: bool, loader: F,
+    ) -> Result<Option<PlaybackStateSnapshot>, String>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = Result<Option<super::playback_commit::RestoredPlayback>, String>>,
+    {
         let current = self.snapshot();
         if current.track_id.is_some() {
             return Ok(Some(current));
@@ -1528,7 +1584,7 @@ impl AudioEngine {
         let Some(session) = loader().await? else { return Ok(None); };
         if session.tracks.is_empty() { return Ok(None); }
         let (reply, received) = tokio::sync::oneshot::channel();
-        self.tx.send(AudioCmd::StampedRestore { stamp, session, reply })
+        self.tx.send(AudioCmd::StampedRestore { stamp, session, autoplay, reply })
             .map_err(|_| "audio engine 已退出，恢复请求未送达".to_string())?;
         let receipt = tokio::time::timeout(Duration::from_secs(5), received).await
             .map_err(|_| "等待原恢复回执超时".to_string())?
@@ -1625,6 +1681,21 @@ impl AudioEngine {
         }
     }
 
+    fn pause_source_transport(&self) {
+        let mut state = self.state.write().unwrap_or_else(|error| error.into_inner());
+        let mounts = self.source_mounts.lock().unwrap_or_else(|error| error.into_inner());
+        for original in mounts.current.iter().chain(mounts.reserved.iter()) {
+            if !original.is_live() { continue; }
+            original.set_paused(true);
+            if state.track_id.as_deref() == Some(original.stamp().target.id.as_str())
+                && state.source_id.as_ref().map(|source| source.as_str()) == Some(original.stamp().target.platform.as_str())
+            {
+                if original.is_ready() { state.position_ms = original.position_ms(); }
+                state.status = PlaybackStatus::Paused;
+            }
+        }
+    }
+
     /// Explicit Native transport speed is unbound and may control both live sources.
     /// It takes only State -> Mounts, never source authority from a later snapshot.
     fn set_source_transport_speed(&self, speed: f32) -> Option<u64> {
@@ -1665,6 +1736,8 @@ impl AudioEngine {
             AudioCmd::Previous => { let _receipt = self.send_previous(None); }
             AudioCmd::PlayTrack(track) => { let _receipt = self.send_play_track(*track, None); }
             cmd => {
+                let _handover = matches!(&cmd, AudioCmd::Play).then(crate::broadcast::lock_playback_handover);
+                if matches!(&cmd, AudioCmd::Play) { crate::broadcast::stop_for_music(); }
                 if matches!(&cmd, AudioCmd::Play) && self.dlna.selected().is_none() { self.resume_source_transport(); }
                 if self.tx.send(cmd).is_err() {
                     log::error!("audio engine 已退出，命令丢弃");
@@ -1694,6 +1767,12 @@ impl AudioEngine {
     /// 当前音效设置快照（cmd_get_fx_state；设置页回读）。
     pub fn fx_state(&self) -> FxState {
         self.fx.state()
+    }
+
+    /// 共享音效参数（EQ / 频谱 / 实时 PCM 采样出口）：live_subtitles 等模块
+    /// 直接读写；线程模型见 fx.rs 模块注释（命令线程写、渲染线程 try 快照）。
+    pub fn fx(&self) -> &Arc<AudioFx> {
+        &self.fx
     }
 
     /// All windows use the same actor-ordered, durable global pitch setting.
@@ -1947,6 +2026,8 @@ struct EngineInner {
     /// Original physical source installed by mount_decoder, never reconstructed at EOF.
     current_mount: Option<Arc<super::render_control::SourceSeekPort>>,
     eof_queued: bool,
+    /// 提前结束自愈记录 (曲目 key, 已原地重载次数, 上次提前结束的位置 ms)
+    early_eof: Option<(String, u32, u64)>,
     sink: Player,
     /// 持有输出流（丢掉它会立即关闭音频端点）
     _stream: rodio::MixerDeviceSink,
@@ -2289,6 +2370,7 @@ fn finish_pause(inner: &mut EngineInner) {
     invalidate_preload(inner);
     // 暂停是天然的落库时机：先把这段收听结算掉（会话不结束，继续播还能接着记）
     inner.settle_listen(false, false);
+    inner.owner.pause_source_transport();
     inner.sink.pause();
     let pos = content_pos_ms(inner);
     inner.mutate(|st| {
@@ -2302,12 +2384,23 @@ fn finish_pause(inner: &mut EngineInner) {
 
 /// 睡眠定时到期：暂停播放、清掉快照里的定时状态并发事件（前端提示）。
 fn fire_sleep_timer(inner: &mut EngineInner) {
+    inner.sleep_after_track = false;
     log::info!("[sleep] 睡眠定时到点，停止播放");
-    if inner.state.read().unwrap_or_else(|e| e.into_inner()).status == PlaybackStatus::Playing {
-        finish_pause(inner);
+    let status = inner.owner.snapshot().status;
+    if matches!(status, PlaybackStatus::Playing | PlaybackStatus::Loading | PlaybackStatus::Buffering) {
+        if let Some(remote) = &inner.remote {
+            // Some televisions implement Stop but cannot Pause.
+            let command = if remote.connection.device.capabilities.pause { AudioCmd::Pause } else { AudioCmd::Stop };
+            let _ = dlna_adapter::route(inner, command);
+        } else {
+            inner.owner.pause_source_for_sleep();
+            finish_pause(inner);
+            inner.mutate(|st| st.status = PlaybackStatus::Paused);
+        }
     }
     inner.mutate(|st| {
         st.sleep_timer_ms = None;
+        st.sleep_timer_end_at_ms = None;
         st.sleep_after_track = false;
     });
     let _ = inner.app.emit("sleep-timer-fired", ());
@@ -2409,6 +2502,7 @@ fn run_engine(deps: EngineDeps) {
         current_progress: None,
         current_mount: None,
         eof_queued: false,
+        early_eof: None,
         sink,
         _stream,
         // None = 跟随系统默认；启动时从 settings 恢复用户上次的选择
@@ -2888,6 +2982,100 @@ fn pause_playback_for_device(
     }
 }
 
+/// 提前结束判定门槛：总时长 30s 以下（试听片段/短音效）不管；离末尾 10s 以上才算提前。
+const EARLY_EOF_MIN_TRACK_MS: u64 = 30_000;
+const EARLY_EOF_GAP_MS: u64 = 10_000;
+/// 同一断点最多原地重载几次（作废地址缓存、换新地址从断点续播），用完才放行切歌。
+const EARLY_EOF_RETRY_LIMIT: u32 = 2;
+
+/// sink 已空时判断这是「真播完」还是「内容提前断了」。
+/// 下载线程失败（重试打满 / 连接被掐断）时解码器读到错误就结束迭代，
+/// 在 rodio 看来和正常播完一模一样，所以这里要拿位置和时长再核对一次。
+fn ended_too_early(pos_ms: u64, duration_ms: u64, stream_failed: bool) -> bool {
+    if duration_ms <= EARLY_EOF_MIN_TRACK_MS || pos_ms == 0 {
+        return false;
+    }
+    pos_ms.saturating_add(EARLY_EOF_GAP_MS) < duration_ms
+        || (stream_failed && pos_ms.saturating_add(2_000) < duration_ms)
+}
+
+/// 提前结束自愈：作废这首的地址缓存，从断点原地重载（同曲重载不结算收听，
+/// 见 load_queue_track_for_generation）。返回 true = 已接管，本圈不要切歌。
+fn recover_early_eof(inner: &mut EngineInner) -> bool {
+    if inner.remote.is_some() || inner.eof_queued {
+        return false;
+    }
+    let (duration_ms, is_local) = {
+        let st = inner.state.read().unwrap_or_else(|e| e.into_inner());
+        (st.duration_ms, st.is_local)
+    };
+    if is_local {
+        return false;
+    }
+    let pos_ms = content_pos_ms(inner);
+    let stream_failed = inner.current_shared.as_ref().is_some_and(|s| s.failed());
+    if !ended_too_early(pos_ms, duration_ms, stream_failed) {
+        return false;
+    }
+    let Some(track) = inner.queue.lock().unwrap_or_else(|e| e.into_inner()).current().cloned() else {
+        return false;
+    };
+    let key = format!("{}:{}", track.platform.as_str(), track.id);
+    // 同一首、且这次断点没比上次往后推进 10s 以上 → 沿用计数；否则是新断点，重新给额度
+    let attempts = match &inner.early_eof {
+        Some((k, n, last_pos)) if *k == key && pos_ms <= last_pos.saturating_add(EARLY_EOF_GAP_MS) => *n,
+        _ => 0,
+    };
+    if attempts >= EARLY_EOF_RETRY_LIMIT {
+        log::warn!(
+            "[queue] {key} 重载 {attempts} 次后仍在 {pos_ms}ms / {duration_ms}ms 提前结束（疑似源本身被截断），放行切歌"
+        );
+        return false;
+    }
+    inner.early_eof = Some((key.clone(), attempts + 1, pos_ms));
+    log::warn!(
+        "[queue] {key} 在 {pos_ms}ms / {duration_ms}ms 提前结束（stream_failed={stream_failed}），第 {} 次换新地址从断点续播",
+        attempts + 1
+    );
+    let quality = effective_quality_for(inner, &track);
+    inner.url_cache.invalidate(&PlayUrlCache::cache_key(
+        track.platform.as_str(),
+        &track.id,
+        crate::quality_str(&quality),
+    ));
+    load_queue_track(inner, track, true, pos_ms.saturating_sub(1_000));
+    true
+}
+
+#[cfg(test)]
+mod early_eof_tests {
+    use super::ended_too_early;
+
+    #[test]
+    fn natural_end_is_not_early() {
+        assert!(!ended_too_early(239_500, 240_000, false));
+        assert!(!ended_too_early(232_000, 240_000, false));
+    }
+
+    #[test]
+    fn truncated_stream_is_early() {
+        assert!(ended_too_early(110_000, 149_000, false));
+    }
+
+    #[test]
+    fn failed_download_near_tail_is_early() {
+        assert!(ended_too_early(235_000, 240_000, true));
+        assert!(!ended_too_early(239_000, 240_000, true));
+    }
+
+    #[test]
+    fn short_unknown_or_unstarted_tracks_are_ignored() {
+        assert!(!ended_too_early(5_000, 25_000, true));
+        assert!(!ended_too_early(0, 240_000, true));
+        assert!(!ended_too_early(10_000, 0, false));
+    }
+}
+
 /// playing 态的每圈工作：自然播完检测 + 位置 tick + 冻结看门狗 + 5s 心跳补发。
 /// 不改变 run_engine 的单线程模型 —— 三段都只借这一处调用，时序语义与
 /// 原地展开完全一致（last_publish 由调用方持有，圈与圈之间延续）。
@@ -2904,7 +3092,11 @@ fn playing_cycle(inner: &mut EngineInner, last_publish: &mut std::time::Instant)
         .map(|st| st.status == PlaybackStatus::Playing)
         .unwrap_or(false);
     if is_still_playing && inner.sink.empty() {
-        advance(inner, true);
+        // 下载失败/连接被掐断时解码器提前收尾，看起来和播完一样：先核对位置，
+        // 确实提前结束就原地换地址续播，不切歌（私人 FM「没播完就下一首」的根因）
+        if !recover_early_eof(inner) {
+            advance(inner, true);
+        }
     } else if is_still_playing {
         emit_position_tick(inner);
         // 位置冻结看门狗：回调线程死了 / 解码卡住时 `sink.empty()` 也是
@@ -2978,6 +3170,27 @@ fn handle_committed_playback_kind(
 }
 
 fn handle_cmd(inner: &mut EngineInner, cmd: AudioCmd) -> bool {
+    let cmd = match cmd {
+        AudioCmd::BroadcastPlayback { request, reply } => {
+            if reply.is_closed() { return false; }
+            let _handover = crate::broadcast::lock_playback_handover();
+            let result = if request.is_current() {
+                inner.pause_deadline = None;
+                inner.fx.clear_fade();
+                finish_pause(inner);
+                crate::broadcast::apply_playback(request, &inner.app, &inner.fx)
+            } else {
+                Err("broadcast_playback_cancelled".into())
+            };
+            let _ = reply.send(result);
+            return false;
+        }
+        cmd => cmd,
+    };
+    let _handover = matches!(&cmd, AudioCmd::Play).then(crate::broadcast::lock_playback_handover);
+    if matches!(&cmd, AudioCmd::Play) {
+        crate::broadcast::stop_live(Some(&inner.app));
+    }
     let Some(cmd) = dlna_adapter::route(inner, cmd) else { return false; };
     sync_gapless_transition(inner);
     // 作废预载：凡可能改变「下一首是谁」或「它的音质」的命令都要重选目标。
@@ -2992,7 +3205,7 @@ fn handle_cmd(inner: &mut EngineInner, cmd: AudioCmd) -> bool {
         | AudioCmd::Next | AudioCmd::Previous | AudioCmd::SetPlayMode(_)
         | AudioCmd::ClearQueue | AudioCmd::AddNext(_) | AudioCmd::Append(_)
         | AudioCmd::RemoveAt(_) | AudioCmd::RemoveIndices(_) | AudioCmd::MoveItem { .. }
-        | AudioCmd::ClearAfter | AudioCmd::RestoreSession { .. }
+        | AudioCmd::ClearAfter | AudioCmd::DeduplicateQueue | AudioCmd::RestoreSession { .. }
         | AudioCmd::SetOutputDevice { .. } | AudioCmd::SetDefaultQuality { .. }
         | AudioCmd::SetTrackQuality { .. }
         | AudioCmd::SetSleepTimer { .. } | AudioCmd::SetGapless(_)
@@ -3005,6 +3218,7 @@ fn handle_cmd(inner: &mut EngineInner, cmd: AudioCmd) -> bool {
         inner.load_gen = inner.load_gen.wrapping_add(1);
     }
     match cmd {
+        AudioCmd::BroadcastPlayback { .. } => unreachable!(),
         AudioCmd::DlnaConnect { .. } | AudioCmd::DlnaDisconnect { .. } | AudioCmd::DlnaDisconnected(_)
         | AudioCmd::DlnaLoaded(_) | AudioCmd::DlnaPoll(_) | AudioCmd::DlnaAction(_)
         | AudioCmd::DlnaBoundPause { .. } | AudioCmd::DlnaBoundSeek { .. } => unreachable!("DLNA adapter handles its commands"),
@@ -3162,6 +3376,8 @@ fn handle_cmd(inner: &mut EngineInner, cmd: AudioCmd) -> bool {
             inner.persist_state();
         }
         AudioCmd::Seek(pos) if inner.owner.seek_restored_position(None, pos) => {
+            // seek 跳过一段音频：实时字幕窗的旧样本整体失效，清空并推进 epoch
+            inner.fx.reset_pcm_taps();
             inner.publish();
             inner.tick_anchor = None;
             inner.last_persist = None;
@@ -3172,6 +3388,8 @@ fn handle_cmd(inner: &mut EngineInner, cmd: AudioCmd) -> bool {
             // 取消在途的淡出并复位增益；内容时间域 → rodio 域换算见 sink_seek_content
             inner.pause_deadline = None;
             inner.fx.clear_fade();
+            // seek 让窗口样本失效：清空残留并推进 epoch（失败路径也安全）
+            inner.fx.reset_pcm_taps();
             // rodio try_seek 对 MP3/FLAC 可用（DESIGN §3.3 边界）；失败报错不崩
             match sink_seek_content(inner, pos) {
                 Ok(()) => {
@@ -3337,6 +3555,14 @@ fn handle_cmd(inner: &mut EngineInner, cmd: AudioCmd) -> bool {
                 inner.persist_queue();
             }
         }
+        AudioCmd::DeduplicateQueue => {
+            let removed = inner.queue.lock().unwrap_or_else(|e| e.into_inner()).deduplicate();
+            if removed > 0 {
+                inner.sync_queue_to_snapshot();
+                inner.queue_emit();
+                inner.persist_queue();
+            }
+        }
         AudioCmd::MoveItem { from, to } => {
             let moved = inner.queue.lock().unwrap_or_else(|e| e.into_inner()).move_item(from, to);
             if moved {
@@ -3479,11 +3705,19 @@ fn handle_cmd(inner: &mut EngineInner, cmd: AudioCmd) -> bool {
             remaining_ms,
             after_track,
         } => {
+            let remaining_ms = if after_track { None } else {
+                remaining_ms.map(|ms| ms.clamp(1, 720 * 60_000))
+            };
+            let end_at = remaining_ms.map(|ms| {
+                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default().as_millis() as u64 + ms
+            });
             inner.sleep_deadline =
                 remaining_ms.map(|ms| std::time::Instant::now() + Duration::from_millis(ms.max(1)));
             inner.sleep_after_track = after_track;
             inner.mutate(|st| {
                 st.sleep_timer_ms = remaining_ms;
+                st.sleep_timer_end_at_ms = end_at;
                 st.sleep_after_track = after_track;
             });
             inner.persist_state();
@@ -3879,6 +4113,7 @@ fn advance(inner: &mut EngineInner, auto: bool) {
             st.status = PlaybackStatus::Stopped;
             st.position_ms = st.duration_ms;
             st.sleep_timer_ms = None;
+            st.sleep_timer_end_at_ms = None;
             st.sleep_after_track = false;
         });
         let _ = inner.app.emit("sleep-timer-fired", ());
@@ -5332,12 +5567,14 @@ fn mount_decoder(
     play_url: Option<String>,
     probed_size: Option<u64>,
 ) {
+    let _handover = crate::broadcast::lock_playback_handover();
     let port = match (target, port) {
         (Some(target), Some(port)) if port.stamp().target == target && port.is_live() => Some(port),
         (None, None) => None,
         _ => return,
     };
     let autoplay = port.as_ref().and_then(|port| port.pause_override()).map_or(autoplay, |paused| !paused);
+    if autoplay { crate::broadcast::stop_live(Some(&inner.app)); }
     inner.failed_tracks.remove(&track.id);
     // 成功挂载 = 这首能播：重开自动切歌熔断（连续失败计数一并清零）
     inner.auto_next = true;
@@ -5347,6 +5584,9 @@ fn mount_decoder(
     // 清掉 hits 就变成「每 12s 软重载一次」的无限循环，永远升不到重建输出流那一步。
     // 看门狗判定只由「位置真的推进」或「用户手动发起播放」清零。
     inner.sink.clear();
+    // 实时 PCM 订阅者（live_subtitles）换曲边界：清空旧曲残留样本并推进
+    // epoch，旧曲音频不得混进新曲的实时字幕窗（AudioFx::reset_pcm_taps）
+    inner.fx.reset_pcm_taps();
     // Bound sources carry their original rate. Never multiply it again in Player.
     // Legacy unbound sources still use Player's transport rate.
     if let Some(port) = &port { inner.speed = port.speed(); }
@@ -7261,6 +7501,77 @@ mod command_channel_tests {
     }
 
     #[test]
+    fn sleep_pauses_reserved_source_before_a_late_decoder_can_start() {
+        use crate::audio::AudioFx;
+        use std::sync::Arc;
+        use std::time::Instant;
+        let (engine, inbox) = AudioEngine::command_channel();
+        let mut load_gen = 0;
+        let mut seed = engine.send_queue(vec![track("local", "sleep")], 0, None);
+        inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap();
+        let target = seed.try_recv().unwrap().target.unwrap();
+        let port = engine.source_mount(&target).unwrap();
+        let mut late_metadata = engine.snapshot();
+        late_metadata.status = super::PlaybackStatus::Playing;
+        engine.pause_source_for_sleep();
+        assert!(port.is_paused());
+        let (player, mut output) = engine.player_channel();
+        let source = rodio::source::SineWave::new(440.0);
+        player.append(engine.bind_source(port.clone(), Box::new(source), 0,
+            Arc::new(AudioFx::new()), Instant::now(), None));
+        assert!(engine.complete_source_mount(&port));
+        assert!(engine.publish_source_state(&port, late_metadata));
+        player.play();
+        for _ in 0..32 { assert_eq!(output.next(), Some(0.0)); }
+        assert_eq!(engine.snapshot().status, super::PlaybackStatus::Paused);
+    }
+
+    #[test]
+    fn broadcast_handover_freezes_current_and_loading_music_sources() {
+        use super::{AudioCmd, PlaybackStatus};
+        use std::time::Instant;
+
+        let (engine, inbox) = AudioEngine::command_channel();
+        let (player, mut output) = engine.player_channel();
+        let mut load_gen = 0;
+        let mut initial = engine.send_queue(vec![track("local", "fm-current")], 0, None);
+        inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap();
+        let initial_target = initial.try_recv().unwrap().target.unwrap();
+        let current = engine.source_mount(&initial_target).unwrap();
+        player.append(engine.bind_source(current.clone(), Box::new(rodio::source::SineWave::new(440.0)),
+            0, engine.fx().clone(), Instant::now(), None));
+        assert!(engine.complete_source_mount(&current));
+        assert!((0..64).any(|_| output.next().is_some_and(|sample| sample.abs() > 0.001)));
+
+        let mut next = engine.send_queue(vec![track("local", "fm-loading")], 0, None);
+        inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap();
+        let next_target = next.try_recv().unwrap().target.unwrap();
+        let loading = engine.source_mount(&next_target).unwrap();
+        let mut late_snapshot = engine.snapshot();
+        late_snapshot.status = PlaybackStatus::Playing;
+
+        engine.pause_source_transport();
+        assert!(current.is_paused());
+        assert!(loading.is_paused());
+        for _ in 0..64 { assert_eq!(output.next(), Some(0.0)); }
+
+        player.clear();
+        player.append(engine.bind_source(loading.clone(), Box::new(rodio::source::SineWave::new(880.0)),
+            0, engine.fx().clone(), Instant::now(), None));
+        assert!(engine.complete_source_mount(&loading));
+        assert!(engine.publish_source_state(&loading, late_snapshot));
+        player.play();
+        for _ in 0..64 { assert_eq!(output.next(), Some(0.0)); }
+        assert_eq!(engine.snapshot().status, PlaybackStatus::Paused);
+        assert_eq!(engine.queue_snapshot().current().unwrap().id, "fm-loading");
+
+        engine.send(AudioCmd::Play);
+        inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap();
+        assert!((0..64).any(|_| output.next().is_some_and(|sample| sample.abs() > 0.001)));
+        assert_eq!(engine.snapshot().status, PlaybackStatus::Playing);
+    }
+
+    #[test]
     fn podcast_unity_speed_after_stereo_track_keeps_real_time() {
         use crate::audio::AudioFx;
         use rodio::{ChannelCount, SampleRate};
@@ -8859,13 +9170,19 @@ mod command_channel_tests {
     async fn restored_startup_fixture() -> (AudioEngine, super::AudioCommandInbox,
         super::PlaybackCommitPlan, u64)
     {
+        restored_startup_fixture_with_autoplay(false).await
+    }
+
+    async fn restored_startup_fixture_with_autoplay(autoplay: bool) -> (AudioEngine, super::AudioCommandInbox,
+        super::PlaybackCommitPlan, u64)
+    {
         use crate::audio::playback_commit::RestoredPlayback;
         use crate::audio::state::PlayMode;
         use crate::provider::types::Quality;
         let (engine, inbox) = AudioEngine::command_channel();
         let owner = engine.clone();
         let restoring = tokio::spawn(async move {
-            owner.restore_after_load(|| async {
+            owner.restore_after_load_with_autoplay(autoplay, || async {
                 let mut saved = track("saved-source", "7");
                 saved.duration = 120.0;
                 Ok(Some(RestoredPlayback {
@@ -8882,6 +9199,54 @@ mod command_channel_tests {
             else { panic!("the real startup restoration must commit"); };
         assert!(restoring.await.unwrap().unwrap().is_some());
         (engine, inbox, *plan, load_gen)
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn enabled_startup_autoplay_resumes_at_saved_position_only_once() {
+        let (engine, _inbox, plan, _load_gen) = restored_startup_fixture_with_autoplay(true).await;
+        assert!(plan.autoplay);
+        assert_eq!(plan.start_ms, 8_123);
+        assert_eq!(plan.snapshot.position_ms, 8_123);
+        assert_eq!(plan.snapshot.status, crate::audio::PlaybackStatus::Loading);
+        let mut requests = Vec::new();
+        plan.dispatch_load(|request| requests.push((request.autoplay, request.start_ms)));
+        assert_eq!(requests, vec![(true, 8_123)]);
+        let live = engine.restore_after_load_with_autoplay(true, || async {
+            Err("an existing session must not be loaded again".to_string())
+        }).await.unwrap().unwrap();
+        assert_eq!(live.position_ms, 8_123);
+        assert_eq!(engine.queue_snapshot().len(), 1);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn fm_exit_restores_queue_and_position_without_an_autoplay_plan() {
+        let (engine, inbox) = AudioEngine::command_channel();
+        let receipt = engine.send_queue(vec![track("fm-source", "fm")], 0, None);
+        let mut load_gen = 0;
+        let AudioDelivery::Playback(fm_plan) = inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap()
+            else { panic!("FM must own its queue"); };
+        let revision = receipt.await.unwrap().queue_revision.unwrap();
+        let ticket = engine.begin_play_intent();
+        let owner = engine.clone();
+        let restoring = tokio::spawn(async move {
+            owner.queue_after_filter_with_revision(
+                vec![track("saved-source", "original")], 0, Some(ticket), Some(revision), Some(42_000),
+                |tracks, index| async move { Ok((tracks, index)) },
+            ).await
+        });
+        tokio::task::yield_now().await;
+        let AudioDelivery::Playback(plan) = inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap()
+            else { panic!("original queue must be restored"); };
+        assert!(restoring.await.unwrap().unwrap().applied);
+        assert!(!plan.autoplay);
+        assert_eq!(plan.start_ms, 42_000);
+        assert_eq!(engine.snapshot().position_ms, 42_000);
+        assert_eq!(engine.queue_snapshot().current().unwrap().id, "original");
+        assert!(!fm_plan.port.unwrap().is_live());
+        plan.dispatch_load(|request| {
+            assert!(!request.autoplay);
+            assert_eq!(request.start_ms, 42_000);
+        });
     }
 
     #[tokio::test(flavor = "current_thread")]

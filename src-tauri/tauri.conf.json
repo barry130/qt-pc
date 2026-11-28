@@ -62,6 +62,7 @@
       }
     },
     "macOS": {
+      "infoPlist": "Info.plist",
       "minimumSystemVersion": "10.15"
     },
     "linux": {

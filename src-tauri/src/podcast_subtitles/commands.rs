@@ -351,6 +351,8 @@ pub struct TranscribeOptions {
     expected_revision: Option<i64>,
     #[serde(default)]
     window: Option<i64>,
+    #[serde(default = "default_window_count")]
+    window_count: i64,
 }
 
 #[derive(Default, Deserialize, PartialEq)]
@@ -362,6 +364,9 @@ enum TranscribeMode {
 }
 fn default_threads() -> u8 {
     4
+}
+fn default_window_count() -> i64 {
+    1
 }
 
 #[tauri::command(rename = "podcast_subtitles_transcribe")]
@@ -390,6 +395,17 @@ pub async fn cmd_podcast_subtitles_transcribe(
     if options.window.is_some_and(|index| options.mode != TranscribeMode::Local || !(0..8640).contains(&index) || index / 15 != options.chunk || options.replace) {
         return Err("短段识别只支持本地模式，时间段无效".into());
     }
+    // 合并小窗只允许 1–3 个连续窗口，且不能跨五分钟段，避免一次请求覆盖过大范围。
+    if options.window.is_some() && options.window_count != 1 {
+        let index = options.window.unwrap_or_default();
+        if !(1..=3).contains(&options.window_count)
+            || index % 15 + options.window_count > 15
+            || index + options.window_count > 8640
+        {
+            return Err("合并小窗数量或范围无效".into());
+        }
+    }
+    let window_count = options.window.map(|_| options.window_count.clamp(1, 3)).unwrap_or(1);
     let job = Job::start(&ep.id, job_id)?;
     let mut document = load(db, &ep.id)?;
     if (options.replace || options.window.is_some()) && options.expected_revision != Some(document.revision) {
@@ -398,7 +414,10 @@ pub async fn cmd_podcast_subtitles_transcribe(
     if !options.replace && document.source == "asr" && document.completed_chunks.contains(&options.chunk) {
         return Ok(document);
     }
-    if options.window.is_some_and(|index| document.completed_windows.contains(&index)) { return Ok(document); }
+    // 目标范围内已有完成小窗时按已完成处理直接返回；前端会按最新记录重新挑窗，不覆盖已有内容。
+    if options.window.is_some_and(|index| (index..index + window_count).any(|i| document.completed_windows.contains(&i))) {
+        return Ok(document);
+    }
     if options.window.is_none() && !options.replace && document.completed_windows.iter().any(|i| i / 15 == options.chunk) {
         return Err("本段已有短段字幕，请用本地模式继续生成，或选择重新生成后替换".into());
     }
@@ -437,7 +456,7 @@ pub async fn cmd_podcast_subtitles_transcribe(
     let text_mode = options.mode == TranscribeMode::Cloud;
     let window_index = options.window;
     let chunk = tauri::async_runtime::spawn_blocking(move || {
-        if let Some(index) = window_index { audio::decode_window(&path, index, cancel) }
+        if let Some(index) = window_index { audio::decode_window_range(&path, index, window_count, cancel) }
         else if text_mode { audio::decode_transcript_chunk(&path, chunk_index, cancel) }
         else { audio::decode_chunk(&path, chunk_index, cancel) }
     })
@@ -445,6 +464,8 @@ pub async fn cmd_podcast_subtitles_transcribe(
     .map_err(|_| "音频分段失败")??;
     job.cancel.check()?;
     let duration_ms = chunk.duration_ms;
+    // chunk 随后按值移入识别/转写调用，窗口边界先取出供保存阶段使用。
+    let (window_start_ms, window_end_ms) = (chunk.start_ms, chunk.end_ms);
     let transcription = if let Some(runtime) = offline {
         let (start, end) = (chunk.start_ms, chunk.end_ms);
         let cancel = job.cancel.clone();
@@ -455,7 +476,8 @@ pub async fn cmd_podcast_subtitles_transcribe(
         })
         .await
         .map_err(|_| "本地识别任务失败")??;
-        let aligned = if let Some(index) = window_index { align_window(cues, start, end, index) } else { align_cues(cues, start, end, chunk_index) };
+        // 批量小窗在保存阶段按中点归属逐窗拆分，识别阶段不再按单窗过滤。
+        let aligned = if window_index.is_some() { cues } else { align_cues(cues, start, end, chunk_index) };
         Transcription { timed: true, cues: aligned }
     } else {
         cloud_transcribe(
@@ -469,7 +491,7 @@ pub async fn cmd_podcast_subtitles_transcribe(
     job.cancel.check()?;
     let expected = document.revision;
     if let Some(index) = window_index {
-        append_window(&mut document, transcription.cues, index, duration_ms);
+        append_window_range(&mut document, transcription.cues, window_start_ms, window_end_ms, index, window_count, duration_ms);
     } else if options.replace {
         replace_transcription(&mut document, transcription, chunk_index, duration_ms)?;
     } else {
@@ -527,12 +549,21 @@ fn append_transcription(document: &mut SubtitleDocument, mut result: Transcripti
     document.completed_chunks.dedup();
 }
 
-fn align_window(cues: Vec<Cue>, start: i64, end: i64, index: i64) -> Vec<Cue> {
-    cues.into_iter().filter_map(|mut cue| {
-        cue.start_ms += start; cue.end_ms = (cue.end_ms + start).min(end);
+/// 批量小窗保存：句子按中点归属到本次范围内的各个小窗，逐窗走 append_window 记录完成。
+fn append_window_range(document: &mut SubtitleDocument, cues: Vec<Cue>, start_ms: i64, end_ms: i64, first: i64, count: i64, duration_ms: i64) {
+    let mut windows: Vec<Vec<Cue>> = vec![Vec::new(); count as usize];
+    for mut cue in cues {
+        cue.start_ms += start_ms;
+        cue.end_ms = (cue.end_ms + start_ms).min(end_ms);
         let midpoint = cue.start_ms + (cue.end_ms - cue.start_ms) / 2;
-        (midpoint >= index * WINDOW_MS && midpoint < (index + 1) * WINDOW_MS).then_some(cue)
-    }).collect()
+        let index = midpoint / WINDOW_MS;
+        if (first..first + count).contains(&index) {
+            windows[(index - first) as usize].push(cue);
+        }
+    }
+    for (offset, cues) in windows.into_iter().enumerate() {
+        append_window(document, cues, first + offset as i64, duration_ms);
+    }
 }
 
 fn append_window(document: &mut SubtitleDocument, mut cues: Vec<Cue>, index: i64, duration: i64) {
@@ -690,12 +721,12 @@ fn parse_transcription(
         if midpoint < chunk * CHUNK_MS || midpoint >= (chunk + 1) * CHUNK_MS {
             continue;
         }
-        let body = parse::plain(
+        let body = super::simplified::to_simplified(&parse::plain(
             segment
                 .get("text")
                 .and_then(|v| v.as_str())
                 .ok_or("句子缺少正文")?,
-        );
+        ));
         if body.len() > 16_000 {
             return Err("转写单句超过长度上限".into());
         }
@@ -717,7 +748,8 @@ fn untimed_transcription(text: &str) -> Result<Transcription, String> {
     for paragraph in text.lines().map(str::trim).filter(|line| !line.is_empty()) {
         let chars: Vec<_> = paragraph.chars().collect();
         for part in chars.chunks(800) {
-            cues.push(Cue { start_ms: 0, end_ms: 0, text: part.iter().collect(), translation: String::new(), chunk_index: None });
+            // 云端无时间轴文字稿也统一输出简体；导入路径不经过这里。
+            cues.push(Cue { start_ms: 0, end_ms: 0, text: super::simplified::to_simplified(&part.iter().collect::<String>()), translation: String::new(), chunk_index: None });
         }
     }
     if cues.len() > 5000 { return Err("转写结果超过段落上限".into()); }
@@ -836,12 +868,27 @@ mod tests {
         assert!(document.completed_windows.is_empty());
     }
     #[test]
+    fn batched_windows_split_cues_by_midpoint_and_complete_each() {
+        let mut document = SubtitleDocument::default();
+        let cue = |start, end, text: &str| Cue { start_ms: start, end_ms: end, text: text.into(), translation: String::new(), chunk_index: None };
+        // 三个小窗一次识别：解码起点 59 秒（首窗 60 秒起、含 1 秒上下文），范围窗 3–5。
+        append_window_range(&mut document, vec![
+            cue(1_000, 21_000, "First"),
+            cue(21_000, 41_000, "Second"),
+            cue(41_000, 58_000, "Third"),
+            cue(58_500, 60_000, "Edge"),
+        ], 59_000, 119_000, 3, 3, 647_008);
+        assert_eq!(document.cues.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(), vec!["First", "Second", "Third", "Edge"]);
+        assert_eq!(document.completed_windows, vec![3, 4, 5]);
+        assert!(document.cues.iter().all(|cue| cue.chunk_index == Some(0)));
+        assert!(document.completed_chunks.is_empty());
+    }
+    #[test]
     fn full_batch_replaces_partial_coverage_without_duplicate_text() {
         let mut document = SubtitleDocument::default();
         let cue = |start, end, text: &str| Cue { start_ms: start, end_ms: end, text: text.into(), translation: String::new(), chunk_index: None };
-        let first = align_window(vec![cue(18000, 20500, "Boundary"), cue(20500, 21000, "Context")], 0, 21000, 0);
-        assert_eq!(first.len(), 1);
-        append_window(&mut document, first, 0, 600000);
+        append_window_range(&mut document, vec![cue(18000, 20500, "Boundary"), cue(20500, 21000, "Context")], 0, 21000, 0, 1, 600000);
+        assert_eq!(document.cues.len(), 1);
         document.cues[0].translation = "边界".into();
         append_window(&mut document, vec![cue(300000, 302000, "Later")], 15, 600000);
         document.cues[1].translation = "后文译文".into();
@@ -969,6 +1016,21 @@ mod tests {
             assert!(result.cues.iter().all(|cue| cue.start_ms == 0 && cue.end_ms == 0));
         }
         let quoted = parse_transcription("\"Hello\" said the guest.", 0, 10000, 0, "text").unwrap();
+        // 云端转写与无时间轴文字稿同样输出简体。
+        let zh = parse_transcription(
+            r#"{"segments":[{"start":1,"end":3,"text":" 這裡的語音識別 "}],"text":"這裡的語音識別"}"#,
+            0,
+            10000,
+            0,
+            "verbose_json",
+        )
+        .unwrap();
+        assert_eq!(zh.cues[0].text, "这里的语音识别");
+        let zh_untimed = parse_transcription("繁體文字稿", 0, 10000, 0, "text").unwrap();
+        assert_eq!(zh_untimed.cues[0].text, "繁体文字稿");
+        // 导入字幕不走识别链路，繁体原文必须原样保留。
+        let imported = parse::parse("1\n00:00:01,000 --> 00:00:03,000\n這裡的語音識別\n", "srt").unwrap();
+        assert_eq!(imported.cues[0].text, "這裡的語音識別");
         assert_eq!(quoted.cues[0].text, "\"Hello\" said the guest.");
         assert_eq!(parse_transcription("123", 0, 10000, 0, "text").unwrap().cues[0].text, "123");
         let long = untimed_transcription(&"中".repeat(1601)).unwrap();
@@ -1073,6 +1135,7 @@ mod tests {
                 replace: false,
                 expected_revision: None,
                 window: None,
+                window_count: 1,
                 profile_id: "fixture".into(),
                 model: "fixture-model".into(),
                 custom_model: true,
