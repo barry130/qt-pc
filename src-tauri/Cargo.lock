@@ -3818,7 +3818,7 @@ dependencies = [
 
 [[package]]
 name = "quietmusic"
-version = "3.1.0"
+version = "3.1.1"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
