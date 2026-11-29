@@ -150,7 +150,7 @@ export function Sidebar(): React.JSX.Element {
       className={cn(
         "flex h-full min-h-0 shrink-0 select-none flex-col border-r border-border bg-[color:var(--sidebar-surface)] transition-[width] codex:col-start-1 codex:row-start-1 codex:row-span-3 codex:border-sidebar-border codex:backdrop-blur-none",
         !hasBgImage && "backdrop-blur-sm",
-        collapsed ? "w-[64px]" : "w-[208px] codex:w-[232px]",
+        collapsed ? "w-[64px]" : "w-[208px] codex:w-[200px]",
       )}
     >
       <div

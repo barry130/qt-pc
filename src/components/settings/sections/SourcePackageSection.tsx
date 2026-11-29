@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useOfficialSiteUrl } from "@/hooks/useOfficialSiteUrl";
 import { useTauriEvent } from "@/hooks/useTauriEvent";
 import { useT } from "@/lib/i18n";
@@ -9,9 +9,9 @@ import { SOURCE_META_CHANGED_EVENT, SOURCE_PACK_CHANGED_EVENT } from "@/services
 import { activateSourcePack, applySourceUpdate, discoverSourceUpdates, getSourceState, installStagedSource, isPackLinkUrl, lastErrorSummary, packDisplayName, packVersionLabel, shortUpdateDate, stageSourceFromFile, stageSourceFromUrl, uninstallSourcePack, type PackPreviewVo, type PackUpdateOfferVo, type SourcePackVo } from "@/source-scripts/source-update";
 import { useSourceUpdateStore } from "@/stores/source-update";
 import { toast, toastError, toastSuccess } from "@/stores/toast";
-import { ExternalLink } from "lucide-react";
+import { AudioLines, Circle, CircleAlert, CircleCheck, Database, Ellipsis, ExternalLink, Power, Trash2 } from "lucide-react";
 import { SettingRow } from "../controls";
-import { Button, buttonClass, CONTROL_TRACK, Modal, RadioChoice, Segmented } from "@/components/ui";
+import { Button, IconButton, Input, Modal, Popover, Segmented } from "@/components/ui";
 
 export function packLabel(p: SourcePackVo): string {
   return `${packDisplayName(p)} · ${packVersionLabel(p)} (code ${p.versionCode})`;
@@ -75,6 +75,7 @@ export function SourcePackageSection(): React.JSX.Element {
   const [installMode, setInstallMode] = useState<"url" | "file">("url");
   const [installing, setInstalling] = useState(false);
   const [armed, setArmed] = useState<ArmedUninstall | null>(null);
+  const [openPackId, setOpenPackId] = useState<string | null>(null);
   /** 安装预览现场（非 null = 预览确认弹窗开着） */
   const [preview, setPreview] = useState<PackPreviewVo | null>(null);
   /** 预览确认后的落盘安装中 */
@@ -245,6 +246,7 @@ export function SourcePackageSection(): React.JSX.Element {
     setArmed(null);
     const wasActivePlay = pack.kind === "play" && local?.activeId === pack.id;
     await uninstallSourcePack(pack.id);
+    setOpenPackId(null);
     await refresh();
     return success(
       wasActivePlay
@@ -336,7 +338,7 @@ export function SourcePackageSection(): React.JSX.Element {
   const activePlay = playPacks.find((p) => p.id === local?.activeId) ?? null;
   const metaStatus = activeMeta
     ? packLabel(activeMeta)
-    : tr("settings.sourcePackage.metaNotInstalled");
+    : tr(metaPacks.length ? "settings.sourcePackage.disabledDataPack" : "settings.sourcePackage.metaNotInstalled");
   const playStatus = activePlay
     ? packLabel(activePlay)
     : tr("settings.sourcePackage.playNotInstalled");
@@ -353,11 +355,11 @@ export function SourcePackageSection(): React.JSX.Element {
           }}
           className="mb-4 flex items-center justify-between gap-4 rounded-xl border border-primary/25 bg-primary/8 px-4 py-3 transition-colors hover:bg-primary/12"
         >
-          <span className="min-w-0">
-            <span className="block text-sm font-medium text-foreground">
+          <span className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
+            <span className="text-sm font-medium text-foreground">
               {tr("settings.sourcePackage.setupGuideTitle")}
             </span>
-            <span className="mt-0.5 block text-xs text-muted-foreground">
+            <span className="text-xs text-muted-foreground">
               {tr("settings.sourcePackage.setupGuideDesc")}
             </span>
           </span>
@@ -385,112 +387,76 @@ export function SourcePackageSection(): React.JSX.Element {
           更新/卸载（用户裁定）。 */}
       <SettingRow
         title={tr("settings.sourcePackage.installedTitle")}
-        description={tr("settings.sourcePackage.installedDesc", {
-          count: packs.length,
-          meta: metaPacks.length,
-          play: playPacks.length,
-        })}
+        description={packs.length ? tr("settings.sourcePackage.installedDesc", { count: packs.length }) : undefined}
+        className={packs.length ? "flex-col items-stretch gap-2" : undefined}
+        controlClassName={packs.length ? "w-full max-w-none" : undefined}
       >
-        <div className="flex w-full flex-col gap-2">
-          {packs.length === 0 && (
-            <span className="text-xs text-muted-foreground">
-              {tr("settings.sourcePackage.noPacks")}
-            </span>
-          )}
-          {metaPacks.length > 0 && (
-            <span className="text-2xs font-medium text-muted-foreground">
-              {tr("settings.sourcePackage.dataPacksGroup")}
-            </span>
-          )}
-          {metaPacks.map((p) => (
-            <PackRow
-              key={p.id}
-              pack={p}
-              radioName="active-meta-pack"
-              checked={local?.activeMetaId === p.id}
-              busy={busy}
-              armed={armed?.packId === p.id}
-              onActivate={() => void run(() => activate(p.id, "meta"))}
-              onUninstall={() => void run(() => uninstall(p))}
-            />
-          ))}
-          {metaPacks.length > 0 && (
-            <div className={CONTROL_TRACK}>
-              <RadioChoice
-                name="active-meta-pack"
-                aria-label={tr("settings.sourcePackage.disableDataPackAria")}
-                checked={!local?.activeMetaId}
-                onChange={() => void run(() => activate("", "meta"))}
-                disabled={busy}
-                className="w-full"
-                label={tr("settings.sourcePackage.disableDataPack")}
-              />
-            </div>
-          )}
-          {playPacks.length > 0 && (
-            <span className="mt-1 text-2xs font-medium text-muted-foreground">
-              {tr("settings.sourcePackage.playPacksGroup")}
-            </span>
-          )}
-          {playPacks.map((p) => (
-            <PackRow
-              key={p.id}
-              pack={p}
-              radioName="active-play-pack"
-              checked={local?.activeId === p.id}
-              busy={busy}
-              armed={armed?.packId === p.id}
-              onActivate={() => void run(() => activate(p.id, "play"))}
-              onUninstall={() => void run(() => uninstall(p))}
-            />
-          ))}
-        </div>
+        {packs.length === 0 ? (
+          <span className="text-xs text-muted-foreground">{tr("settings.sourcePackage.noPacks")}</span>
+        ) : (
+          <div className="@container divide-y divide-border/70 rounded-lg border border-border/70 bg-card/65 px-3">
+            {(["meta", "play"] as const).map((kind) => {
+              const isMeta = kind === "meta";
+              const groupPacks = isMeta ? metaPacks : playPacks;
+              if (!groupPacks.length) return null;
+              const groupName = tr(isMeta ? "settings.sourcePackage.dataPacksGroup" : "settings.sourcePackage.playPacksGroup");
+              const activeId = isMeta ? local?.activeMetaId : local?.activeId;
+              return (
+                <div key={kind} role="group" aria-label={groupName} className="divide-y divide-border/70">
+                  {groupPacks.map((pack) => (
+                    <PackRow
+                      key={pack.id}
+                      pack={pack}
+                      checked={activeId === pack.id}
+                      busy={busy}
+                      armed={armed?.packId === pack.id}
+                      open={openPackId === pack.id}
+                      onOpenChange={(open) => {
+                        setOpenPackId(open ? pack.id : null);
+                        setArmed(null);
+                      }}
+                      onActivate={() => void run(() => activate(pack.id, kind))}
+                      onDisable={isMeta && activeId === pack.id ? () => void run(() => activate("", "meta")) : undefined}
+                      onUninstall={() => void run(() => uninstall(pack))}
+                    />
+                  ))}
+                </div>
+              );
+            })}
+          </div>
+        )}
       </SettingRow>
       <SettingRow
         title={tr("settings.sourcePackage.updatesTitle")}
         description={tr("settings.sourcePackage.updatesDesc")}
+        controlClassName="max-w-full"
       >
-        <div className="flex w-full flex-col items-end gap-2">
-          {offers.length === 0 ? (
-            <span className="text-xs text-muted-foreground">
-              {tr("settings.sourcePackage.noUpdates")}
-            </span>
-          ) : (
-            offers.map((o, i) => (
-              <div
-                key={`${o.kind}:${o.targetId}`}
-                className="flex w-full items-center gap-2"
+        <div className="flex flex-wrap items-center justify-end gap-x-4 gap-y-2">
+          {offers.map((offer, index) => (
+            <div key={`${offer.kind}:${offer.targetId}`} className="flex min-w-0 items-center gap-2">
+              <span className="min-w-0 text-xs wrap-anywhere text-muted-foreground">{offerText(offer)}</span>
+              <Button
+                variant="outline"
+                onClick={() => void run(() => apply(index))}
+                disabled={busy}
               >
-                <span className="flex-1 text-xs text-muted-foreground">
-                  {offerText(o)}
-                </span>
-                <Button
-                  variant="outline"
-                  onClick={() => void run(() => apply(i))}
-                  disabled={busy}
-                >
-                  {tr("settings.sourcePackage.update")}
-                </Button>
-              </div>
-            ))
-          )}
-          <button
-            type="button"
-            onClick={() => void run(check)}
-            disabled={busy}
-            className={buttonClass({ variant: "outline" })}
-          >
+                {tr("settings.sourcePackage.update")}
+              </Button>
+            </div>
+          ))}
+          <Button variant="outline" onClick={() => void run(check)} disabled={busy}>
             {busy
               ? tr("settings.sourcePackage.processing")
               : tr("settings.sourcePackage.checkUpdates")}
-          </button>
+          </Button>
         </div>
       </SettingRow>
       <SettingRow
         title={tr("settings.sourcePackage.installTitle")}
         description={tr("settings.sourcePackage.installDesc")}
+        controlClassName="max-w-full"
       >
-        <div className="flex w-full flex-col gap-2">
+        <div className="flex flex-wrap items-center justify-end gap-2">
           <Segmented<"url" | "file">
             value={installMode}
             label={tr("settings.sourcePackage.installTitle")}
@@ -500,30 +466,29 @@ export function SourcePackageSection(): React.JSX.Element {
               { value: "file", label: tr("settings.sourcePackage.fromFile") },
             ]}
             onChange={setInstallMode}
-            className="self-start"
           />
-          {installMode === "url" ? (
-            <input
-              value={url}
-              onChange={(e) => setUrl(e.target.value)}
-              placeholder="https://…/play-bundle.js"
-              className="w-full rounded-md border border-border px-3 py-1.5 text-xs"
-            />
-          ) : null}
-          <button
-            type="button"
-            onClick={installMode === "url" ? installUrl : installLocal}
-            disabled={
-              busy || installing || confirming || (installMode === "url" && !url.trim())
-            }
-            className={buttonClass({ variant: "outline" })}
-          >
-            {installing
-              ? tr("settings.sourcePackage.fetchingInfo")
-              : installMode === "url"
-                ? tr("settings.sourcePackage.install")
-                : tr("settings.sourcePackage.chooseFile")}
-          </button>
+          <div className="flex min-w-0 items-center gap-2">
+            {installMode === "url" ? (
+              <Input
+                value={url}
+                aria-label={tr("settings.sourcePackage.packUrl")}
+                onChange={(e) => setUrl(e.target.value)}
+                placeholder="https://…/play-bundle.js"
+                className="w-44"
+              />
+            ) : null}
+            <Button
+              variant="outline"
+              onClick={installMode === "url" ? installUrl : installLocal}
+              disabled={busy || installing || confirming || (installMode === "url" && !url.trim())}
+            >
+              {installing
+                ? tr("settings.sourcePackage.fetchingInfo")
+                : installMode === "url"
+                  ? tr("settings.sourcePackage.install")
+                  : tr("settings.sourcePackage.chooseFile")}
+            </Button>
+          </div>
         </div>
       </SettingRow>
       {clipTip !== null && !preview && (
@@ -656,60 +621,119 @@ export function InstallPreviewDialog(props: {
 
 /** 包列表单行：单选启用 + 卸载（两击确认，武装态变红） */
 
-export function PackRow(props: {
+function PackRow(props: {
   pack: SourcePackVo;
-  radioName: string;
   checked: boolean;
   busy: boolean;
   armed: boolean;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
   onActivate: () => void;
+  onDisable?: () => void;
   onUninstall: () => void;
 }): React.JSX.Element {
   const tr = useT();
+  const { pack } = props;
+  const choiceId = useId();
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const name = packDisplayName(pack);
+  const kind = kindText(tr, pack.kind);
+  const KindIcon = pack.kind === "meta" ? Database : AudioLines;
+  const StatusIcon = props.checked ? CircleCheck : Circle;
   const activePlayWarn =
-    props.pack.kind === "play" && props.checked && props.armed
+    pack.kind === "play" && props.checked && props.armed
       ? tr("settings.sourcePackage.uninstallWillBreakPlay")
       : "";
-  // 次级信息行：安装来源 · 更新日期 ·（可选）上次失败摘要
-  const metaBits = [
-    installSourceText(tr, props.pack.installSource),
-    shortUpdateDate(props.pack.updatedAt),
-  ].filter(Boolean);
-  const errSummary = lastErrorSummary(props.pack.lastError);
+  const meta = [
+    installSourceText(tr, pack.installSource),
+    shortUpdateDate(pack.updatedAt),
+  ].filter(Boolean).join(" · ");
+  const error = lastErrorSummary(pack.lastError);
+  const moreLabel = tr("settings.sourcePackage.packActions", { name });
   return (
-    <div className="flex flex-col gap-1">
-      <div className={`flex items-center gap-2 ${CONTROL_TRACK}`}>
-        <RadioChoice
-          name={props.radioName}
-          aria-label={tr("settings.sourcePackage.enablePackAria", {
-            name: packLabel(props.pack),
-          })}
+    <div className="grid min-h-11 grid-cols-[minmax(0,1fr)_auto_1.75rem] items-center gap-x-2 py-1 @min-[30rem]:grid-cols-[minmax(0,1fr)_9rem_5rem_1.75rem]">
+      <label
+        title={packLabel(pack)}
+        className="group flex min-w-0 cursor-pointer items-center gap-2 rounded-md has-focus-visible:ring-2 has-focus-visible:ring-ring has-disabled:cursor-not-allowed"
+      >
+        <input
+          type="radio"
+          id={choiceId}
+          name={`active-${pack.kind}-pack`}
+          aria-label={tr("settings.sourcePackage.enablePackAria", { name: packLabel(pack) })}
           checked={props.checked}
           onChange={props.onActivate}
           disabled={props.busy}
-          className="flex-1"
-          label={packLabel(props.pack)}
+          className="sr-only"
         />
-        <Button
-          variant="danger"
-          size="xs"
-          onClick={props.onUninstall}
-          disabled={props.busy}
-        >
-          {props.armed
-            ? tr("settings.sourcePackage.confirmUninstall")
-            : tr("settings.sourcePackage.uninstall")}
-        </Button>
-      </div>
-      {metaBits.length > 0 ? (
-        <span className="pl-5 text-2xs text-muted-foreground">
-          {metaBits.join(" · ")}
-          {errSummary ? tr("settings.sourcePackage.lastErrorSuffix", { message: errSummary }) : ""}
+        <span title={kind} className="flex size-7 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground">
+          <KindIcon className="size-4" aria-hidden />
         </span>
-      ) : null}
-      {activePlayWarn ? (
-        <span className="pl-5 text-2xs text-destructive">{activePlayWarn}</span>
-      ) : null}
+        <span className="truncate text-sm font-medium text-foreground group-hover:text-primary">{name}</span>
+        <span className="max-w-[40%] shrink-0 truncate text-2xs tabular-nums text-muted-foreground">{packVersionLabel(pack)}</span>
+        {error && <CircleAlert role="img" aria-label={error} className="size-3.5 shrink-0 text-destructive" />}
+      </label>
+      <span title={meta} className="hidden truncate text-right text-2xs text-muted-foreground @min-[30rem]:block">{meta}</span>
+      <label
+        htmlFor={choiceId}
+        className={`inline-flex min-h-7 items-center justify-self-end gap-1 whitespace-nowrap text-xs ${
+          props.checked ? "text-muted-foreground" : props.busy ? "cursor-not-allowed text-muted-foreground" : "cursor-pointer text-primary hover:underline"
+        }`}
+      >
+        <StatusIcon className={`size-3.5 ${props.checked ? "text-primary" : ""}`} aria-hidden />
+        {tr(props.checked ? "settings.sourcePackage.inUse" : "settings.sourcePackage.enable")}
+      </label>
+      <Popover
+        open={props.open}
+        onOpenChange={props.onOpenChange}
+        trigger={({ open, toggle }) => (
+          <IconButton label={moreLabel} size="md" ariaExpanded={open} onClick={(event) => {
+            triggerRef.current = event.currentTarget;
+            toggle();
+          }}>
+            <Ellipsis aria-hidden />
+          </IconButton>
+        )}
+      >
+        {(close) => (
+          <div
+            role="group"
+            aria-label={moreLabel}
+            className="absolute top-full right-0 z-20 mt-1 w-60 max-w-[90cqw] rounded-lg border border-border bg-popover p-1.5 text-popover-foreground shadow-raised"
+            onKeyDown={(event) => {
+              if (event.key === "Escape") {
+                event.stopPropagation();
+                close();
+                triggerRef.current?.focus();
+              }
+            }}
+          >
+            <div className="mb-1 border-b border-border px-2 py-1.5 text-2xs text-muted-foreground">
+              <p className="break-words font-medium text-foreground">{name}</p>
+              <p className="wrap-anywhere">{kind} · {packVersionLabel(pack)} (code {pack.versionCode})</p>
+              <p>{meta}</p>
+              {error && <p className="wrap-anywhere text-destructive">{tr("settings.sourcePackage.lastError", { message: error })}</p>}
+            </div>
+            {props.onDisable && (
+              <Button
+                variant="ghost" size="xs" className="h-auto w-full justify-start py-1.5 text-left whitespace-normal"
+                icon={<Power className="size-3.5 shrink-0" aria-hidden />}
+                disabled={props.busy} onClick={() => { props.onDisable?.(); close(); triggerRef.current?.focus(); }}
+              >
+                {tr("settings.sourcePackage.disableDataPack")}
+              </Button>
+            )}
+            {activePlayWarn && <p role="alert" className="px-2 py-1 text-2xs text-destructive">{activePlayWarn}</p>}
+            <Button
+              variant={props.armed ? "danger" : "ghost"} size="xs" className="w-full justify-start text-destructive"
+              icon={<Trash2 className="size-3.5" aria-hidden />}
+              disabled={props.busy} onClick={props.onUninstall}
+            >
+              {tr(props.armed ? "settings.sourcePackage.confirmUninstall" : "settings.sourcePackage.uninstall")}
+            </Button>
+          </div>
+        )}
+      </Popover>
     </div>
   );
 }

@@ -3,7 +3,7 @@
 // 1) 官网地址已配置时，整节最顶部渲染强调条（在「数据包」行之前）；
 // 2) 未配置时整行不渲染，其余内容照常。
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 const state = vi.hoisted(() => ({
   settings: new Map<string, string>(),
@@ -69,10 +69,40 @@ import { SourcePackageSection } from "@/components/settings/sections/SourcePacka
 
 beforeEach(() => {
   state.settings.clear();
+  state.offers.length = 0;
   state.opened.length = 0;
 });
 
 afterEach(cleanup);
+
+describe("音源包更新与安装", () => {
+  it("无更新时只显示检查按钮，有更新时逐包提供操作", () => {
+    const view = render(<SourcePackageSection />);
+    expect(screen.queryByText("暂无可用更新")).toBeNull();
+    expect(screen.getByRole("button", { name: "检查更新" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "更新" })).toBeNull();
+    state.offers.push(
+      { kind: "meta", targetId: "data", currentCode: 1, newCode: 2, newName: "数据新版" },
+      { kind: "play", targetId: "play", currentCode: 2, newCode: 3, newName: "播放新版" },
+    );
+    view.rerender(<SourcePackageSection />);
+    expect(screen.getAllByRole("button", { name: "更新" })).toHaveLength(2);
+    expect(screen.getByRole("button", { name: "检查更新" })).toBeTruthy();
+  });
+
+  it("切换到本地文件不显示链接输入，切回仍保留草稿", () => {
+    render(<SourcePackageSection />);
+    const link = "https://example.com/pack.js";
+    expect(screen.getByRole("button", { name: "安装" }).hasAttribute("disabled")).toBe(true);
+    fireEvent.change(screen.getByRole("textbox", { name: "音源包链接" }), { target: { value: link } });
+    expect(screen.getByRole("button", { name: "安装" }).hasAttribute("disabled")).toBe(false);
+    fireEvent.click(screen.getByRole("radio", { name: "从本地文件" }));
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(screen.getByRole("button", { name: "选择文件…" }).hasAttribute("disabled")).toBe(false);
+    fireEvent.click(screen.getByRole("radio", { name: "从链接" }));
+    expect((screen.getByRole("textbox", { name: "音源包链接" }) as HTMLInputElement).value).toBe(link);
+  });
+});
 
 describe("音源包设置页的教程入口", () => {
   it("官网地址已配置时，教程强调条渲染在最顶部（先于「数据包」行）", async () => {

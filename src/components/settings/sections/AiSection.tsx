@@ -205,19 +205,16 @@ export function AiSection(): React.JSX.Element {
         ) : (
           // 非管理员只看到 rule/local：服务端 AI 的入口从设置页就藏掉，
           // 执行层再各自降级一次（见 lib/ai-mode.ts 的 resolveAiMode）
-          <Segmented value={mode} options={modeOptions} onChange={pickMode} />
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <span className="text-xs text-muted-foreground">
+              {tr(MODE_HINT_KEY[mode])}
+              {mode === "server" && !loggedIn ? tr("settings.ai.notLoggedIn") : ""}
+              {storedServer && !canUseServer ? tr("settings.ai.adminOnly") : ""}
+            </span>
+            <Segmented value={mode} options={modeOptions} onChange={pickMode} />
+          </div>
         )}
       </SettingRow>
-
-      {mode !== null && (
-        <p className="py-3 text-xs text-muted-foreground">
-          {tr(MODE_HINT_KEY[mode])}
-          {mode === "server" && !loggedIn ? tr("settings.ai.notLoggedIn") : ""}
-          {/* 库里存过服务端、但当前账号不是管理员：说清楚为什么实际按规则跑，
-              否则用户会发现「设置里没这个选项，结果却和以前不一样」 */}
-          {storedServer && !canUseServer ? tr("settings.ai.adminOnly") : ""}
-        </p>
-      )}
 
       {/* 第 2 步只在「本地模型精选」下展开：其余引擎根本用不到接口地址与 Key，
           常显会让人以为这两行是并列的两件事（用户 2026-10-30 反馈）。 */}

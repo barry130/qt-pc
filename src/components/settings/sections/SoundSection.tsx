@@ -143,14 +143,8 @@ export function SoundSection(): React.JSX.Element {
         />
       </SettingRow>
 
-      <div className="py-3">
-        <div className="flex items-center justify-between">
-          <div className="min-w-0 flex-1">
-            <p className="text-sm">{tr("settings.sound.eq.title")}</p>
-            <p className="mt-0.5 text-xs text-muted-foreground">
-              {tr("settings.sound.eq.desc")}
-            </p>
-          </div>
+      <div>
+        <SettingRow title={tr("settings.sound.eq.title")} description={tr("settings.sound.eq.desc")}>
           <div className="flex shrink-0 items-center gap-2">
             <Select
               value={activePreset?.name ?? "自定义"}
@@ -176,10 +170,10 @@ export function SoundSection(): React.JSX.Element {
               onToggle={() => pushEq({ ...eq, enabled: !eq.enabled })}
             />
           </div>
-        </div>
+        </SettingRow>
 
         {eq.enabled && (
-          <div className="mt-4">
+          <div className="pb-3">
             <div className="flex items-center justify-between gap-4 text-xs">
               <span className="shrink-0 text-muted-foreground">{tr("settings.sound.eq.preamp")}</span>
               <input

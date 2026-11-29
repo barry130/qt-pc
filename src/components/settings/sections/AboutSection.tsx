@@ -141,13 +141,13 @@ export function AboutSection(): React.JSX.Element {
             : tr("settings.about.dataDirHint")
         }
       >
-        <div className="flex flex-col items-end gap-1">
+        <div className="flex items-center justify-end gap-2">
           {paths?.portable ? (
-            <span className="rounded border border-border px-1.5 py-0.5 text-2xs text-muted-foreground">
+            <span className="shrink-0 rounded border border-border px-1.5 py-0.5 text-2xs text-muted-foreground">
               {tr("settings.about.portable")}
             </span>
           ) : null}
-          <span className="max-w-80 break-all text-right font-mono text-2xs text-muted-foreground">
+          <span title={paths?.dataRoot} className="min-w-0 truncate text-right font-mono text-2xs text-muted-foreground">
             {paths?.dataRoot ?? "…"}
           </span>
         </div>

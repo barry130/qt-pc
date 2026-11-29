@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useT, type MessageKey } from "@/lib/i18n";
 import { errMsg } from "@/lib/utils";
 import * as ipc from "@/services/ipc";
-import { Switch } from "../controls";
+import { SettingRow, Switch } from "../controls";
 import { Button } from "@/components/ui";
 
 /** 快捷键动作 id → 词条键（模块级常量：原先定义在组件体内，每次渲染都重建一遍） */
@@ -127,22 +127,16 @@ export function ShortcutSection(): React.JSX.Element {
         const d = draft[e.id] ?? { key: e.accelerator, enabled: e.enabled };
         const changed = d.key !== e.accelerator || d.enabled !== e.enabled;
         return (
-          <div key={e.id} className="flex items-center justify-between gap-6 py-3">
-            <div className="min-w-0">
-              <p className="text-sm">{actionLabel(e.id, tr)}</p>
-              {listening === e.id && (
-                <p className="mt-0.5 text-xs text-[var(--primary)]">
-                  {tr("settings.shortcut.listening")}
-                </p>
-              )}
-              {/* 注册失败 = 这个键被别的程序占着（Windows 上是 RegisterHotKey 1409）。
-                  不提示的话表现就是"按了没反应"，会被当成播放器的 bug。 */}
-              {e.conflict && listening !== e.id && (
-                <p className="mt-0.5 text-xs text-destructive">
-                  {tr("settings.shortcut.conflict")}
-                </p>
-              )}
-            </div>
+          <SettingRow
+            key={e.id}
+            title={actionLabel(e.id, tr)}
+            description={listening === e.id
+              ? <span className="text-primary">{tr("settings.shortcut.listening")}</span>
+              : e.conflict
+                ? <span className="text-destructive">{tr("settings.shortcut.conflict")}</span>
+                : undefined}
+            controlClassName="max-w-full"
+          >
             <div className="flex shrink-0 items-center gap-2">
               <input
                 readOnly
@@ -188,7 +182,7 @@ export function ShortcutSection(): React.JSX.Element {
                 </Button>
               )}
             </div>
-          </div>
+          </SettingRow>
         );
       })}
 

@@ -108,7 +108,7 @@ export function FileAssociationSetting(): React.JSX.Element | null {
       title={tr("settings.general.fileAssociation.title")}
       description={tr("settings.general.fileAssociation.desc")}
     >
-      <div className="flex max-w-sm flex-col items-end gap-2">
+      <div className="flex flex-wrap items-center justify-end gap-2">
         {state !== null && state.defaultExtensions.length > 0 && (
           <span className="text-xs text-muted-foreground">
             {tr("settings.general.fileAssociation.currentDefault", {
@@ -118,7 +118,7 @@ export function FileAssociationSetting(): React.JSX.Element | null {
             })}
           </span>
         )}
-        <div className="flex gap-2">
+        <div className="flex flex-wrap justify-end gap-2">
           <Button variant="primary" disabled={busy || state === null} onClick={() => void change(true)}>
             {tr("settings.general.fileAssociation.setDefault")}
           </Button>
@@ -177,16 +177,16 @@ export function UriSchemeSetting(): React.JSX.Element | null {
       title={tr("settings.general.uriScheme.title")}
       description={tr("settings.general.uriScheme.desc")}
     >
-      <div className="flex max-w-sm flex-col items-end gap-2">
+      <div className="flex flex-wrap items-center justify-end gap-2">
         {state !== null && (
-          <span className="font-mono text-2xs break-all text-muted-foreground">{state.example}</span>
+          <span title={state.example} className="max-w-full truncate font-mono text-2xs text-muted-foreground">{state.example}</span>
         )}
         {state?.registered && (
           <span className="text-xs text-muted-foreground">
             {tr("settings.general.uriScheme.registered")}
           </span>
         )}
-        <div className="flex gap-2">
+        <div className="flex flex-wrap justify-end gap-2">
           <Button
             variant="primary"
             disabled={busy || state === null}
@@ -551,6 +551,7 @@ export function GeneralSection(): React.JSX.Element {
       </SettingRow>
       <SettingRow
         title={tr("settings.general.cacheLimit.title")}
+        controlClassName="max-w-full"
         description={
           cache
             ? tr("settings.general.cacheLimit.descWithStats", {
@@ -563,7 +564,7 @@ export function GeneralSection(): React.JSX.Element {
         {limit === null ? (
           <span className="text-xs text-muted-foreground">…</span>
         ) : (
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center justify-end gap-2">
             <Segmented
               value={customMode ? "custom" : limit}
               options={cacheLimitOptions(tr)}
@@ -624,7 +625,7 @@ export function GeneralSection(): React.JSX.Element {
             : tr("settings.general.clear.desc")
         }
       >
-        <div className="flex max-w-md flex-wrap items-center justify-end gap-x-3 gap-y-2">
+        <div className="flex flex-wrap items-center justify-end gap-x-3 gap-y-2">
           <label className="flex items-center gap-1 text-xs text-muted-foreground">
             <input
               type="checkbox"
@@ -748,9 +749,9 @@ export function GeneralSection(): React.JSX.Element {
             </Button>
           </div>
           {pendingImport && (
-            <div className="flex flex-col items-end gap-1">
+            <div className="flex flex-wrap items-center justify-end gap-2">
               <span
-                className="max-w-72 truncate text-xs text-muted-foreground"
+                className="min-w-0 max-w-full truncate text-xs text-muted-foreground"
                 title={pendingImport}
               >
                 {tr("settings.general.backup.selected", { path: pendingImport })}
@@ -778,7 +779,7 @@ export function GeneralSection(): React.JSX.Element {
                   {tr("common.cancel")}
                 </Button>
               </div>
-              <span className="max-w-72 text-right text-2xs text-muted-foreground">
+              <span className="text-right text-2xs text-muted-foreground">
                 {tr("settings.general.backup.modeHint")}
               </span>
             </div>
@@ -796,7 +797,7 @@ export function GeneralSection(): React.JSX.Element {
             : tr("settings.general.log.desc")
         }
       >
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center justify-end gap-2">
           <DirPicker
             path={logCfg?.dir ?? ""}
             busy={dirBusy}

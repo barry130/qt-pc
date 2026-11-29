@@ -54,7 +54,11 @@ export function DislikeSection(): React.JSX.Element {
         description={tr("settings.dislike.rules.description")}
       >
         <div className="flex items-center gap-2 text-xs text-muted-foreground">
-          <span>{loaded ? tr("settings.dislike.count", { n: rules.length }) : "…"}</span>
+          <span>
+            {!loaded ? tr("common.loading") : rules.length
+              ? tr("settings.dislike.count", { n: rules.length })
+              : tr("settings.dislike.empty")}
+          </span>
           {rules.length > 0 && (
             <Button
               variant={confirming ? "danger" : "outline"}
@@ -72,13 +76,8 @@ export function DislikeSection(): React.JSX.Element {
           )}
         </div>
       </SettingRow>
-      <div className="py-3">
-        {!loaded ? (
-          <p className="text-xs text-muted-foreground">{tr("common.loading")}</p>
-        ) : rules.length === 0 ? (
-          <p className="text-xs text-muted-foreground">{tr("settings.dislike.empty")}</p>
-        ) : (
-          <ul className="flex flex-col divide-y divide-border">
+      {loaded && rules.length > 0 && (
+          <ul className="flex flex-col divide-y divide-border py-3">
             {rules.map((r) => (
               <li
                 key={r.id}
@@ -113,8 +112,7 @@ export function DislikeSection(): React.JSX.Element {
               </li>
             ))}
           </ul>
-        )}
-      </div>
+      )}
       {confirming && (
         <p className="pb-2 text-xs text-muted-foreground">
           {tr("settings.dislike.clearHint")}

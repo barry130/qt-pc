@@ -5,7 +5,7 @@ import { cn } from "@/lib/utils";
  *
  * 这是全仓出现最多的布局（71 处，原先叫 `SettingRow`，只活在 `settings/controls.tsx`
  * 里，于是账号页、下载页又把同样的三行结构抄了一遍）。统一后：
- * - 左列 `min-w-0 flex-1` 自动截断，长文案不会把右列挤成竖排；
+ * - 标题和短说明同行；说明放不下时自然换行，不截断；
  * - 右列封顶 60% 宽（否则「方案单选列表」这类宽控件会把左列压成一字一行）；
  * - 上下 `py-3` 与 `divide-y` 的分节容器配合，不用每处再写间距。
  *
@@ -26,19 +26,19 @@ export function FormRow(props: {
   return (
     <div
       className={cn(
-        "flex justify-between gap-6 py-3 codex:py-4",
+        "flex flex-wrap justify-between gap-x-4 gap-y-2 py-3 codex:py-4",
         props.align === "start" ? "items-start" : "items-center",
         props.className,
       )}
     >
-      <div className="min-w-0 flex-1">
-        <p className="text-sm codex:font-medium">{props.title}</p>
+      <div className="flex min-w-[min(100%,8rem)] flex-1 flex-wrap items-baseline gap-x-2 gap-y-0.5">
+        <p className="max-w-full text-sm codex:font-medium">{props.title}</p>
         {props.description !== undefined && (
-          <p className="mt-1 text-xs leading-relaxed text-muted-foreground">{props.description}</p>
+          <p className="min-w-0 max-w-full text-xs leading-relaxed wrap-anywhere text-muted-foreground">{props.description}</p>
         )}
       </div>
       {/* 右侧封顶 60%：否则长内容（如方案单选列表）会把左列压到一字一行 */}
-      <div className={cn("min-w-0 max-w-[60%] shrink-0", props.controlClassName)}>
+      <div className={cn("ml-auto min-w-0 max-w-[60%] shrink-0", props.controlClassName)}>
         {props.children}
       </div>
     </div>

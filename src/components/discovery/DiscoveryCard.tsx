@@ -37,14 +37,14 @@ export function DiscoveryCard(props: {
   return (
     <article
       aria-label={props.title}
-      className="group/discovery relative w-[clamp(10rem,calc((100cqw-5.5rem)/6),13rem)] shrink-0 snap-start codex:flex codex:min-w-0 codex:w-auto codex:flex-col codex:rounded-xl codex:border codex:border-border codex:bg-card codex:transition-colors codex:hover:border-input codex:hover:bg-muted/50"
+      className="group/discovery relative w-[clamp(10rem,calc((100cqw-5.5rem)/6),13rem)] shrink-0 snap-start codex:flex codex:min-w-0 codex:w-auto codex:rounded-xl codex:border codex:border-border codex:bg-card codex:transition-colors codex:hover:border-input codex:hover:bg-muted/50"
     >
       <button
         type="button"
         aria-label={props.openLabel ?? props.title}
         onClick={props.onOpen}
         className={cn(
-          "block w-full overflow-hidden rounded-lg text-left text-white transition-shadow duration-base hover:shadow-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background codex:grid codex:flex-1 codex:grid-cols-[3.5rem_minmax(0,1fr)] codex:content-start codex:gap-x-3 codex:gap-y-1 codex:bg-transparent codex:p-4 codex:text-foreground codex:hover:shadow-none",
+          "block w-full overflow-hidden rounded-lg text-left text-white transition-shadow duration-base hover:shadow-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background codex:grid codex:min-w-0 codex:flex-1 codex:grid-cols-[3.5rem_minmax(0,1fr)] codex:content-start codex:gap-x-3 codex:gap-y-1 codex:bg-transparent codex:p-4 codex:text-foreground codex:hover:shadow-none",
           tone.footer,
         )}
       >
@@ -83,8 +83,8 @@ export function DiscoveryCard(props: {
         </div>
       </button>
       {props.actions || props.status ? (
-        <div className="pointer-events-none absolute inset-x-0 top-0 flex aspect-square items-end gap-1.5 p-2 codex:static codex:aspect-auto codex:items-center codex:px-4 codex:pb-3 codex:pt-0">
-          <span role="status" className="flex min-w-0 flex-1 items-center gap-1 pb-2 text-xs text-white codex:pb-0 codex:text-muted-foreground">
+        <div className="pointer-events-none absolute inset-x-0 top-0 flex aspect-square items-end gap-1.5 p-2 codex:static codex:aspect-auto codex:shrink-0 codex:flex-col codex:justify-center codex:gap-1 codex:p-0 codex:pr-4">
+          <span role="status" className={cn("flex min-w-0 flex-1 items-center gap-1 pb-2 text-xs text-white codex:flex-none codex:pb-0 codex:text-muted-foreground", !props.status && "codex:sr-only")}>
             {props.playing ? <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-current" /> : null}
             <span className="truncate" title={props.status}>{props.status}</span>
           </span>

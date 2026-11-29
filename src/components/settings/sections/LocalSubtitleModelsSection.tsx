@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
-import { Button, Field, Input, Select } from "@/components/ui";
+import { useCallback, useEffect, useId, useState } from "react";
+import { Button, Input, Select } from "@/components/ui";
 import { ConfirmDialog } from "@/components/ui/modal";
 import { DirPicker, SettingRow } from "@/components/settings/controls";
 import { WhisperDownload } from "@/components/podcast/WhisperDownload";
@@ -9,6 +9,27 @@ import { chooseSubtitleModelDirectory, subtitleModelDirectory } from "@/services
 import { errMsg } from "@/lib/utils";
 import { useLiveCaptionStore } from "@/stores/liveSubtitles";
 import { useT } from "@/lib/i18n";
+
+function ModelPathRow(props: {
+  label: string;
+  value?: string;
+  placeholder: string;
+  children: React.ReactNode;
+}): React.JSX.Element {
+  const id = useId();
+  return (
+    <SettingRow
+      title={<label htmlFor={id}>{props.label}</label>}
+      controlClassName="min-w-[min(100%,15rem)] max-w-md flex-[2_1_16rem]"
+      className="py-0 codex:py-0"
+    >
+      <div className="flex items-center gap-2">
+        <Input readOnly id={id} value={props.value ?? ""} title={props.value} placeholder={props.placeholder} />
+        {props.children}
+      </div>
+    </SettingRow>
+  );
+}
 
 export function LocalSubtitleModelsSection(): React.JSX.Element {
   const tr = useT();
@@ -180,37 +201,28 @@ export function LocalSubtitleModelsSection(): React.JSX.Element {
     <section aria-labelledby="subtitle-whisper-title" className="space-y-3 py-4">
       <h2 id="subtitle-whisper-title" className="text-sm font-semibold text-foreground">{tr("settings.ai.subtitleWhisper")}</h2>
       <WhisperDownload installed={loadingDirectory ? null : offline?.ready === true} disabled={selectDisabled} onInstalled={refreshWhisper} onBusy={onWhisperBusy} />
-      <Field label={tr("settings.ai.subtitleEnginePath")}>
-        <div className="flex min-w-0 items-center gap-2">
-          <Input readOnly aria-label={tr("settings.ai.subtitleEnginePath")} value={offline?.enginePath ?? ""} placeholder="whisper-cli" title={offline?.enginePath} />
-          <Button size="sm" disabled={selectDisabled} onClick={() => void pickFile("engine")}>{tr("settings.ai.subtitleChooseEngine")}</Button>
-        </div>
-      </Field>
-      <Field label={tr("settings.ai.subtitleModelPath")}>
-        <div className="flex min-w-0 items-center gap-2">
-          <Input readOnly aria-label={tr("settings.ai.subtitleModelPath")} value={offline?.modelPath ?? ""} placeholder="ggml-base.bin" title={offline?.modelPath} />
-          <Button size="sm" disabled={selectDisabled} onClick={() => void pickFile("model")}>{tr("settings.ai.subtitleChooseModel")}</Button>
-        </div>
-      </Field>
+      <ModelPathRow label={tr("settings.ai.subtitleEnginePath")} value={offline?.enginePath} placeholder="whisper-cli">
+        <Button size="sm" disabled={selectDisabled} onClick={() => void pickFile("engine")}>{tr("settings.ai.subtitleChooseEngine")}</Button>
+      </ModelPathRow>
+      <ModelPathRow label={tr("settings.ai.subtitleModelPath")} value={offline?.modelPath} placeholder="ggml-base.bin">
+        <Button size="sm" disabled={selectDisabled} onClick={() => void pickFile("model")}>{tr("settings.ai.subtitleChooseModel")}</Button>
+      </ModelPathRow>
       {offline?.problem ? <p role="status" className="text-xs text-muted-foreground">{offline.problem}</p> : null}
     </section>
     <section aria-labelledby="subtitle-sensevoice-title" className="space-y-3 py-4">
-      <div>
+      <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
         <h2 id="subtitle-sensevoice-title" className="text-sm font-semibold text-foreground">{tr("settings.ai.subtitleSenseVoice")}</h2>
-        <p className="mt-1 text-xs leading-relaxed text-muted-foreground">{tr("settings.ai.subtitleSenseVoiceHint")}</p>
+        <p className="text-xs leading-relaxed text-muted-foreground">{tr("settings.ai.subtitleSenseVoiceHint")}</p>
+        {live?.installed ? <p role="status" className="text-xs text-muted-foreground">{tr("settings.ai.subtitleSenseVoiceReady")}</p> : null}
       </div>
-      {live?.installed ? <p role="status" className="text-xs text-muted-foreground">{tr("settings.ai.subtitleSenseVoiceReady")}</p> : null}
-      <Field label={tr("settings.ai.subtitleSenseVoiceEnginePath")}>
-        <div className="flex min-w-0 items-center gap-2">
-          <Input readOnly aria-label={tr("settings.ai.subtitleSenseVoiceEnginePath")} value={live?.enginePath ?? ""} placeholder="sherpa-onnx-c-api.dll" title={live?.enginePath} />
-          <Button size="sm" disabled={selectDisabled} onClick={() => void chooseLiveEngineFile()}>{tr("settings.ai.subtitleSenseVoiceChooseEngine")}</Button>
-          <Button size="sm" variant="ghost" disabled={selectDisabled} onClick={() => void resetLiveEngineFile()}>{tr("settings.ai.subtitleSenseVoiceResetEngine")}</Button>
-        </div>
-      </Field>
+      <ModelPathRow label={tr("settings.ai.subtitleSenseVoiceEnginePath")} value={live?.enginePath} placeholder="sherpa-onnx-c-api.dll">
+        <Button size="sm" disabled={selectDisabled} onClick={() => void chooseLiveEngineFile()}>{tr("settings.ai.subtitleSenseVoiceChooseEngine")}</Button>
+        <Button size="sm" variant="ghost" disabled={selectDisabled} onClick={() => void resetLiveEngineFile()}>{tr("settings.ai.subtitleSenseVoiceResetEngine")}</Button>
+      </ModelPathRow>
       {live?.installed && !live.engineReady ? <p role="status" className="text-xs text-destructive">{tr("settings.ai.subtitleSenseVoiceEngineMissing")}</p> : null}
-      {live?.downloading || liveStarting ? <div className="space-y-2">
+      {live?.downloading || liveStarting ? <div className="flex flex-wrap items-center gap-2">
         <p role="status" className="text-xs text-muted-foreground">{tr("settings.ai.subtitleSenseVoiceInstalling")}{live?.totalBytes ? " · " + Math.floor(live.progressBytes / live.totalBytes * 100) + "%" : ""}</p>
-        {live?.totalBytes ? <progress className="h-2 w-full accent-primary" aria-label={tr("settings.ai.subtitleSenseVoiceInstalling")} max={live.totalBytes} value={live.progressBytes} /> : null}
+        {live?.totalBytes ? <progress className="h-2 min-w-24 flex-1 accent-primary" aria-label={tr("settings.ai.subtitleSenseVoiceInstalling")} max={live.totalBytes} value={live.progressBytes} /> : null}
         <Button size="sm" disabled={liveCancelling} onClick={() => void cancelLive()}>{liveCancelling ? tr("settings.ai.subtitleSelecting") : tr("settings.ai.subtitleSenseVoiceCancel")}</Button>
       </div> : null}
       {!live?.downloading && !liveStarting ? <div className="flex flex-wrap gap-2">

@@ -148,31 +148,30 @@ export function NetworkSection(): React.JSX.Element {
           title={tr("settings.network.proxyUrl.title")}
           description={tr("settings.network.proxyUrl.description")}
         >
-          <span className="flex w-full flex-col items-end gap-1">
-            <input
-              type="text"
-              value={urlDraft}
-              placeholder="http://127.0.0.1:7890"
-              onChange={(e) => {
-                setUrlDraft(e.target.value);
-                setSaveError(null);
-              }}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") void applyUrlDraft();
-              }}
-              onBlur={() => void applyUrlDraft()}
-              spellCheck={false}
-              className="w-full rounded-md border border-border bg-transparent px-2 py-1 text-xs outline-none focus:border-primary"
-            />
-          </span>
+          <input
+            type="text"
+            value={urlDraft}
+            placeholder="http://127.0.0.1:7890"
+            onChange={(e) => {
+              setUrlDraft(e.target.value);
+              setSaveError(null);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") void applyUrlDraft();
+            }}
+            onBlur={() => void applyUrlDraft()}
+            spellCheck={false}
+            className="w-56 max-w-full rounded-md border border-border bg-transparent px-2 py-1 text-xs outline-none focus:border-primary"
+          />
         </SettingRow>
       )}
       <SettingRow
         title={tr("settings.network.timeout.title")}
         description={tr("settings.network.timeout.description")}
+        controlClassName="max-w-full"
       >
         {cfg && timeoutSeconds !== null ? (
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center justify-end gap-2">
             <Segmented
               value={isPreset && !timeoutCustom ? String(timeoutSeconds) : "custom"}
               options={[
@@ -226,18 +225,11 @@ export function NetworkSection(): React.JSX.Element {
         title={tr("settings.network.test.title")}
         description={tr("settings.network.test.description")}
       >
-        <span className="flex w-full flex-col items-end gap-1">
-          <Button
-            variant="outline"
-            loading={testing}
-            disabled={testing || !cfg}
-            onClick={() => void runTest()}
-          >
-            {testing ? tr("settings.network.testing") : tr("settings.network.test")}
-          </Button>
+        <div className="flex flex-wrap items-center justify-end gap-2">
           {testResult && (
             <p
-              className={`text-xs ${
+              role="status"
+              className={`text-xs wrap-anywhere ${
                 testResult.ok ? "text-muted-foreground" : "text-destructive"
               }`}
             >
@@ -252,7 +244,15 @@ export function NetworkSection(): React.JSX.Element {
                   })}
             </p>
           )}
-        </span>
+          <Button
+            variant="outline"
+            loading={testing}
+            disabled={testing || !cfg}
+            onClick={() => void runTest()}
+          >
+            {testing ? tr("settings.network.testing") : tr("settings.network.test")}
+          </Button>
+        </div>
       </SettingRow>
     </div>
   );
