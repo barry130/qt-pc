@@ -14,6 +14,7 @@ import { RecommendationSourceControl } from "@/components/common/RecommendationS
 import { Button, EmptyState, PageHeader, Segmented } from "@/components/ui";
 import { CollectButton } from "@/components/player/CollectButton";
 import { useT } from "@/lib/i18n";
+import { qtresImageSrc } from "@/lib/lrc";
 
 /**
  * 私人 FM：页面只是旋钮，当前与接下来五首都读播放器的真实队列。
@@ -29,8 +30,9 @@ const TASTE_OPTIONS: { value: DailyTaste; label: string; title: string }[] = (
 }));
 
 function Cover(props: { track: Track; className: string }): React.JSX.Element {
-  return props.track.picUrl ? (
-    <img src={props.track.picUrl} alt="" className={`${props.className} shrink-0 rounded-md object-cover`} loading="lazy" />
+  const cover = qtresImageSrc(props.track.picUrl);
+  return cover ? (
+    <img src={cover} alt="" className={`${props.className} shrink-0 rounded-md object-cover`} loading="lazy" />
   ) : (
     <div className={`${props.className} flex shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground`} aria-hidden="true">
       <RadioIcon className="h-6 w-6" />

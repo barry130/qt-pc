@@ -20,6 +20,7 @@ vi.mock("@/components/layout/keepAliveActive", () => ({
 import { useRadioStore } from "@/stores/radio";
 import { usePlayerStore } from "@/stores/player";
 import { RadioPage } from "@/components/mine/RadioPage";
+import { qtresImageSrc } from "@/lib/lrc";
 
 function track(id: string, title: string, singer: string): Track {
   return { id, platform: "local", title, singer, album: "专辑", picUrl: "", duration: 240 };
@@ -83,6 +84,17 @@ describe("私人 FM 页面", () => {
     render(<RadioPage />);
     fireEvent.click(screen.getByRole("button", { name: /不喜欢/ }));
     expect(useRadioStore.getState().dislike).toHaveBeenCalledWith(now);
+  });
+
+  it("当前歌曲和接下来列表的在线封面都走应用内图片代理", () => {
+    const current = { ...now, picUrl: "https://cdn.example/current.jpg" };
+    const upcoming = { ...next1, picUrl: "http://cdn.example/next.jpg" };
+    usePlayerStore.setState({ queue: [current, upcoming, next2], queueIndex: 0 });
+    useRadioStore.setState({ active: true, queueClaimed: true });
+    render(<RadioPage />);
+    expect(screen.getByTestId("radio-current").querySelector("img")?.getAttribute("src")).toBe(qtresImageSrc(current.picUrl));
+    expect(Array.from(screen.getByTestId("radio-upcoming").querySelectorAll("img"), image => image.getAttribute("src")))
+      .toEqual([qtresImageSrc(upcoming.picUrl)]);
   });
 
   it("「补充推荐」调 refill，退出按钮调 stop", () => {

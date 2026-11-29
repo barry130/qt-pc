@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { Antenna, Pause, Play, RefreshCw, Square, Star } from "lucide-react";
 import { useT, type MessageKey } from "@/lib/i18n";
+import { qtresImageSrc } from "@/lib/lrc";
 import type { BroadcastStation } from "@/services/ipc";
 import { broadcastIsActive, useBroadcastStore, type BroadcastTab } from "@/stores/broadcast";
 import { Button, EmptyState, IconButton, PageHeader, RowsSkeleton, Segmented, Spinner } from "@/components/ui";
@@ -14,9 +15,10 @@ import { Select } from "@/components/ui/form";
  */
 
 function StationCover(props: { station: BroadcastStation }): React.JSX.Element {
-  return props.station.cover ? (
+  const cover = qtresImageSrc(props.station.cover);
+  return cover ? (
     <img
-      src={props.station.cover}
+      src={cover}
       alt=""
       loading="lazy"
       className="h-11 w-11 shrink-0 rounded-md object-cover"

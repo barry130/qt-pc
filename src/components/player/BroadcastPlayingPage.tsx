@@ -4,6 +4,7 @@ import { useBroadcastStore } from "@/stores/broadcast";
 import { Button, EmptyState } from "@/components/ui";
 import { ListeningPageShell } from "./ListeningPageShell";
 import { useT } from "@/lib/i18n";
+import { qtresImageSrc } from "@/lib/lrc";
 import { useLiveCaptionStore } from "@/stores/liveSubtitles";
 import { showDesktopLyric } from "@/services/ipc";
 import { LiveCaptionsTrigger } from "./LiveCaptionsButton";
@@ -17,6 +18,7 @@ export function BroadcastPlayingPage(): React.JSX.Element {
   const [desktopError, setDesktopError] = useState("");
   const navigate = useNavigate();
   const station = useBroadcastStore(s => s.currentStation);
+  const cover = qtresImageSrc(station?.cover);
   const status = useBroadcastStore(s => s.status);
   const error = useBroadcastStore(s => s.playbackError);
   const favorites = useBroadcastStore(s => s.favorites);
@@ -34,7 +36,7 @@ export function BroadcastPlayingPage(): React.JSX.Element {
     <ListeningPageShell title={t("listening.live.title")} browse="/broadcast">
       {status.stationId ? <div className="mx-auto flex min-h-full max-w-4xl flex-col justify-center gap-8 @[44rem]:flex-row @[44rem]:items-center @[44rem]:gap-14">
         <div className="mx-auto flex aspect-square w-[min(60vw,280px)] shrink-0 items-center justify-center overflow-hidden rounded-xl bg-muted">
-          {station?.cover ? <img src={station.cover} alt="" className="h-full w-full object-contain" /> : <Antenna className="h-24 w-24 text-muted-foreground" />}
+          {cover ? <img src={cover} alt="" className="h-full w-full object-contain" /> : <Antenna className="h-24 w-24 text-muted-foreground" />}
         </div>
         <div className="min-w-0 flex-1">
           <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><span className={`h-2 w-2 rounded-full ${live ? "bg-primary" : "bg-muted-foreground"}`} />{t(live ? "listening.live.playing" : failed ? "listening.live.failed" : status.state === "paused" ? "broadcast.paused" : "listening.live.connecting")}</p>

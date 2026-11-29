@@ -1,7 +1,7 @@
 import { t as translate, useT } from "@/lib/i18n";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Mic, Pause, Play, RefreshCw, Rss, Trash2 } from "lucide-react";
-import { formatTime } from "@/lib/lrc";
+import { formatTime, qtresImageSrc } from "@/lib/lrc";
 import type { PodcastEpisode, PodcastShow, Track } from "@/types";
 import * as ipc from "@/services/ipc";
 import { usePlayerStore } from "@/stores/player";
@@ -282,6 +282,7 @@ export function PodcastPage(): React.JSX.Element {
           >
             {shows.map((show) => {
               const active = show.id === selectedId;
+              const cover = qtresImageSrc(show.image);
               return (
                 <li key={show.id}>
                   <div
@@ -295,9 +296,9 @@ export function PodcastPage(): React.JSX.Element {
                       className="flex min-w-0 flex-1 items-center gap-2 text-left"
                       aria-current={active ? "true" : undefined}
                     >
-                      {show.image ? (
+                      {cover ? (
                         <img
-                          src={show.image}
+                          src={cover}
                           alt=""
                           loading="lazy"
                           className="h-9 w-9 shrink-0 rounded object-cover"

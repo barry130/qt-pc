@@ -25,6 +25,7 @@ vi.mock("@/services/ipc", () => mocks);
 import { usePlayerStore } from "@/stores/player";
 import type { PodcastEpisode, PodcastShow, Track } from "@/types";
 import { PodcastPage } from "@/components/podcast/PodcastPage";
+import { qtresImageSrc } from "@/lib/lrc";
 
 function show(id: string, title: string, author = "主播甲"): PodcastShow {
   return {
@@ -79,6 +80,14 @@ beforeEach(() => {
 });
 
 describe("播客页面", () => {
+  it("订阅封面通过图片代理显示，缺图的订阅保留占位", async () => {
+    const image = "https://cdn.example/节目.jpg";
+    mocks.listPodcastShows.mockResolvedValue([{ ...s1, image }, s2]);
+    render(<PodcastPage />);
+    const shows = await screen.findByTestId("podcast-shows");
+    expect(Array.from(shows.querySelectorAll("img"), cover => cover.getAttribute("src"))).toEqual([qtresImageSrc(image)]);
+  });
+
   it("按标题与简介组合搜索，筛选继续听，并切换时间顺序", async () => {
     mocks.listPodcastEpisodes.mockResolvedValue([
       { ...ep1, description: "深度访谈", publishedAt: 1000 },

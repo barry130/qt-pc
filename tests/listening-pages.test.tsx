@@ -12,6 +12,7 @@ import { beginFmRestore, useRadioStore } from "@/stores/radio";
 import { useBroadcastStore } from "@/stores/broadcast";
 import { usePlayingStyleStore } from "@/stores/playingStyle";
 import { playbackPage } from "@/lib/playback-page";
+import { qtresImageSrc } from "@/lib/lrc";
 import { useTransportKeys } from "@/hooks/useTransportKeys";
 import { useBroadcastPlayback } from "@/hooks/useBroadcastPlayback";
 import type { PlaybackState, Track } from "@/types";
@@ -51,6 +52,19 @@ function live(state: "playing" | "paused" | "error" = "playing") {
   useBroadcastStore.setState({ status: { state, stationId: station.id, stationName: station.name, lineName: "主线路", error: state === "error" ? "连接超时" : null } });
 }
 describe("dedicated listening pages", () => {
+  it.each([
+    { entry: "电台列表", path: "/broadcast", component: BroadcastPage },
+    { entry: "电台播放页", path: "/broadcast/playing", component: BroadcastPlayingPage },
+    { entry: "广播播放条", path: "/broadcast", component: BroadcastBar },
+  ])("$entry 使用应用内代理显示电台封面", async ({ path, component }) => {
+    const cover = "https://cdn.example/station.jpg";
+    const currentStation = { ...station, cover };
+    useBroadcastStore.setState({ currentStation, tab: "favorites", favorites: [currentStation], loadCloud: vi.fn(async () => {}) });
+    live();
+    await mount(path, component);
+    expect(screen.getByAltText("").getAttribute("src")).toBe(qtresImageSrc(cover));
+  });
+
   it("cloud filters include national stations and specific provinces without duplicate all options", async () => {
     const setCategory = vi.fn();
     const setProvince = vi.fn();
