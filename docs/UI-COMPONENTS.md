@@ -55,13 +55,45 @@
 
 `Segmented` 支持整组 `disabled`，禁用时保留选中值；`Textarea` 合并调用方 `className`，不再由原生属性展开覆盖基础边框、焦点和禁用样式。本地曲库的搜索、视图切换和批量标签操作也复用同一套控件。本轮只人工核对源码与差异，相关回归源码同步更新，未运行测试、构建或界面验收。
 
+2026-11-29：播客、私人 FM、网络广播与搜索页进一步收紧版式，统一使用主题表面与文字令牌，深色模式不混入浅色卡片。断点依据正文容器宽度，侧栏与播放队列占用的空间也参与适配：
+
+- 播客：订阅地址与按钮集中在页头；正文达到 48rem 时采用 13.5rem 订阅侧栏与单集详情双栏，不足时订阅卡片横向滚动。刷新与取消订阅位于当前节目标题旁，单集区独立滚动。
+- 私人 FM：正文达到 50rem 时，当前歌曲与接下来队列并排，默认 1200px 窗口展开侧栏时即可生效；不足时上下排列。两列使用主题卡片底色，当前封面随空间调整为 144–176px；推荐来源使用紧凑的折叠行。
+- 网络广播：来源切换保持内容宽度，筛选与数量同排；正文达到 52rem 时电台列表分为两列，较窄时回到单列。当前电台通过中性表面及直播状态标记区分。
+- 搜索：图标置于输入框内，联想浮层与输入框等宽对齐并使用实色主题背景；历史为紧凑标签，热搜为编号列表，正文达到 32rem 时展示两列。
+
+后续页面沿用同一套排版：收藏创建、历史搜索、合辑排序与文件夹管理优先并入页头操作区；本地音乐搜索可随可用宽度伸缩。下载行区分标题、进度与失败状态；听歌报告和有声榜按正文容器分列。个人资料、认证和反馈使用主题卡片，音乐助手将输入与发送合并为一个编辑区。登录表单在窗口较矮时可完整滚动，避免垂直居中裁掉顶部字段。
+
+2026-12-01：整体简约化（默认主题；Codex 观感不变）。
+
+- 表面中性化：默认皮肤深色底 `#0f0f23` → `#161618`、侧栏 `#14142b` → `#121214`，浅色侧栏 `#f7f7f8`。卡片、弹层、次级填充、描边不再写死一套颜色，由 `skins.ts` 的 `surfaceTokens()` 按当前皮肤底色派生（浅色混入 `#18181b`、深色混入白），`useAppearanceEffect` 写到根节点；樱花、暖阳等暖色皮肤的卡片与底色同族。`index.css` 的 `:root` / `.dark` 只是默认皮肤的首帧回退，数值须与 `surfaceTokens` 输出一致。
+- 主色只用于播放键、进度 / 音量、当前导航图标、开关与主操作。侧栏、设置页签、列表与队列的选中态改为中性底（`bg-foreground/[0.07]`、`bg-secondary`），`Button variant="choice"` 选中项改用正文色。
+- 圆角令牌 `--radius` 0.75 → 0.625rem（`rounded-xl` 为 14px）；深色阴影改用纯黑，浅色阴影减一档。
+- 标题栏高 44px（`h-11`），搜索入口去描边；侧栏分组标题去字距，导航项 `min-h-9`。首页入口卡去掉底部色条、同心圆与角标，说明文字落在页面底色上。
+- 测试勿按圆角类名定位元素（圆角随令牌调整），改按结构或语义选择。
+
+默认主题启用壁纸时，普通主内容区增加 75% 主题底色衬层，保持背景可见并提高列表、设置文字的可读性；沉浸播放页继续使用自己的背景。`Card` 默认采用 90% 主题表面，Codex 使用实色。输入占位符采用完整次要文字色，避免透明度叠加后过淡。响应式验收按主区实际宽度进行，覆盖侧栏占用、深浅色、壁纸及字号缩放。
+
+2026-12-03：全站壳层与共享控件进一步统一（默认主题为主，Codex 保留 `codex:` 覆盖）：
+
+- 壳层结构统一：默认主题 3×3 网格以 `--sidebar-surface` 铺底（取消边框分割线），品牌与侧栏折叠按钮移入侧栏顶部，主内容区为带 `rounded-xl border shadow-surface` 的内嵌画布，播放队列为右侧悬浮画布，底部播放条 / 广播条为 8px 内嵌的圆角停靠栏；设置页在全主题下主区达到 42rem 时均采用左侧导航、右侧正文的双栏布局。
+- 新增 `Pagination`（`ui/pagination.tsx`）与 `Tabs`（`ui/tabs.tsx`），统一曲库维护、听歌报告详情、播客字幕的分页器以及曲库维护、AI 设置的页签栏（`role="tablist"` / `role="tab"`、`aria-controls`、roving `tabIndex`、方向键与 Home/End 导航）。
+- 圆角与返回/空态收口：全站页面内圆角统一为 `rounded-xl`，`ProfileEditPage` 复用 `BackButton`，`EmptyState` 支持 `role="status" | "alert"`；`IconButton` 新增 `hover="chrome"` 用于标题栏与侧栏顶部无框图标按钮。
+
+2026-12-04：默认主题向极简通透毛玻璃风格收敛（Codex 主题不变，功能零缩减）：
+
+- 表面材质统一：消除外框硬对比与各页面纯白/半透明混用问题；默认态与壁纸态下主内容画布、侧栏、队列与停靠底栏统一采用半透明磨砂层，弹窗与表单控件保持清晰不透明。
+- 停靠式毛玻璃底栏：`PlayerBar` 与 `BroadcastBar` 均以独立网格行停靠在主区下方，统一使用圆角毛玻璃（`backdrop-blur-xl` + 轻内高光与轻阴影），彻底消除悬浮底栏对底部列表项的遮挡与点击拦截。
+- 首页重构与可视区扩容：「发现音乐」改为「每日推荐」大横幅 Hero + 右侧 2×2 轻量化快捷卡 + 下方 3 个快捷条，首屏同时呈现「为你整理」与「榜单精选」；收紧通用页头与容器留白以扩大每页有效滚动区域。
+- 控件对比度收口：`CONTROL_TRACK`（`bg-muted/75 ring-1 ring-inset ring-border/45`）与 `Button variant="choice"` 选中态（`ring-1 ring-inset ring-border/55`）在浅色与毛玻璃背景下保持清晰胶囊边界。
+
 ### 1.1 按钮与状态
 
 | 组件 | 用途 | 关键点 |
 | --- | --- | --- |
 | `Button` | 唯一的文字按钮 | `variant`：`primary` 浅表面主操作 / `secondary`（默认）/ `outline` 次级 / `ghost` 工具条 / `danger` 破坏性 / `link` 文字链 / `choice` 配合 `selected` 的选项；`size`：`xs` 26px、`sm` 32px、`md` 36px、`lg` 40px；`shape`：`rect` / `pill` / `block`；`loading` 自动禁用+转圈；图标走 `icon` / `iconRight` |
 | `buttonClass()` | 给 `<a>` / 路由 `<Link>` 套同一套外观 | `buttonClass({ variant: "outline" })`；**不要**手抄类名 |
-| `IconButton`（common） | 纯图标按钮 | 必须给 `label`（读屏 + 悬浮提示）；`size` `sm/md/lg`；`danger` 悬停变红 |
+| `IconButton`（common） | 纯图标按钮 | 必须给 `label`（读屏 + 悬浮提示）；`size` `sm/md/lg`；`hover`：`background` / `secondary` / `chrome`；`danger` 悬停变红 |
 | `Badge` | 标签 / 计数 / 状态 | `tone`：`neutral` / `primary` / `success` / `danger` / `outline`；可带 `icon` |
 | `Spinner` | 局部加载指示 | `size`：`xs`/`sm`/`md`/`lg`；`role="status"`；按钮内加载直接用 `Button loading`，别自己塞图标 |
 | `LoadingState` | **没有形状可占位**的加载中（弹层内容、弹窗里的子页面） | 转圈 + 「加载中…」一行，`label` 换成场景文案（「正在读取报告…」）；`role="status"` 自带播报。**列表页 / 网格页不要用它**——用骨架屏，否则数据到达时「一行小字 → 一整屏内容」会跳一下 |
@@ -71,6 +103,7 @@
 | `Skeleton` | 单块占位（自定义形状时自己拼） | 只有 `className`，已带 `animate-pulse rounded bg-secondary`，别手写这三样 |
 | `TrackRowsSkeleton` / `CoverGridSkeleton`（discovery/Skeletons） | 旧名，形状已委托给上面两个 | 新代码直接用 `RowsSkeleton` / `GridSkeleton` |
 | `LoadBar` / `ListLoadProgress` / `ErrorRetry`（discovery/Skeletons） | 一次性加载进度、底部已加载条数、错误重试 | 数据已在屏上、只是还在换档 / 续拉时用它，**不要再叠骨架**（会闪） |
+| `Pagination` | 列表 / 弹层底部翻页 | `prevLabel` / `nextLabel`、`status`、`canPrev` / `canNext`、`onPrev` / `onNext`、`align`（`between` / `center`）；复用 `Button variant="outline" size="xs"`，保留各业务原按钮文案 |
 
 ### 1.2 表单
 
@@ -82,6 +115,7 @@
 | `RadioChoice` | 跨行原生单选 | `label`、`name`、`checked`、`disabled`、`onChange`；选中外观复用 Button choice，焦点落在原生 radio |
 | `Switch` | 开关 | `role="switch"` + `aria-checked`；`label` 用于读屏；开启实色主色轨道、关闭不透明中性灰轨道，滑块位置同步区分状态 |
 | `Segmented` | 分段选择 | `role="radiogroup"`；`block` 撑满；`disabled` 禁用整组；选项 `{value,label,title?,disabled?}[]`；方向键和 Home/End 切换可用项 |
+| `Tabs` | 面板切换页签 | `role="tablist"` / `role="tab"`；自动绑定 `id` 与 `aria-controls`、roving `tabIndex`、方向键与 Home/End 切换；复用 `CONTROL_TRACK` 与 `Button variant="choice"` |
 | `DirPicker` / `NumberField` / `ExternalLinkButton`（settings/controls） | 目录选择、数字输入、外链按钮 | 设置页专用，已基于 `Button` / `Input` |
 
 ### 1.3 弹层

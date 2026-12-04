@@ -18,7 +18,7 @@ import { buttonClass } from "./button";
 
 const CONTROL_BASE = [
   "w-full min-w-0 border border-input bg-card text-foreground outline-none",
-  "placeholder:text-muted-foreground/70",
+  "placeholder:text-muted-foreground",
   "transition-colors duration-fast hover:border-ring/35 focus-visible:border-ring/60 focus-visible:ring-2 focus-visible:ring-ring/20",
   "disabled:cursor-not-allowed disabled:opacity-50",
   "aria-[invalid=true]:border-destructive aria-[invalid=true]:focus-visible:ring-destructive/40",

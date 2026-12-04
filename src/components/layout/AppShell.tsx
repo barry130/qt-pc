@@ -142,6 +142,10 @@ export function AppShell(): React.JSX.Element {
   const enterClass = usePageEnter(pathname);
   const isPlayingPage = isPlaybackPage(pathname);
   const broadcastActive = useBroadcastStore(s => s.status.state !== "idle");
+  // 默认主题（非播放页）的「外框 + 画布」：标题栏、侧栏、播放坞落在同一层外框底色上，
+  // 内容区与播放队列是嵌在外框里的圆角画布。Codex 与沉浸播放页不走这一套。
+  const codex = useAppearanceStore((s) => s.preference.uiTheme === "codex");
+  const framed = !codex && !isPlayingPage;
 
   // 切页后把焦点交给内容区（B7）：否则键盘用户切页时焦点还留在侧边栏那一条上，
   // Tab 会继续在侧边栏里走，想操作新页面得先按十几次。首次挂载不抢焦点。
@@ -321,19 +325,28 @@ export function AppShell(): React.JSX.Element {
       <div
         className={cn(
           "relative flex min-h-0 flex-1 flex-col",
-          !isPlayingPage && "codex:grid codex:grid-cols-[auto_minmax(0,1fr)_auto] codex:grid-rows-[auto_minmax(0,1fr)_auto]",
+          // 播放页之外是 3×3 网格（列：侧栏 | 内容 | 队列；行：标题栏 | 内容 | 播放条）。
+          // 默认主题：侧栏占前两行（品牌与折叠键落在标题栏那一行），播放坞横贯底行；
+          // Codex：侧栏占满三行，播放条只在内容列下方（各子组件按主题放置）。
+          !isPlayingPage && "grid grid-cols-[auto_minmax(0,1fr)_auto] grid-rows-[auto_minmax(0,1fr)_auto]",
+          framed && (bgImage ? "bg-background/35 backdrop-blur-2xl" : "bg-[color:var(--sidebar-surface)]"),
         )}
       >
         {!isPlayingPage && <TitleBar />}
 
-        <div className={cn("relative z-10 flex min-h-0 flex-1", !isPlayingPage && "codex:contents")}>
+        <div className={cn("relative z-10 flex min-h-0 flex-1", !isPlayingPage && "contents")}>
           {!isPlayingPage && <Sidebar />}
           <main
             ref={mainRef}
             // 可编程聚焦的落点（切页后焦点回到这里，见上面的 effect）；Tab 顺序不经过它
             tabIndex={-1}
             aria-label="主内容"
-            className="@container/workspace relative min-h-0 min-w-0 flex-1 overflow-hidden outline-none codex:col-start-2 codex:row-start-2"
+            className={cn(
+              "@container/workspace relative col-start-2 row-start-2 min-h-0 min-w-0 flex-1 overflow-hidden outline-none",
+              // 画布：外框上唯一的大块实底；壁纸开启时留 25% 透出壁纸
+              framed && "mr-2 border border-border/45 rounded-xl",
+              framed && (bgImage ? "bg-background/72 backdrop-blur-xl shadow-[inset_1px_1px_0_rgba(255,255,255,0.22)] dark:shadow-[inset_1px_1px_0_rgba(255,255,255,0.06)]" : "bg-background/85 backdrop-blur-xl"),
+            )}
           >
             <div className="relative z-10 h-full">
               {/* 内容区独立边界：页面崩掉不连累侧边栏/播放条，切路由会自动重试一次 */}
@@ -361,7 +374,8 @@ export function AppShell(): React.JSX.Element {
             </ErrorBoundary>
           </main>
           {!isPlayingPage && (
-            <div className="contents codex:col-start-3 codex:row-start-2 codex:block codex:min-h-0 codex:min-w-0">
+            // 队列关闭时这一列只剩 pr-2 的外框间距：画布右沿与播放坞右沿对齐
+            <div className={cn("col-start-3 row-start-2 min-h-0 min-w-0", framed && "pr-2")}>
               <ErrorBoundary label="播放队列">
                 <QueuePanel />
               </ErrorBoundary>
@@ -369,7 +383,12 @@ export function AppShell(): React.JSX.Element {
           )}
         </div>
 
-        <div className={cn("@container/player-dock relative z-20 shrink-0", !isPlayingPage && "codex:col-start-2 codex:col-span-2 codex:row-start-3")}>
+        <div
+          className={cn(
+            "@container/player-dock relative z-20 shrink-0",
+            !isPlayingPage && (codex ? "col-span-2 col-start-2 row-start-3" : "col-start-1 col-end-4 row-start-3 w-full px-2.5 pb-2 pt-1.5"),
+          )}
+        >
           <ErrorBoundary label="播放条">
             {/* FM 放的是歌：与普通播放页一样保留底部播放条（进度、音量、音质、投屏、桌面歌词…） */}
             {pathname === "/broadcast/playing" ? null : broadcastActive ? <BroadcastBar /> : <PlayerBar />}
@@ -412,7 +431,7 @@ export function AppShell(): React.JSX.Element {
           className="pointer-events-none absolute inset-0 z-50 flex items-center justify-center"
         >
           <div className="absolute inset-3 rounded-xl border-2 border-dashed border-primary/60 bg-background/80" />
-          <div className="relative rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground shadow-lg">
+          <div className="relative rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground shadow-raised">
             {externalDragCount > 0
               ? `松手即播放这 ${externalDragCount} 个条目`
               : "松手即播放"}

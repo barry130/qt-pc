@@ -13,8 +13,8 @@ export function ListeningPageShell(props: {
   const navigate = useNavigate();
   const router = useRouter();
   return (
-    <div className="@container flex h-full flex-col bg-background">
-      <header className="flex shrink-0 items-center gap-3 border-b border-border/60 px-6 py-3" data-tauri-drag-region>
+    <div className="@container flex h-full flex-col bg-background/72 backdrop-blur-xl codex:bg-background codex:backdrop-blur-none">
+      <header className="flex shrink-0 items-center gap-3 border-b border-border/50 bg-card/30 px-6 py-2.5 backdrop-blur-md codex:border-border/60 codex:bg-transparent codex:backdrop-blur-none" data-tauri-drag-region>
         <Button variant="ghost" icon={<ChevronDown />} onClick={() => {
           if (router.history.canGoBack()) router.history.back();
           else void navigate({ to: props.browse });
@@ -25,7 +25,7 @@ export function ListeningPageShell(props: {
         </Button>
         <WindowControls variant="floating" closeLabel={t("listening.close")} />
       </header>
-      <div className="min-h-0 flex-1 overflow-y-auto px-6 py-8">{props.children}</div>
+      <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5">{props.children}</div>
     </div>
   );
 }

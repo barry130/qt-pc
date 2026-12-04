@@ -264,7 +264,7 @@ export function DiscoverPage(): React.JSX.Element {
     activeSourceId === "local" ? "本地音乐" : activeSourceLabel;
 
   return (
-    <div className="h-full min-w-0 overflow-y-auto pb-8 codex:mx-auto codex:max-w-[1440px]">
+    <div className="h-full min-w-0 overflow-y-auto pb-5 codex:mx-auto codex:max-w-[1440px]">
       {/* 首页通告栏（后端 display & 2）：没通告时组件自己返回 null，不留空白 */}
       <NoticeBarHost />
       <DiscoveryShortcuts sourceLabel={sourceLabel} songs={songs} playlists={playlists} charts={charts}
@@ -275,7 +275,7 @@ export function DiscoverPage(): React.JSX.Element {
           引擎 error 的数据面不可用引导卡在上面单独一张 */}
       {enginePhase === "error" && (
         <section className="mt-4 px-6">
-          <div className="flex flex-wrap items-center gap-3 rounded-xl border border-border bg-card/70 px-4 py-3">
+          <div className="flex flex-wrap items-center gap-3 rounded-xl border border-border/55 bg-foreground/[0.02] px-4 py-3 dark:bg-foreground/[0.035] codex:border-border codex:bg-card">
             <PackageOpen className="h-4 w-4 shrink-0 text-primary" />
             <div className="min-w-0 flex-1 text-xs leading-relaxed text-muted-foreground">
               音源引擎未能启动，搜索、歌单、榜单、歌词与在线试听暂不可用；请重启应用重试。
@@ -285,7 +285,7 @@ export function DiscoverPage(): React.JSX.Element {
       )}
       {enginePhase !== "error" && playPackMissing && (
         <section className="mt-4 px-6">
-          <div className="flex flex-wrap items-center gap-3 rounded-xl border border-border bg-card/70 px-4 py-3">
+          <div className="flex flex-wrap items-center gap-3 rounded-xl border border-border/55 bg-foreground/[0.02] px-4 py-3 dark:bg-foreground/[0.035] codex:border-border codex:bg-card">
             <PackageOpen className="h-4 w-4 shrink-0 text-primary" />
             <div className="min-w-0 flex-1 text-xs leading-relaxed text-muted-foreground">
               在线试听需要播放音源包（应用未内置）。搜索、歌单、榜单、歌词不受影响；
@@ -311,7 +311,7 @@ export function DiscoverPage(): React.JSX.Element {
           比原来的横向封面行多给了一层信息，所以原来那条「热门榜单」行已经删掉，
           不再重复展示同一批榜单。 */}
       {showCharts && (
-      <section className="mt-8 px-6">
+      <section className="mt-6 px-6">
         <SectionTitle
           title="榜单精选"
           action={
@@ -365,7 +365,7 @@ export function DiscoverPage(): React.JSX.Element {
 
       {/* 新歌速递（跟随当前源；当前源无新歌流时整块隐藏） */}
       {showLatest && (
-      <section className="mt-8 px-6">
+      <section className="mt-6 px-6">
         <SectionTitle
           title="新歌速递"
           action={
@@ -397,7 +397,7 @@ export function DiscoverPage(): React.JSX.Element {
 
       {/* 推荐歌单（跟随当前源；当前源无歌单载体时整块隐藏） */}
       {showPlaylists && (
-      <section className="mt-8 px-6">
+      <section className="mt-6 px-6">
         <SectionTitle
           title="推荐歌单"
           action={

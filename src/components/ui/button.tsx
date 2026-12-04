@@ -2,7 +2,7 @@ import { cva, type VariantProps } from "class-variance-authority";
 import { cn } from "@/lib/utils";
 import { Spinner, type SpinnerSize } from "./spinner";
 
-export const CONTROL_TRACK = "rounded-xl bg-muted/70 p-1";
+export const CONTROL_TRACK = "rounded-xl bg-muted/75 p-1 ring-1 ring-inset ring-border/45";
 export const CONTROL_SURFACE = "bg-card font-medium text-primary shadow-surface codex:text-foreground";
 export const CONTROL_FOCUS = "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:ring-offset-2 focus-visible:ring-offset-background";
 
@@ -41,7 +41,8 @@ export const buttonVariants = cva(
       },
     },
     compoundVariants: [
-      { variant: "choice", selected: true, class: CONTROL_SURFACE },
+      // 选中项用正文色：分段 / 单选里主色字会和页面里真正的主操作抢注意力
+      { variant: "choice", selected: true, class: `${CONTROL_SURFACE} text-foreground ring-1 ring-inset ring-border/55` },
       { variant: "choice", selected: false, class: "bg-transparent text-muted-foreground hover:bg-card/50 hover:text-foreground" },
     ],
     defaultVariants: { variant: "secondary", size: "sm", shape: "rect", selected: false },

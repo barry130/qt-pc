@@ -21,7 +21,7 @@ import { TrackSortSelect } from "@/components/TrackSortSelect";
 import { DEFAULT_TRACK_SORT, parseTrackSort, sortTracks } from "@/lib/track-sort";
 import { BatchBar } from "./BatchBar";
 import { ErrorRetry, TrackRowsSkeleton } from "./Skeletons";
-import { Button, CONTROL_TRACK, DetailHero, HeroCover, HeroEyebrow, HeroPlayButton } from "@/components/ui";
+import { Button, CONTROL_TRACK, DetailHero, EmptyState, HeroCover, HeroEyebrow, HeroPlayButton, HeroTitle } from "@/components/ui";
 import {
   DAILY_HISTORY_DAYS,
   DAILY_MODE_LABEL,
@@ -301,7 +301,7 @@ export function DailyRecommendPage(): React.JSX.Element {
 
   return (
     <div className="flex h-full min-w-0 flex-col">
-      <div className="shrink-0 border-b border-border px-6 py-3">
+      <div className="shrink-0 border-b border-border/50 px-6 py-2">
         <RecommendationSourceControl feature="daily" />
       </div>
       {/* hero 与歌单 / 榜单详情页同一套；**不能加 overflow-hidden**（批量条面板是
@@ -309,10 +309,10 @@ export function DailyRecommendPage(): React.JSX.Element {
       
         <DetailHero coverUrl={coverUrl}>
 
-        <div className="relative flex gap-5 px-6 pb-6 pt-6">
-          {/* 封面（h-44，176px）定义整块 hero 的高度：右侧内容必须塞进这个高度里，
+        <div className="relative flex gap-4 px-6 pb-3.5 pt-3.5">
+          {/* 封面（h-36，144px）定义整块 hero 的高度：右侧内容必须塞进这个高度里，
               不能把页头撑得比封面高（用户 2026-10-24：「高度不要超过图片，内容
-              全部往右边搭」）。比歌单/专辑页的 144px 大一号 —— 这页右侧信息更多。 */}
+              全部往右边搭」）。比专辑/歌手页的 112px 大一号 —— 这页右侧信息更多。 */}
           <HeroCover src={coverUrl} fallback="推" size="lg" />
 
           <div className="flex min-w-0 flex-1 flex-col justify-end">
@@ -324,11 +324,9 @@ export function DailyRecommendPage(): React.JSX.Element {
                 : result
                   ? `${result.date} · ${modeLabel}${result.model ? ` · ${result.model}` : ""} · ${tasteLabel} · ${loading ? progress || "生成中…" : `共 ${songs.length} 首`}`
                   : "全部已装音源"}</HeroEyebrow>
-            <h1 className="mt-1 truncate text-2xl font-bold tracking-tight">
-              {result?.title || "每日推荐"}
-            </h1>
+            <HeroTitle>{result?.title || "每日推荐"}</HeroTitle>
             {/* 摘要只给两行：hero 高度由封面定死，多一行就会把页头撑高 */}
-            <p className="mt-2 line-clamp-2 text-xs text-muted-foreground">
+            <p className="mt-1 line-clamp-1 text-xs text-muted-foreground">
               {result?.summary || (accountMode ? "仅使用所选平台账号的每日推荐，保留平台返回顺序。" : "按你的播放记录挑的，每天换一批")}
             </p>
             {/* 口味画像 + 本期风格线并排一行：页头高度由封面定死，右侧内容不能
@@ -338,10 +336,10 @@ export function DailyRecommendPage(): React.JSX.Element {
                 - 本期风格线：用户 2026-10-24 反馈「风格能再多变一点、推荐维度再多一点」，
                   候选池搜宽后要把「这期覆盖了哪几条线」摊开；老缓存没有 styleLanes、
                   或这次没有风格线证据（空数组）→ chips 部分整块不渲染。 */}
-            <div className="mt-2 flex min-w-0 items-center gap-2">
+            <div className="mt-1.5 flex min-w-0 items-center gap-2">
               {!accountMode && result?.profileText ? (
                 <p
-                  className="min-w-0 truncate text-xs text-muted-foreground/80"
+                  className="min-w-0 truncate text-xs text-muted-foreground"
                   title={`口味画像：${result.profileText}`}
                 >
                   口味画像：{result.profileText}
@@ -367,7 +365,7 @@ export function DailyRecommendPage(): React.JSX.Element {
 
             {/* 口味（推荐策略）与操作按钮并排一行：hero 高度已经被封面定死，
                 多一行就把页头撑得比封面高，右侧会空出一大块（这页信息本来就多）。 */}
-            <div className="mt-3 flex flex-wrap items-center gap-2">
+            <div className="mt-2 flex flex-wrap items-center gap-2">
               {!accountMode ? <div className={`flex flex-wrap items-center gap-1 ${CONTROL_TRACK}`} role="group" aria-label="推荐口味">
                 {DAILY_TASTE_ORDER.map((item) => {
                   const on = item === taste;
@@ -486,16 +484,10 @@ export function DailyRecommendPage(): React.JSX.Element {
         ) : loading && songs.length === 0 ? (
           <TrackRowsSkeleton rows={8} />
         ) : songs.length === 0 ? (
-          <div className="flex flex-col items-center gap-3 py-12 text-center">
-            <p className="max-w-md text-sm text-muted-foreground">
-              {result?.summary || "还没有可以推荐的歌。"}
-            </p>
-            <Button
-              onClick={() => void generate(true)}
-            >
-              再试一次
-            </Button>
-          </div>
+          <EmptyState
+            title={result?.summary || "还没有可以推荐的歌。"}
+            action={<Button onClick={() => void generate(true)}>再试一次</Button>}
+          />
         ) : (
           <>
             {loading ? (

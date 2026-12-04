@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { ExternalLink, GitBranch, Github } from "lucide-react";
 import { BackButton } from "@/components/layout/BackButton";
+import { PageHeader } from "@/components/ui";
 import * as ipc from "@/services/ipc";
 
 /** 反馈渠道（2026-11-14 用户裁定：入口只留双仓 Issue）：
@@ -45,11 +46,8 @@ export function FeedbackListPage(): React.JSX.Element {
 
   return (
     <div className="h-full min-w-0 overflow-y-auto">
-      <div className="px-6 pb-6 pt-5">
-        <div className="mb-6 flex items-center gap-2">
-          <BackButton />
-          <h1 className="text-xl font-semibold leading-tight tracking-tight">意见反馈</h1>
-        </div>
+      <div className="px-6 pb-6">
+        <PageHeader className="px-0" title={<span className="flex items-center gap-2"><BackButton />意见反馈</span>} />
 
         <div className="mx-auto flex w-full max-w-3xl flex-col gap-3">
           {ISSUE_CHANNELS.map((ch) => {
@@ -59,9 +57,9 @@ export function FeedbackListPage(): React.JSX.Element {
                 key={ch.key}
                 type="button"
                 onClick={() => void openChannel(ch.url, ch.name)}
-                className="group flex items-center gap-3 rounded-xl border border-border bg-card/60 p-4 text-left transition-colors hover:border-primary/40 hover:bg-card/80"
+                className="group flex items-center gap-4 rounded-xl border border-border/55 bg-foreground/[0.02] p-5 text-left transition-colors hover:bg-foreground/[0.045] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring dark:bg-foreground/[0.035] dark:hover:bg-foreground/[0.06] codex:border-border/60 codex:bg-card codex:hover:bg-secondary"
               >
-                <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
+                <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-secondary text-foreground">
                   <Icon className="h-5 w-5" />
                 </span>
                 <span className="min-w-0 flex-1">

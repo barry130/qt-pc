@@ -2,7 +2,7 @@ import { useRef, useState } from "react";
 import { Cast, RefreshCw } from "lucide-react";
 import { Popover } from "@/components/common/Popover";
 import { IconButton } from "@/components/common/IconButton";
-import { Button } from "@/components/ui";
+import { Button, EmptyState, LoadingState } from "@/components/ui";
 import { connectDlna, discoverDlna, disconnectDlna } from "@/services/ipc";
 import { usePlayerStore } from "@/stores/player";
 import type { DlnaDevice } from "@/types";
@@ -81,7 +81,7 @@ export function DlnaButton(): React.JSX.Element {
       )}
     >
       {() => (
-        <section aria-label="DLNA 投屏设备" className="absolute bottom-full right-0 z-50 mb-3 w-80 rounded-xl border border-border bg-background p-4 shadow-xl">
+        <section aria-label="DLNA 投屏设备" className="absolute bottom-full right-0 z-50 mb-3 w-80 rounded-xl border border-border bg-background p-4 shadow-overlay">
           <div className="flex items-center justify-between gap-3">
             <div>
               <h3 className="text-sm font-semibold">DLNA 投屏</h3>
@@ -92,8 +92,8 @@ export function DlnaButton(): React.JSX.Element {
             </IconButton>
           </div>
           <div className="mt-3 max-h-64 overflow-y-auto">
-            {busy && devices.length === 0 ? <p role="status" className="py-5 text-center text-sm text-muted-foreground">正在搜索设备…</p>
-              : devices.length === 0 ? <p className="py-5 text-center text-sm text-muted-foreground">未发现设备，请确认设备已开启 DLNA</p>
+            {busy && devices.length === 0 ? <LoadingState label="正在搜索设备…" className="py-5" />
+              : devices.length === 0 ? <EmptyState size="sm" title="未发现设备" description="请确认设备已开启 DLNA" />
               : devices.map((device) => (
                 <Button key={device.id} variant="choice" selected={deviceId === device.id} disabled={busy}
                   onClick={() => void choose(device.id)}

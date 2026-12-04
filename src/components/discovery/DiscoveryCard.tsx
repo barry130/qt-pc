@@ -1,18 +1,21 @@
 import { useRef, useState } from "react";
-import { ArrowUpRight, LoaderCircle, type LucideIcon } from "lucide-react";
+import { LoaderCircle, type LucideIcon } from "lucide-react";
 import { qtresImageSrc } from "@/lib/lrc";
 import { useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { toastError } from "@/stores/toast";
 
+// 无封面时的方形底色：一组低彩度、同明度的深色，白字对比均 ≥4.6:1；封面图加载后被盖住。
+// 2026-12-01 简约化：去掉了卡片底部的深色色条与同心圆装饰，说明文字直接落在页面底色上，
+// 颜色只留在方形封面里——首页一排卡片读起来是「一排封面」，而不是一排色块。
 const TONES = {
-  sage: { cover: "bg-[#628780]", footer: "bg-[#324f49]" },
-  plum: { cover: "bg-[#856676]", footer: "bg-[#563d4d]" },
-  ocean: { cover: "bg-[#587c91]", footer: "bg-[#2e4b60]" },
-  clay: { cover: "bg-[#ad7d61]", footer: "bg-[#704d3b]" },
-  olive: { cover: "bg-[#8b9169]", footer: "bg-[#4e573c]" },
-  slate: { cover: "bg-[#747e96]", footer: "bg-[#424c66]" },
-  charcoal: { cover: "bg-[#787b7a]", footer: "bg-[#424645]" },
+  sage: "bg-gradient-to-br from-[#688881] to-[#4f6964]",
+  plum: "bg-gradient-to-br from-[#896d7d] to-[#67525e]",
+  ocean: "bg-gradient-to-br from-[#628094] to-[#496171]",
+  clay: "bg-gradient-to-br from-[#9e7d6c] to-[#795f52]",
+  olive: "bg-gradient-to-br from-[#838b6d] to-[#646b53]",
+  slate: "bg-gradient-to-br from-[#737c94] to-[#565d70]",
+  charcoal: "bg-gradient-to-br from-[#797c80] to-[#5a5c60]",
 } as const;
 
 export function DiscoveryCard(props: {
@@ -43,12 +46,9 @@ export function DiscoveryCard(props: {
         type="button"
         aria-label={props.openLabel ?? props.title}
         onClick={props.onOpen}
-        className={cn(
-          "block w-full overflow-hidden rounded-lg text-left text-white transition-shadow duration-base hover:shadow-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background codex:grid codex:min-w-0 codex:flex-1 codex:grid-cols-[3.5rem_minmax(0,1fr)] codex:content-start codex:gap-x-3 codex:gap-y-1 codex:bg-transparent codex:p-4 codex:text-foreground codex:hover:shadow-none",
-          tone.footer,
-        )}
+        className="block w-full rounded-lg text-left text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background codex:grid codex:min-w-0 codex:flex-1 codex:grid-cols-[3.5rem_minmax(0,1fr)] codex:content-start codex:gap-x-3 codex:gap-y-1 codex:bg-transparent codex:p-4"
       >
-        <div className={cn("relative aspect-square overflow-hidden text-white codex:col-start-1 codex:row-span-2 codex:row-start-1 codex:w-14 codex:rounded-lg codex:bg-muted", tone.cover)}>
+        <div className={cn("relative aspect-square overflow-hidden rounded-lg text-white transition-[filter] duration-base group-hover/discovery:brightness-105 codex:col-start-1 codex:row-span-2 codex:row-start-1 codex:w-14 codex:bg-muted", tone)}>
           {hasCover ? (
             <img
               src={coverUrl}
@@ -62,24 +62,19 @@ export function DiscoveryCard(props: {
             />
           ) : (
             <div className="absolute inset-0 flex items-center justify-center pt-4 codex:pt-0" aria-hidden="true">
-              <div className="flex h-3/4 w-3/4 items-center justify-center rounded-full border border-white/15 codex:border-transparent">
-                <div className="flex h-3/4 w-3/4 items-center justify-center rounded-full border border-white/25 codex:border-transparent">
-                  <Icon className="h-1/2 w-1/2 text-white/75 codex:h-6 codex:w-6 codex:text-muted-foreground" strokeWidth={1} />
-                </div>
-              </div>
+              <Icon className="h-[28%] w-[28%] text-white/70 codex:h-6 codex:w-6 codex:text-muted-foreground" strokeWidth={1.25} />
             </div>
           )}
-          <div className="absolute inset-0 bg-gradient-to-b from-black/60 via-transparent to-black/35 codex:hidden" />
+          <div className="absolute inset-0 bg-gradient-to-b from-black/40 via-transparent to-black/25 backdrop-blur-[1px] codex:hidden" />
           <div className="absolute inset-x-0 top-0 flex items-start gap-2 p-3 codex:hidden">
             <Icon className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
             <h2 className="min-w-0 text-base font-semibold leading-snug">{props.title}</h2>
           </div>
-          {!props.actions ? <ArrowUpRight aria-hidden="true" className="absolute bottom-4 right-4 h-5 w-5 text-white/85 codex:hidden" /> : null}
         </div>
         <h2 className="hidden min-w-0 truncate text-sm font-medium codex:col-start-2 codex:row-start-1 codex:block">{props.title}</h2>
-        <div className="min-h-16 px-3 py-2.5 codex:col-start-2 codex:row-start-2 codex:min-h-0 codex:p-0">
+        <div className="min-h-14 px-0.5 pt-2.5 codex:col-start-2 codex:row-start-2 codex:min-h-0 codex:p-0">
           <p className="truncate text-sm font-medium leading-6 codex:text-xs codex:font-normal codex:leading-5" title={props.description}>{props.description}</p>
-          <p className="truncate text-xs leading-5 text-white/80 codex:text-muted-foreground" title={props.subtitle}>{props.subtitle}</p>
+          <p className="truncate text-xs leading-5 text-muted-foreground" title={props.subtitle}>{props.subtitle}</p>
         </div>
       </button>
       {props.actions || props.status ? (
@@ -102,11 +97,13 @@ export function DiscoveryAction(props: {
   disabled?: boolean;
   loading?: boolean;
   secondary?: boolean;
+  surface?: "overlay" | "glass";
 }): React.JSX.Element {
   const translate = useT();
   const inFlight = useRef(false);
   const [pending, setPending] = useState(false);
   const Icon = pending || props.loading ? LoaderCircle : props.icon;
+  const glass = props.surface === "glass";
   const invoke = async (): Promise<void> => {
     if (inFlight.current || props.disabled) return;
     inFlight.current = true;
@@ -129,11 +126,19 @@ export function DiscoveryAction(props: {
       disabled={props.disabled || pending}
       onClick={() => void invoke()}
       className={cn(
-        "flex shrink-0 items-center justify-center rounded-full transition-transform duration-fast focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-black disabled:cursor-wait disabled:opacity-60 motion-safe:enabled:hover:scale-110 codex:rounded-lg codex:focus-visible:ring-ring codex:focus-visible:ring-offset-background codex:motion-safe:enabled:hover:scale-100",
-        props.secondary ? "h-8 w-8 bg-black/40 text-white hover:bg-black/60 codex:bg-secondary codex:text-foreground codex:hover:bg-accent" : "h-10 w-10 bg-white text-zinc-900 hover:bg-white/90 codex:h-8 codex:w-8 codex:bg-foreground codex:text-background codex:hover:bg-foreground/85",
+        glass
+          ? "flex shrink-0 items-center justify-center rounded-full transition-all duration-fast focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:cursor-wait disabled:opacity-60 motion-safe:enabled:hover:scale-105"
+          : "flex shrink-0 items-center justify-center rounded-full transition-transform duration-fast focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-black disabled:cursor-wait disabled:opacity-60 motion-safe:enabled:hover:scale-110 codex:rounded-lg codex:focus-visible:ring-ring codex:focus-visible:ring-offset-background codex:motion-safe:enabled:hover:scale-100",
+        glass
+          ? props.secondary
+            ? "h-7 w-7 border border-border/60 bg-background/60 text-foreground/80 backdrop-blur-sm hover:border-primary/40 hover:bg-primary/10 hover:text-primary"
+            : "h-8 w-8 bg-primary text-primary-foreground shadow-sm hover:brightness-110"
+          : props.secondary
+            ? "h-8 w-8 bg-black/40 text-white hover:bg-black/60 codex:bg-secondary codex:text-foreground codex:hover:bg-accent"
+            : "h-10 w-10 bg-white text-zinc-900 hover:bg-white/90 codex:h-8 codex:w-8 codex:bg-foreground codex:text-background codex:hover:bg-foreground/85",
       )}
     >
-      <Icon aria-hidden="true" className={cn("h-4 w-4", (pending || props.loading) && "animate-spin motion-reduce:animate-none")} />
+      <Icon aria-hidden="true" className={cn(glass && props.secondary ? "h-3.5 w-3.5" : "h-4 w-4", (pending || props.loading) && "animate-spin motion-reduce:animate-none")} />
     </button>
   );
 }

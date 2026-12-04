@@ -47,7 +47,7 @@ export function MessageBubble(props: {
   if (mine) {
     return (
       <div className="flex justify-end">
-        <div className="max-w-[min(560px,85%)] whitespace-pre-wrap break-words rounded-2xl rounded-br-md bg-primary px-3.5 py-2.5 text-sm leading-relaxed text-primary-foreground">
+        <div className="max-w-[min(560px,85%)] whitespace-pre-wrap break-words rounded-xl rounded-br-md bg-primary px-3.5 py-2.5 text-sm leading-relaxed text-primary-foreground">
           {message.content}
         </div>
       </div>
@@ -60,7 +60,7 @@ export function MessageBubble(props: {
         <Sparkles className="h-3.5 w-3.5" />
       </div>
       <div className="min-w-0 flex-1">
-        <div className="rounded-2xl rounded-tl-md border border-border bg-card/70 px-3.5 py-2.5">
+        <div className="rounded-xl rounded-tl-md border border-border/55 bg-foreground/[0.025] px-3.5 py-2.5 dark:bg-foreground/[0.04] codex:border-border codex:bg-card">
           {message.content.length > 0 ? (
             <AnswerText content={message.content} />
           ) : message.streaming ? (

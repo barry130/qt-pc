@@ -32,7 +32,7 @@ export function SectionHeader(props: {
           {props.title}
         </Heading>
         {props.description !== undefined && (
-          <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">{props.description}</p>
+          <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">{props.description}</p>
         )}
       </div>
       {props.actions != null && <div className="flex max-w-full shrink-0 flex-wrap items-center gap-2">{props.actions}</div>}
@@ -48,7 +48,7 @@ export function PageHeader(props: {
   className?: string;
 }): React.JSX.Element {
   return (
-    <header className={cn("shrink-0 px-6 pb-4 pt-5", props.className)}>
+    <header className={cn("shrink-0 px-6 pb-2.5 pt-3.5", props.className)}>
       <SectionHeader
         as="h1"
         size="page"
@@ -56,7 +56,7 @@ export function PageHeader(props: {
         description={props.description}
         actions={props.actions}
       />
-      {Children.toArray(props.children).length > 0 && <div className="mt-4">{props.children}</div>}
+      {Children.toArray(props.children).length > 0 && <div className="mt-2.5">{props.children}</div>}
     </header>
   );
 }
@@ -72,7 +72,8 @@ export function Card(props: {
   return (
     <As
       className={cn(
-        "rounded-xl border border-border/70 bg-card/70 codex:bg-card",
+        // 统一通透玻璃卡片语言（Codex 保持原实底卡片不变）
+        "rounded-xl border border-border/55 bg-foreground/[0.02] dark:bg-foreground/[0.035] codex:border-border codex:bg-card",
         props.padding === "none"
           ? ""
           : props.padding === "sm"

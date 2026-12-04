@@ -47,9 +47,10 @@ export function MusicSourceSwitcher(): React.JSX.Element {
           aria-haspopup="listbox"
           aria-expanded={t.open}
           onClick={t.toggle}
+          // 标题栏里的次级入口不铺底，与无描边的搜索框同一层级；悬停 / 展开时才浮出浅底
           className={cn(
-            "codex:bg-transparent codex:hover:bg-accent",
-            t.open && "bg-accent codex:bg-accent",
+            "bg-transparent hover:bg-foreground/[0.06] codex:hover:bg-accent",
+            t.open && "bg-foreground/[0.06] codex:bg-accent",
           )}
         >
           {`音源：${activeLabel}`}

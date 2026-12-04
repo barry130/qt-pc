@@ -9,7 +9,8 @@ import { toastError } from "@/stores/toast";
 import { useAiSettingsStore } from "@/stores/aiSettings";
 import { Segmented, SettingRow } from "../controls";
 import { useT, type MessageKey } from "@/lib/i18n";
-import { Button, CONTROL_TRACK } from "@/components/ui/button";
+import { Button } from "@/components/ui/button";
+import { Tabs } from "@/components/ui/tabs";
 
 // ---------- AI 设置（全局 AI 模式 + 客户端直连模型） ----------
 
@@ -179,20 +180,18 @@ export function AiSection(): React.JSX.Element {
 
   return (
     <div className="max-w-4xl">
-      <div role="tablist" aria-label={tr("settings.ai.tabsAria")} className={`mb-4 inline-flex max-w-full gap-1 overflow-x-auto ${CONTROL_TRACK}`} onKeyDown={(event) => {
-        if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
-        event.preventDefault();
-        const next = event.key === "Home" ? "general" : event.key === "End" ? "subtitle" : settingsTab === "general" ? "subtitle" : "general";
-        setSettingsTab(next);
-        event.currentTarget.querySelector<HTMLButtonElement>("#ai-tab-" + next)?.focus();
-      }}>
-        <Button variant="choice" selected={settingsTab === "general"} role="tab" id="ai-tab-general" aria-controls="ai-panel-general" aria-selected={settingsTab === "general"} tabIndex={settingsTab === "general" ? 0 : -1}
-          className="whitespace-nowrap focus-visible:ring-inset focus-visible:ring-offset-0"
-          onClick={() => setSettingsTab("general")}>{tr("settings.ai.tabGeneral")}</Button>
-        <Button variant="choice" selected={settingsTab === "subtitle"} role="tab" id="ai-tab-subtitle" aria-controls="ai-panel-subtitle" aria-selected={settingsTab === "subtitle"} tabIndex={settingsTab === "subtitle" ? 0 : -1}
-          className="whitespace-nowrap focus-visible:ring-inset focus-visible:ring-offset-0"
-          onClick={() => setSettingsTab("subtitle")}>{tr("settings.ai.tabLocalSubtitle")}</Button>
-      </div>
+      <Tabs
+        label={tr("settings.ai.tabsAria")}
+        className="mb-4"
+        value={settingsTab}
+        tabs={[
+          { value: "general", label: tr("settings.ai.tabGeneral") },
+          { value: "subtitle", label: tr("settings.ai.tabLocalSubtitle") },
+        ]}
+        onChange={setSettingsTab}
+        tabId={(key) => `ai-tab-${key}`}
+        panelId={(key) => `ai-panel-${key}`}
+      />
       {settingsTab === "general" ? (
         <div id="ai-panel-general" role="tabpanel" aria-labelledby="ai-tab-general" tabIndex={0} className="focus-visible:outline-none">
           <div className="divide-y divide-border">

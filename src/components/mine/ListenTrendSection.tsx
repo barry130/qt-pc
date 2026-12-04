@@ -10,7 +10,7 @@ import { useSourceLabelFn } from "@/stores/sourceRegistry";
 import { SourceTag } from "@/components/common/SourceTag";
 import { EntryPicture } from "./ListenReportBits";
 import { useKeepAliveActive } from "@/components/layout/keepAliveActive";
-import { Button, Segmented } from "@/components/ui";
+import { Button, Segmented, EmptyState } from "@/components/ui";
 import { LoadBar } from "@/components/discovery/Skeletons";
 
 /** 时间档，与 Rust 侧 `days` 窗口一一对应（1 = 今天）。 */
@@ -85,7 +85,7 @@ export function ListenTrendSection(props: {
   return (
     <section className="mt-7" aria-label="听歌趋势">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
-        <h2 className="text-sm font-medium text-muted-foreground">听歌趋势</h2>
+        <h2 className="text-base font-semibold">听歌趋势</h2>
         <div className="flex flex-wrap items-center gap-2">
           <Segmented label="统计时间范围" value={days} options={WINDOWS.map((item) => ({ value: item.days, label: item.label }))} onChange={setDays} />
           <Segmented label="统计维度" value={kind} options={KINDS.map((item) => ({ value: item.kind, label: item.label }))} onChange={setKind} />
@@ -94,7 +94,7 @@ export function ListenTrendSection(props: {
 
       <div
         aria-busy={loading || undefined}
-        className={cn("rounded-2xl border border-border bg-card/60 p-4 transition-opacity duration-base", stale && "opacity-70")}
+        className={cn("rounded-xl border border-border/55 bg-foreground/[0.02] p-5 transition-opacity duration-base dark:bg-foreground/[0.035] codex:border-border codex:bg-card", stale && "opacity-70")}
       >
         <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
           <p className="text-xs text-muted-foreground">{windowLabel} · 常听{kindLabel}</p>
@@ -105,10 +105,8 @@ export function ListenTrendSection(props: {
         <div className="mt-1 h-0.5 overflow-hidden rounded-full">{loading ? <LoadBar /> : null}</div>
 
         {error ? (
-          <div role="alert" className="flex flex-col items-center gap-2 py-10 text-center text-xs text-destructive">
-            <p>趋势读取失败：{error}</p>
-            <Button variant="outline" size="xs" onClick={() => setRevision((value) => value + 1)}>重试</Button>
-          </div>
+          <EmptyState size="sm" tone="destructive" role="alert" title={`趋势读取失败：${error}`}
+            action={<Button variant="outline" size="xs" onClick={() => setRevision((value) => value + 1)}>重试</Button>} />
         ) : <>
           <ListenHeatmap
             points={points}
@@ -131,7 +129,7 @@ export function ListenTrendSection(props: {
                 <ChevronRight className="h-3 w-3 shrink-0 text-muted-foreground" />
               </button>
             </li>
-          ))}</ul> : !loading && <p className="py-6 text-center text-xs text-muted-foreground">这个范围内还没有播放记录。</p>}
+          ))}</ul> : !loading && <EmptyState size="sm" title="这个范围内还没有播放记录。" />}
 
           {report && <div className="mt-3 flex justify-end">
             <Button variant="link" size="xs" iconRight={<ChevronRight className="h-3 w-3" />} aria-label={`查看全部${windowLabel}${kindLabel}`} onClick={() => onOpenDetail(kind, days)}>查看全部{kindLabel}</Button>

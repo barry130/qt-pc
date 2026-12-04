@@ -2,8 +2,6 @@ import { useEffect, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import {
   BarChart3,
-  ChevronsLeft,
-  ChevronsRight,
   Clock,
   Compass,
   Download,
@@ -111,9 +109,6 @@ export function Sidebar(): React.JSX.Element {
   const avatarSrc = avatar ? qtresCoverUrl(avatar) : null;
   const { ref: headerRef, onDoubleClick } = useTitleBarDrag();
   const activeSourceId = useMusicSourceStore((s) => s.activeSourceId);
-  // 有背景图时侧栏底色半透明（见 --sidebar-surface），此时去掉 backdrop-blur-sm：
-  // 那层 8px 模糊会把侧栏里的壁纸糊掉，与内容区之间出现一条明显的模糊分界。
-  const hasBgImage = useAppearanceStore((s) => s.preference.uiTheme !== "codex" && Boolean(s.preference.bgImage));
   const sourceName = useSourceLabel(activeSourceId);
 
   // 导航始终保留相同顺序，本地模式和不支持的功能显示禁用态，避免切源时布局跳动。
@@ -148,17 +143,19 @@ export function Sidebar(): React.JSX.Element {
   return (
     <aside
       className={cn(
-        "flex h-full min-h-0 shrink-0 select-none flex-col border-r border-border bg-[color:var(--sidebar-surface)] transition-[width] codex:col-start-1 codex:row-start-1 codex:row-span-3 codex:border-sidebar-border codex:backdrop-blur-none",
-        !hasBgImage && "backdrop-blur-sm",
+        // 网格位置见 AppShell。默认主题：侧栏透明，落在外框底色上，占标题栏与内容两行
+        // （底行是横贯整窗的播放坞）；Codex：占满三行，自带底色与右侧分隔线。
+        "col-start-1 row-span-2 row-start-1 flex h-full min-h-0 shrink-0 select-none flex-col transition-[width] codex:row-span-3 codex:border-r codex:border-sidebar-border/80 codex:bg-[color:var(--sidebar-surface)]",
         collapsed ? "w-[64px]" : "w-[208px] codex:w-[200px]",
       )}
     >
+      {/* 品牌 + 折叠键：与标题栏同一行（默认 44px，Codex 56px），整行可拖动窗口 */}
       <div
         ref={headerRef}
         onDoubleClick={onDoubleClick}
         className={cn(
-          "hidden h-14 shrink-0 items-center codex:flex",
-          collapsed ? "justify-center px-2" : "justify-between px-4",
+          "flex h-11 shrink-0 items-center codex:h-14",
+          collapsed ? "justify-center px-2" : "justify-between pl-4 pr-2 codex:px-4",
         )}
       >
         {!collapsed && (
@@ -168,7 +165,7 @@ export function Sidebar(): React.JSX.Element {
           </Link>
         )}
         <div onDoubleClick={(event) => event.stopPropagation()}>
-          <IconButton label={t(collapsed ? "sidebar.expand" : "sidebar.collapse")} size="lg" hover="secondary" onClick={() => setCollapsed((value) => !value)}>
+          <IconButton label={t(collapsed ? "sidebar.expand" : "sidebar.collapse")} size="lg" hover="chrome" onClick={() => setCollapsed((value) => !value)}>
             {collapsed ? <PanelLeftOpen /> : <PanelLeftClose />}
           </IconButton>
         </div>
@@ -182,7 +179,7 @@ export function Sidebar(): React.JSX.Element {
           className={buttonClass({
             variant: "outline",
             size: "md",
-            className: cn("w-full gap-2 border-sidebar-border bg-background text-xs", collapsed ? "px-0" : "justify-start px-2.5"),
+            className: cn("w-full gap-2 border-sidebar-border/80 bg-background/80 text-xs text-muted-foreground shadow-none hover:bg-background hover:text-foreground", collapsed ? "px-0" : "justify-start px-2.5"),
           })}
         >
           <Search className="h-4 w-4 shrink-0" aria-hidden />
@@ -194,11 +191,11 @@ export function Sidebar(): React.JSX.Element {
           )}
         </Link>
       </div>
-      {/* flex-1：导航整体撑满侧边栏高度，折叠按钮跟在「我的」最后一项后面，
-          不再单独一节 + 横向隔离线。内容超出时靠 overflow 滚动。 */}
+      {/* flex-1：导航整体撑满侧边栏高度，内容超出时靠 overflow 滚动。
+          折叠键固定在顶部品牌行，窗口再矮也不会被滚出可视区。 */}
       <div
         className={cn(
-          "flex min-h-0 flex-1 flex-col overflow-y-auto px-3 py-4 codex:py-0",
+          "flex min-h-0 flex-1 flex-col overflow-y-auto px-3 py-2 codex:py-0",
           collapsed && "px-1 [scrollbar-gutter:stable_both-edges]",
         )}
       >
@@ -255,24 +252,6 @@ export function Sidebar(): React.JSX.Element {
             </NavGroup>
           </>
         )}
-        <button
-          type="button"
-          onClick={() => setCollapsed((c) => !c)}
-          aria-label={collapsed ? t("sidebar.expand") : t("sidebar.collapse")}
-          className={cn(
-            "mt-1 flex w-full items-center gap-3 rounded-md px-2 py-1.5 text-sm text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground codex:hidden",
-            collapsed && "justify-center px-0",
-          )}
-        >
-          {collapsed ? (
-            <ChevronsRight className="h-4 w-4 shrink-0" />
-          ) : (
-            <>
-              <ChevronsLeft className="h-4 w-4 shrink-0" />
-              <span>折叠</span>
-            </>
-          )}
-        </button>
       </div>
       {codex && (
         <div className="shrink-0 border-t border-sidebar-border px-3 py-2">
@@ -300,17 +279,18 @@ function NavGroup(props: {
   children: React.ReactNode;
 }): React.JSX.Element {
   if (props.collapsed) {
-    return <div className="mb-3 border-b border-border pb-3 last:border-b-0">{props.children}</div>;
+    return <div className="mb-3 border-b border-sidebar-border pb-3 last:border-b-0">{props.children}</div>;
   }
+  // 分组标题只是轻量的位置提示：不加字距、不压透明度叠灰，用次要文字色即可
   return (
-    <div className="mb-5 codex:mb-4">
-      <div className="mb-2 flex items-center justify-between px-2.5 codex:mb-1.5">
+    <div className="mb-4 codex:mb-4">
+      <div className="mb-1 flex items-center justify-between px-2.5 codex:mb-1.5">
         <span className="text-2xs font-medium text-muted-foreground">
           {props.title}
         </span>
         {props.action}
       </div>
-      <div className="flex flex-col gap-0.5">{props.children}</div>
+      <div className="flex flex-col gap-px">{props.children}</div>
     </div>
   );
 }
@@ -319,7 +299,7 @@ function NavLink(props: { item: NavItem; collapsed: boolean; disabledReason?: st
   const { item, collapsed, disabledReason } = props;
   const Icon = item.icon;
   const className = cn(
-    "flex min-h-10 items-center gap-3 rounded-lg px-2.5 py-2 text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset codex:min-h-8 codex:gap-2.5 codex:py-1.5 codex:text-xs",
+    "flex min-h-9 items-center gap-3 rounded-lg px-2.5 py-1.5 text-sm transition-colors duration-fast focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset codex:min-h-8 codex:gap-2.5 codex:py-1.5 codex:text-xs",
     collapsed && "justify-center px-0",
   );
   if (disabledReason) {
@@ -345,12 +325,13 @@ function NavLink(props: { item: NavItem; collapsed: boolean; disabledReason?: st
     <Link
       to={item.to}
       params={item.params}
-      // 选中态用主色轻量 tint（浅底胶囊）而非实心主色：侧边栏是常驻区，
-      // 实心靛蓝视觉权重过大，会让主色稀释到每屏多处；
-      // hover 类挂在 inactiveProps 上，避免 hover 灰底盖过选中态的主色 tint
-      activeProps={{ className: "bg-primary/10 text-primary font-medium codex:bg-sidebar-accent codex:text-sidebar-accent-foreground" }}
+      // 选中态（2026-12-01 简约化）：中性浅底 + 正文色，只有图标带主色（Codex 的主色即正文色）。
+      // 侧边栏是常驻区，整块主色底会和播放键、进度条、封面色同时抢眼。
+      // 底色用前景色叠一层薄透明而不是固定色：壁纸半透明侧栏、跟随封面轻染时都贴合。
+      // hover 类挂在 inactiveProps 上，避免 hover 底色盖过选中态
+      activeProps={{ className: "bg-foreground/[0.07] font-medium text-foreground [&>svg]:text-primary codex:bg-sidebar-accent codex:text-sidebar-accent-foreground" }}
       inactiveProps={{
-        className: "text-foreground/80 hover:bg-secondary/60 hover:text-foreground",
+        className: "text-foreground/75 hover:bg-foreground/[0.045] hover:text-foreground",
       }}
       activeOptions={{ exact: item.to === "/" }}
       title={collapsed ? item.label : undefined}

@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
-import { ArrowLeft, Info } from "lucide-react";
+import { Info } from "lucide-react";
+import { BackButton } from "@/components/layout/BackButton";
 import { avatarUrl, displayName, useAuthStore } from "@/stores/auth";
 import { AuthButton, AuthInput, AuthTip, EyeToggle } from "@/components/mine/auth-ui";
 import {
@@ -115,7 +116,7 @@ export function ProfileEditPage(): React.JSX.Element {
   if (done) {
     return (
       <PageShell>
-        <section className="relative overflow-hidden rounded-2xl border border-border bg-card/60 p-5">
+        <section className="rounded-xl border border-border/55 bg-foreground/[0.02] p-5 dark:bg-foreground/[0.035] codex:border-border/60 codex:bg-card">
           <h2 className="text-sm font-semibold">资料已更新</h2>
           <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">
             出于安全考虑，修改资料后需要重新登录（后端会注销当前会话）。
@@ -131,7 +132,7 @@ export function ProfileEditPage(): React.JSX.Element {
   if (!session) {
     return (
       <PageShell>
-        <section className="rounded-2xl border border-border bg-card/60 p-5">
+        <section className="rounded-xl border border-border/55 bg-foreground/[0.02] p-5 dark:bg-foreground/[0.035] codex:border-border/60 codex:bg-card">
           <h2 className="text-sm font-semibold">未登录</h2>
           <p className="mt-1.5 text-xs text-muted-foreground">登录后才能修改个人信息。</p>
           <div className="mt-4">
@@ -146,7 +147,7 @@ export function ProfileEditPage(): React.JSX.Element {
 
   return (
     <PageShell>
-      <section className="relative overflow-hidden rounded-2xl border border-border bg-card/60 p-5">
+      <section className="rounded-xl border border-border/55 bg-foreground/[0.02] p-5 dark:bg-foreground/[0.035] codex:border-border/60 codex:bg-card">
         {/* 头像：选图后 Rust 直传存储端，登记成功立刻更新本地展示 */}
         <div className="flex items-center gap-4">
           <div className="shrink-0 rounded-full ring-1 ring-border">
@@ -254,20 +255,11 @@ export function ProfileEditPage(): React.JSX.Element {
 
 /** 应用内页面外壳：与个人中心同一套标题 + 返回语言 */
 function PageShell(props: { children: React.ReactNode }): React.JSX.Element {
-  const navigate = useNavigate();
   return (
     <div className="h-full min-w-0 overflow-y-auto">
-      <div className="px-6 pb-6 pt-5">
-        <div className="mb-6 flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => void navigate({ to: "/profile" })}
-            aria-label="返回"
-            title="返回"
-            className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
-          >
-            <ArrowLeft className="h-4 w-4" />
-          </button>
+      <div className="mx-auto max-w-3xl px-6 pb-5 pt-3.5">
+        <div className="mb-4 flex items-center gap-2">
+          <BackButton />
           <h1 className="text-xl font-semibold leading-tight tracking-tight">修改个人信息</h1>
         </div>
         {props.children}

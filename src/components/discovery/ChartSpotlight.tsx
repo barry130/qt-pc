@@ -81,8 +81,9 @@ export function useSpotlightColumns(mounted: boolean): {
  * 卡片根节点是 div 而不是 button —— 内部还有「播放」和三条曲目各自可点，
  * button 套 button 是非法 HTML，浏览器会把内层拆出去。
  *
- * 底色是 `bg-card/60` 而不是实底 `bg-card`：浅色主题下 `--card` 就是纯白
- * `oklch(1 0 0)`，实底会把自定义背景图整块盖住（DESIGN §9.8 表面语言）。
+ * 底色用极轻的中性前景微染 `bg-foreground/[0.02]`（深色 `dark:bg-foreground/[0.035]`）
+ * 而不是 `bg-card/60`：主内容画布 `<main>` 已有半透明毛玻璃层，再叠纯白 `--card`
+ * 会在壁纸和彩色皮肤下形成刺眼白块（DESIGN §9.8 表面语言）。
  */
 export function ChartSpotlightCard(props: {
   chart: Chart;
@@ -110,7 +111,7 @@ export function ChartSpotlightCard(props: {
   const isPrograms = chart.contentType === "programs";
 
   return (
-    <div className="group flex flex-col rounded-xl border border-border/60 bg-card/70 p-4 codex:rounded-none codex:border-0 codex:border-t codex:border-border codex:bg-transparent codex:px-0 codex:pt-4">
+    <div className="group flex flex-col rounded-xl border border-border/55 bg-foreground/[0.02] p-4 transition-colors duration-base hover:border-border/80 hover:bg-foreground/[0.045] dark:bg-foreground/[0.035] dark:hover:bg-foreground/[0.06] codex:rounded-none codex:border-0 codex:border-t codex:border-border codex:bg-transparent codex:px-0 codex:pt-4 codex:shadow-none codex:hover:bg-transparent">
       {/* 整条标题行都是「进榜单详情」的命中区：只让标题那几个字可点太小，右侧的
           「共 N 首」看着也是这一条的一部分，点它没反应就是坏的。
           所以整行做成一个按钮、标题退成 span —— 按钮里不能再套按钮。
@@ -131,7 +132,7 @@ export function ChartSpotlightCard(props: {
 
       <div className="flex items-start gap-3">
         <div className="relative h-20 w-20 shrink-0">
-          <div className="group/cover relative h-full w-full overflow-hidden rounded-lg">
+          <div className="group/cover relative h-full w-full overflow-hidden rounded-lg ring-1 ring-inset ring-foreground/[0.06]">
             <button
               type="button"
               onClick={onOpen}
@@ -162,7 +163,7 @@ export function ChartSpotlightCard(props: {
               aria-label={isPrograms ? `浏览榜单节目 ${chart.name}` : `播放榜单 ${chart.name}`}
               className="absolute inset-0 flex items-center justify-center bg-black/40 opacity-0 transition-opacity duration-base group-hover/cover:opacity-100"
             >
-              <span className="flex h-8 w-8 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-lg">
+              <span className="flex h-8 w-8 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-raised">
                 {isPrograms ? <Headphones className="h-4 w-4" /> : <Play className="h-4 w-4 fill-current" />}
               </span>
             </button>
@@ -187,7 +188,7 @@ export function ChartSpotlightCard(props: {
                   type="button"
                   onClick={() => onPlayTrack(t)}
                   title={`${t.title} - ${t.singer}`}
-                  className="flex w-full items-center gap-2 rounded px-1 py-1 text-left transition-colors hover:bg-accent hover:text-accent-foreground"
+                  className="flex w-full items-center gap-2 rounded-md px-1.5 py-1 text-left transition-colors duration-fast hover:bg-secondary/65 hover:text-foreground"
                 >
                   <span className="w-3 shrink-0 text-xs tabular-nums text-muted-foreground">
                     {i + 1}

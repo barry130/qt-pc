@@ -30,6 +30,8 @@ export {
 } from "./hero";
 export { PageHeader, SectionHeader, Card } from "./section";
 export { Skeleton, RowsSkeleton, GridSkeleton } from "./skeleton";
+export { Pagination } from "./pagination";
+export { Tabs } from "./tabs";
 
 /** 既有共享组件（尚未迁到 ui/ 目录，但语义同属本层） */
 export { EmptyState } from "@/components/common/EmptyState";

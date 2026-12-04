@@ -144,7 +144,7 @@ export function Modal(props: {
         aria-modal="true"
         aria-labelledby={props.title !== undefined ? titleId : undefined}
         className={cn(
-          "qt-popup-scroll flex w-full flex-col rounded-2xl border outline-none codex:rounded-xl",
+          "qt-popup-scroll flex w-full flex-col rounded-xl border outline-none",
           props.tone === "glass" && "backdrop-blur-xl",
           TONE_CLASS[props.tone ?? "card"],
           SIZE_CLASS[props.size ?? "sm"],

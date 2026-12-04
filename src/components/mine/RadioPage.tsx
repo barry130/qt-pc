@@ -11,7 +11,7 @@ import { readAccountFmSelection } from "@/lib/account-fm-selection";
 import { usePlayerStore } from "@/stores/player";
 import { useRecommendationSourceStore } from "@/stores/recommendation-source";
 import { RecommendationSourceControl } from "@/components/common/RecommendationSourceControl";
-import { Button, EmptyState, PageHeader, Segmented } from "@/components/ui";
+import { Button, EmptyState, PageHeader, SectionHeader, Segmented } from "@/components/ui";
 import { CollectButton } from "@/components/player/CollectButton";
 import { useT } from "@/lib/i18n";
 import { qtresImageSrc } from "@/lib/lrc";
@@ -32,9 +32,9 @@ const TASTE_OPTIONS: { value: DailyTaste; label: string; title: string }[] = (
 function Cover(props: { track: Track; className: string }): React.JSX.Element {
   const cover = qtresImageSrc(props.track.picUrl);
   return cover ? (
-    <img src={cover} alt="" className={`${props.className} shrink-0 rounded-md object-cover`} loading="lazy" />
+    <img src={cover} alt="" className={`${props.className} shrink-0 rounded-lg object-cover ring-1 ring-inset ring-foreground/[0.06]`} loading="lazy" />
   ) : (
-    <div className={`${props.className} flex shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground`} aria-hidden="true">
+    <div className={`${props.className} flex shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground`} aria-hidden="true">
       <RadioIcon className="h-6 w-6" />
     </div>
   );
@@ -85,7 +85,7 @@ export function RadioPage(): React.JSX.Element {
   return (
     <div className="@container h-full min-w-0 overflow-y-auto px-6 pb-6">
       <PageHeader
-        className="px-0 pb-6"
+        className="px-0 pb-3 pt-3.5"
         title="私人 FM"
         description={accountMode ? "跟随你的平台口味，让喜欢的音乐接着播放。"
           : "从收藏和听歌记录中挑选，熟悉的旋律也能换个听法。"}
@@ -106,8 +106,8 @@ export function RadioPage(): React.JSX.Element {
         </>}
       />
 
-      <details open={!active} className="mb-6 rounded-xl border border-border/70 bg-card/70 px-4 py-3">
-        <summary className="cursor-pointer text-sm text-muted-foreground">{t("tools.fm.sourceAndMode")}</summary>
+      <details open={!active} className="mb-5 border-b border-border/60 pb-4">
+        <summary className="cursor-pointer rounded-md text-xs text-muted-foreground transition-colors duration-fast hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{t("tools.fm.sourceAndMode")}</summary>
         <div className="flex flex-col gap-3 py-3">
           <RecommendationSourceControl feature="fm" value={fmSource}>
             {active && currentAccount ? (
@@ -153,17 +153,18 @@ export function RadioPage(): React.JSX.Element {
       ) : current === undefined ? (
         <EmptyState icon={RadioIcon} title="正在准备推荐" description="歌曲准备好后会显示在这里。" />
       ) : (
-        <>
-          <section data-testid="radio-current" className="flex flex-col items-center gap-6 rounded-xl border border-border/70 bg-card/70 p-6 @[36rem]:flex-row">
-            <Cover track={current} className="h-40 w-40 @[36rem]:h-48 @[36rem]:w-48" />
-            <div className="min-w-0 flex-1">
-              <p className="text-xs text-muted-foreground">{playing ? "正在播放" : "已暂停"}</p>
-              <p className="my-2 break-words text-2xl font-semibold" title={current.title}>{current.title}</p>
-              <p className="truncate text-xs text-muted-foreground" title={current.singer}>{current.singer}{current.album ? ` · ${current.album}` : ""}</p>
-              <div className="mt-6 flex flex-wrap items-center gap-3">
-                <CollectButton track={current} />
-                <Button size="lg" icon={playing ? <Pause /> : <Play />} onClick={() => void toggle()}>{playing ? t("tools.fm.pause") : t("listening.fm.resume")}</Button>
+        <div className="grid gap-5 @[50rem]:grid-cols-[minmax(0,1.3fr)_minmax(17rem,1fr)] @[50rem]:items-stretch">
+          <section data-testid="radio-current" className="flex min-w-0 flex-col items-center gap-5 rounded-xl border border-border/55 bg-foreground/[0.02] p-5 dark:bg-foreground/[0.035] codex:border-border codex:bg-card @[36rem]:flex-row">
+            <Cover track={current} className="h-36 w-36 @[60rem]:h-44 @[60rem]:w-44" />
+            <div className="w-full min-w-0 flex-1">
+              <p className="flex items-center gap-2 text-xs text-muted-foreground"><span aria-hidden className={`h-1.5 w-1.5 rounded-full ${playing ? "bg-primary" : "bg-muted-foreground"}`} />{playing ? "正在播放" : "已暂停"}</p>
+              <h2 className="mb-3 mt-2 break-words text-2xl font-semibold leading-snug tracking-tight" title={current.title}>{current.title}</h2>
+              <p className="truncate text-sm text-muted-foreground" title={current.singer}>{current.singer}</p>
+              {current.album ? <p className="mt-1 truncate text-xs text-muted-foreground" title={current.album}>{current.album}</p> : null}
+              <div className="mt-5 flex flex-wrap items-center gap-2">
+                <Button variant="primary" size="sm" icon={playing ? <Pause /> : <Play />} onClick={() => void toggle()}>{playing ? t("tools.fm.pause") : t("listening.fm.resume")}</Button>
                 <Button variant="outline" size="sm" icon={<SkipForward />} loading={advancing} onClick={() => void next()} title={t("tools.fm.skipHint")}>{t("tools.fm.next")}</Button>
+                <CollectButton track={current} />
               </div>
               <div className="mt-3 flex flex-wrap items-center gap-2">
                 {!accountMode ? (
@@ -175,24 +176,26 @@ export function RadioPage(): React.JSX.Element {
             </div>
           </section>
 
-          <section className="mt-6">
-            <h2 className="mb-2 text-xs font-medium text-muted-foreground">接下来</h2>
+          <section className="min-w-0 rounded-xl border border-border/55 bg-foreground/[0.02] p-5 dark:bg-foreground/[0.035] codex:border-border codex:bg-card">
+            <SectionHeader title="接下来" className="mb-3" />
             {upcoming.length === 0 ? (
               <p className="text-xs text-muted-foreground">{exhausted ? t("tools.fm.exhaustedShort") : loading ? t("listening.fm.preparing") : t("listening.fm.emptyQueue")}</p>
             ) : (
               <ul data-testid="radio-upcoming" className="flex flex-col">
                 {upcoming.map((track, index) => (
-                  <li key={`${track.platform}:${track.id}:${index}`} className="flex items-center gap-3 border-b border-border/50 py-2 last:border-b-0">
+                  <li key={`${track.platform}:${track.id}:${index}`} className="flex items-center gap-3 border-b border-border/40 py-3 last:border-b-0">
                     <span className="w-5 shrink-0 text-right text-xs tabular-nums text-muted-foreground">{index + 1}</span>
                     <Cover track={track} className="h-9 w-9" />
-                    <span className="min-w-0 flex-1 truncate text-sm" title={track.title}>{track.title}</span>
-                    <span className="min-w-0 max-w-[35%] shrink-0 truncate text-xs text-muted-foreground" title={track.singer}>{track.singer}</span>
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-sm" title={track.title}>{track.title}</p>
+                      <p className="mt-1 truncate text-2xs text-muted-foreground" title={track.singer}>{track.singer}</p>
+                    </div>
                   </li>
                 ))}
               </ul>
             )}
           </section>
-        </>
+        </div>
       )}
     </div>
   );

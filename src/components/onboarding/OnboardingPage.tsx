@@ -53,8 +53,8 @@ export function OnboardingPage(): React.JSX.Element {
   };
 
   return (
-    <div className="flex h-full flex-col items-center justify-center overflow-y-auto px-6 py-8">
-      <div className="w-full max-w-md">
+    <div className="flex h-full flex-col overflow-y-auto px-6 py-8">
+      <div className="mx-auto my-auto w-full max-w-md shrink-0">
         <div className="mb-6 flex justify-center gap-1.5">
           {[0, 1, 2].map((i) => (
             <span

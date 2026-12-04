@@ -19,7 +19,7 @@ import { TrackSortSelect } from "@/components/TrackSortSelect";
 import { ErrorRetry, ListLoadProgress, TrackRowsSkeleton } from "./Skeletons";
 
 
-import { DetailHero, EmptyState, HeroCover, HeroEyebrow, HeroMeta, HeroPlayButton } from "@/components/ui";
+import { DetailHero, EmptyState, HeroCover, HeroEyebrow, HeroMeta, HeroPlayButton, HeroTitle } from "@/components/ui";
 /**
  * 每页条数：沿用原实现的 50。
  *
@@ -201,17 +201,17 @@ export function DailyPage(): React.JSX.Element {
         {/* 页内不摆返回键：每日新歌是侧栏一级页面（同级：歌单广场 / 首页），
             不是被推进来的详情页；标题栏里已经有全局返回。所以这里省掉详情页
             那条 `BackButton` 行，hero 直接从封面 + 信息开始。 */}
-        <div className="relative flex gap-5 px-6 pb-6 pt-6">
+        <div className="relative flex gap-4 px-6 pb-3.5 pt-3.5">
           <HeroCover src={coverUrl} fallback="新" size="md" />
 
-          <div className="flex min-w-0 flex-1 flex-col justify-end pb-1">
+          <div className="flex min-w-0 flex-1 flex-col justify-end pb-0.5">
             <HeroEyebrow>{sourceLabel}</HeroEyebrow>
-            <h1 className="mt-1 truncate text-2xl font-bold tracking-tight">每日新歌</h1>
+            <HeroTitle>每日新歌</HeroTitle>
             <HeroMeta>{loading ? "加载中…" : `共 ${songs.length} 首`}</HeroMeta>
-            <p className="mt-2 line-clamp-3 text-xs text-muted-foreground">
+            <p className="mt-1 line-clamp-1 text-xs text-muted-foreground">
               跟随当前音源，切换音源会自动重取
             </p>
-            <div className="mt-3 flex flex-wrap items-center gap-2">
+            <div className="mt-2 flex flex-wrap items-center gap-2">
               <HeroPlayButton disabled={songs.length === 0} onClick={() => void playQueue(sortedSongs, 0)} />
             </div>
           </div>

@@ -18,7 +18,7 @@ import { ErrorRetry, ListLoadProgress, LoadBar, TrackRowsSkeleton } from "./Skel
 import { BackButton } from "@/components/layout/BackButton";
 
 
-import { DetailHero, EmptyState, HeroCover, HeroEyebrow, HeroMeta, HeroPlayButton } from "@/components/ui";
+import { DetailHero, EmptyState, HeroCover, HeroEyebrow, HeroMeta, HeroPlayButton, HeroTitle } from "@/components/ui";
 /**
  * 歌手页（路由 /artist/$platform/$id）。
  *
@@ -174,12 +174,12 @@ function ArtistPageContent({ platform, name, artistId }: {
         {/* 返回键与封面头同一行（用户 2026-11-14）。行保持默认 stretch：
             信息列/右列靠 justify-end 贴底（以下面为基准往上展示），返回键
             self-start 贴顶。 */}
-        <div className="relative flex gap-5 px-6 pb-6 pt-5">
+        <div className="relative flex gap-4 px-6 pb-3.5 pt-3.5">
           <BackButton className="self-start" />
           <HeroCover src={coverUrl} fallback={name} size="md" />
-          <div className="flex min-w-0 flex-1 flex-col justify-end pb-1">
+          <div className="flex min-w-0 flex-1 flex-col justify-end pb-0.5">
             <HeroEyebrow>歌手</HeroEyebrow>
-            <h1 className="mt-1 truncate text-2xl font-bold tracking-tight">{name}</h1>
+            <HeroTitle>{name}</HeroTitle>
             {/* 全量拉取时如实报进度，拉完才说「共 N 首歌」（与详情页同口径） */}
             <HeroMeta live>{loading
                 ? "加载中…"
@@ -188,7 +188,7 @@ function ArtistPageContent({ platform, name, artistId }: {
                   : loadingAll
                     ? `已加载 ${songs.length} 首，正在取完其余…`
                     : `共 ${songs.length} 首歌`}</HeroMeta>
-            <div className="mt-3 flex flex-wrap items-center gap-2">
+            <div className="mt-2 flex flex-wrap items-center gap-2">
               <HeroPlayButton disabled={loading || visibleSongs.length === 0} onClick={() => void playQueue(sortedSongs, 0)} />
             </div>
           </div>

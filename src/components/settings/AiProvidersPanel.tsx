@@ -28,7 +28,7 @@ import type {
 } from "@/types";
 import { errMsg } from "@/lib/utils";
 import { toast, toastError, toastSuccess } from "@/stores/toast";
-import { Button, buttonClass, Modal, Segmented, Switch } from "@/components/ui";
+import { Button, buttonClass, Modal, Segmented, Switch, EmptyState } from "@/components/ui";
 import { Spinner } from "@/components/ui";
 import { useT, type MessageKey } from "@/lib/i18n";
 
@@ -582,10 +582,11 @@ export function AiProvidersPanel(): JSX.Element {
 
         <ul className="flex flex-col overflow-hidden rounded-xl border border-border">
           {filtered.length === 0 ? (
-            <li className="px-3 py-6 text-center text-xs text-muted-foreground">
-              {profiles.length === 0
-                ? tr("settings.ai.emptyProviders")
-                : tr("settings.ai.noMatchProviders")}
+            <li>
+              <EmptyState
+                size="sm"
+                title={profiles.length === 0 ? tr("settings.ai.emptyProviders") : tr("settings.ai.noMatchProviders")}
+              />
             </li>
           ) : (
             filtered.map((profile) => {

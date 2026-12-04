@@ -122,25 +122,30 @@ export function PlaylistsPage(): React.JSX.Element {
 
   return (
     <div className="flex h-full min-w-0 flex-col">
-      <PageHeader title="歌单广场" className="border-b border-border/70">
-        {sorts.length > 1 && (
-          <div className="flex flex-wrap items-center gap-1.5">
-            {sorts.map((s) => (
-              <CategoryChip
-                key={s.id}
-                active={sort === s.id}
-                label={s.name}
-                onClick={() => pickSort(s.id)}
-              />
-            ))}
-          </div>
-        )}
+      <PageHeader
+        title="歌单广场"
+        className="border-b border-border/50"
+        actions={
+          sorts.length > 1 ? (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {sorts.map((s) => (
+                <CategoryChip
+                  key={s.id}
+                  active={sort === s.id}
+                  label={s.name}
+                  onClick={() => pickSort(s.id)}
+                />
+              ))}
+            </div>
+          ) : undefined
+        }
+      >
         {categories.length > 0 && (
           <CategoryFilter categories={categories} category={category} onPick={pick} />
         )}
       </PageHeader>
 
-      <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-6 pt-2">
+      <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-4 pt-2">
         {error ? (
           <ErrorRetry message={`加载失败：${error}`} onRetry={reload} />
         ) : loading ? (
@@ -264,7 +269,7 @@ function CategoryFilter(props: {
           if (closeOnPick) setOpen(false);
         }}
       />
-      {categories.map((c) => (
+      {categories.filter((c) => c.name !== "全部").map((c) => (
         <CategoryChip
           key={c.id}
           active={category === c.id}

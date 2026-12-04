@@ -5,7 +5,7 @@ import { formatTime, qtresImageSrc } from "@/lib/lrc";
 import type { PodcastEpisode, PodcastShow, Track } from "@/types";
 import * as ipc from "@/services/ipc";
 import { usePlayerStore } from "@/stores/player";
-import { Button, EmptyState, Input, PageHeader, Select } from "@/components/ui";
+import { Button, EmptyState, IconButton, Input, PageHeader, Select } from "@/components/ui";
 import { matchesListeningQuery, matchesEpisodeFilter, type EpisodeFilter } from "@/lib/listening-tools";
 import { ListeningBookmarks } from "./ListeningBookmarks";
 import { subscribePodcastProgress } from "@/hooks/usePodcastProgress";
@@ -231,40 +231,42 @@ export function PodcastPage(): React.JSX.Element {
   }
 
   return (
-    <div className="flex h-full min-w-0 flex-col gap-4 overflow-y-auto px-6 pb-6">
+    <div className="@container/podcast flex h-full min-h-0 min-w-0 flex-col px-6 pb-6">
       <PageHeader
-        className="px-0 pb-2"
+        className="px-0 pb-2.5 pt-3.5"
         title="播客"
-        description="订阅 RSS 后可播放、断点续播。播放后点击底部封面，进入字幕阅读，可获取字幕、生成字幕和翻译中文。"
+        description="订阅喜欢的声音，接着上次的位置继续听。"
+        actions={
+          <div className="flex w-80 max-w-full items-center gap-2">
+            <Input
+              value={url}
+              onChange={(e) => setUrl(e.target.value)}
+              placeholder="粘贴 RSS / Atom 订阅地址"
+              aria-label="播客订阅地址"
+              className="min-w-0"
+              onKeyDown={(e) => {
+                if (e.key === "Enter") void subscribe();
+              }}
+            />
+            <Button variant="primary" icon={<Rss className="h-4 w-4" />} onClick={() => void subscribe()} disabled={busy || !url.trim()}>
+              订阅
+            </Button>
+          </div>
+        }
       />
-      {currentTrack?.platform === PODCAST_PLATFORM && <div className="flex items-center gap-3">
-        <span className="truncate text-sm text-muted-foreground">{tr("tools.podcast.nowListening", { title: currentTrack.title })}</span>
+      {currentTrack?.platform === PODCAST_PLATFORM && <div className="mb-4 flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 rounded-lg bg-secondary/60 px-3 py-2">
+        <span className="min-w-0 flex-1 truncate text-xs text-foreground">{tr("tools.podcast.nowListening", { title: currentTrack.title })}</span>
         <ListeningBookmarks audioUrl={currentTrack.id} />
+        <span className="text-2xs text-muted-foreground">点击底部封面，查看字幕与翻译</span>
       </div>}
 
-      <div className="flex items-center gap-2">
-        <Input
-          value={url}
-          onChange={(e) => setUrl(e.target.value)}
-          placeholder="粘贴 RSS / Atom 订阅地址（https://…）"
-          aria-label="播客订阅地址"
-          onKeyDown={(e) => {
-            if (e.key === "Enter") void subscribe();
-          }}
-        />
-        <Button onClick={() => void subscribe()} disabled={busy || !url.trim()}>
-          <Rss className="mr-1 h-4 w-4" />
-          订阅
-        </Button>
-      </div>
-
       {error ? (
-        <p role="alert" className="text-xs text-destructive">
+        <p role="alert" className="mb-3 shrink-0 text-xs text-destructive">
           {error}
         </p>
       ) : null}
       {notice ? (
-        <p role="status" className="text-xs text-muted-foreground">
+        <p role="status" className="mb-3 shrink-0 text-xs text-muted-foreground">
           {notice}
         </p>
       ) : null}
@@ -275,79 +277,75 @@ export function PodcastPage(): React.JSX.Element {
           description="在上面粘贴一个 RSS 地址就能开始听。"
         />
       ) : (
-        <div className="flex min-h-0 flex-1 gap-4">
-          <ul
-            data-testid="podcast-shows"
-            className="w-64 shrink-0 space-y-1 overflow-y-auto pr-1"
-          >
-            {shows.map((show) => {
-              const active = show.id === selectedId;
-              const cover = qtresImageSrc(show.image);
-              return (
-                <li key={show.id}>
-                  <div
-                    className={`flex items-center gap-2 rounded-md px-2 py-2 ${
-                      active ? "bg-accent" : "hover:bg-accent/50"
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => setSelectedId(show.id)}
-                      className="flex min-w-0 flex-1 items-center gap-2 text-left"
-                      aria-current={active ? "true" : undefined}
+        <div className="grid min-h-0 flex-1 grid-rows-[auto_minmax(0,1fr)] gap-5 @min-[48rem]/podcast:grid-cols-[13.5rem_minmax(0,1fr)] @min-[48rem]/podcast:grid-rows-[minmax(0,1fr)]">
+          <aside className="flex min-h-0 min-w-0 flex-col border-b border-border/60 pb-3 @min-[48rem]/podcast:border-b-0 @min-[48rem]/podcast:border-r @min-[48rem]/podcast:pb-0 @min-[48rem]/podcast:pr-4">
+            <h2 className="mb-3 flex items-center justify-between text-xs font-medium text-muted-foreground">
+              我的订阅 <span className="tabular-nums">{shows.length}</span>
+            </h2>
+            <ul
+              data-testid="podcast-shows"
+              className="flex min-h-0 gap-1 overflow-x-auto pb-1 @min-[48rem]/podcast:flex-col @min-[48rem]/podcast:overflow-y-auto @min-[48rem]/podcast:pb-0"
+            >
+              {shows.map((show) => {
+                const active = show.id === selectedId;
+                const cover = qtresImageSrc(show.image);
+                return (
+                  <li key={show.id} className="w-52 shrink-0 @min-[48rem]/podcast:w-auto">
+                    <div
+                      className={`rounded-lg transition-colors duration-fast ${
+                        active ? "bg-secondary" : "hover:bg-secondary/60"
+                      }`}
                     >
-                      {cover ? (
-                        <img
-                          src={cover}
-                          alt=""
-                          loading="lazy"
-                          className="h-9 w-9 shrink-0 rounded object-cover"
-                        />
-                      ) : (
-                        <span
-                          className="flex h-9 w-9 shrink-0 items-center justify-center rounded bg-muted text-muted-foreground"
-                          aria-hidden="true"
-                        >
-                          <Mic className="h-4 w-4" />
+                      <button
+                        type="button"
+                        onClick={() => setSelectedId(show.id)}
+                        className="flex w-full min-w-0 items-center gap-3 rounded-lg p-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                        aria-current={active ? "true" : undefined}
+                      >
+                        {cover ? (
+                          <img
+                            src={cover}
+                            alt=""
+                            loading="lazy"
+                            className="h-11 w-11 shrink-0 rounded-lg object-cover"
+                          />
+                        ) : (
+                          <span
+                            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground"
+                            aria-hidden="true"
+                          >
+                            <Mic className="h-4 w-4" />
+                          </span>
+                        )}
+                        <span className="min-w-0">
+                          <span className="block truncate text-sm font-medium">{show.title}</span>
+                          <span className="mt-1 block truncate text-2xs text-muted-foreground">
+                            {show.author || "未知作者"} · {show.episodeCount} 集
+                          </span>
                         </span>
-                      )}
-                      <span className="min-w-0">
-                        <span className="block truncate text-sm">{show.title}</span>
-                        <span className="block truncate text-xs text-muted-foreground">
-                          {show.author || "未知作者"} · {show.episodeCount} 集
-                        </span>
-                      </span>
-                    </button>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      aria-label={`刷新「${show.title}」`}
-                      disabled={busy}
-                      onClick={() => void refresh(show)}
-                    >
-                      <RefreshCw className="h-3.5 w-3.5" />
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      aria-label={`取消订阅「${show.title}」`}
-                      disabled={busy}
-                      onClick={() => void remove(show)}
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </Button>
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
+                      </button>
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          </aside>
 
-          <div className="min-w-0 flex-1 overflow-y-auto">
+          <div className="min-h-0 min-w-0 overflow-y-auto">
             {selected ? (
-              <div className="mb-3 flex flex-col gap-1">
-                <h2 className="text-base font-medium">{selected.title}</h2>
+              <div className="mb-5 border-b border-border/60 pb-5">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <h2 className="break-words text-xl font-semibold tracking-tight">{selected.title}</h2>
+                    <p className="mt-1 text-xs text-muted-foreground">{selected.author || "未知作者"} · {selected.episodeCount} 集</p>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1">
+                    <IconButton size="lg" label={`刷新「${selected.title}」`} disabled={busy} onClick={() => void refresh(selected)}><RefreshCw /></IconButton>
+                    <IconButton size="lg" danger label={`取消订阅「${selected.title}」`} disabled={busy} onClick={() => void remove(selected)}><Trash2 /></IconButton>
+                  </div>
+                </div>
                 {selected.description ? (
-                  <p className="line-clamp-2 text-xs text-muted-foreground">
+                  <p className="mt-3 line-clamp-2 max-w-prose text-xs leading-relaxed text-muted-foreground">
                     {selected.description}
                   </p>
                 ) : null}
@@ -355,40 +353,42 @@ export function PodcastPage(): React.JSX.Element {
             ) : null}
 
             {selected && <div className="mb-3 flex flex-wrap items-center gap-2">
-              <Input aria-label={tr("tools.podcast.searchLabel")} placeholder={tr("tools.podcast.searchPlaceholder")} type="search" value={query} className="min-w-40 flex-1" onChange={(e) => setQuery(e.target.value)} />
+              <Input aria-label={tr("tools.podcast.searchLabel")} placeholder={tr("tools.podcast.searchPlaceholder")} type="search" value={query} className="min-w-40 flex-1 basis-40" onChange={(e) => setQuery(e.target.value)} />
               <Select aria-label={tr("tools.podcast.filterLabel")} value={filter} wrapperClassName="w-28" onChange={(e) => setFilter(e.target.value as EpisodeFilter)}>
                 <option value="all">{tr("tools.podcast.filterAll")}</option><option value="unfinished">{tr("tools.podcast.filterUnfinished")}</option>
                 <option value="progress">{tr("tools.podcast.filterProgress")}</option><option value="played">{tr("tools.podcast.filterPlayed")}</option>
               </Select>
               <Button size="sm" variant="outline" onClick={() => setOldestFirst(!oldestFirst)}>{oldestFirst ? tr("tools.podcast.oldestFirst") : tr("tools.podcast.newestFirst")}</Button>
-              <span className="text-xs text-muted-foreground">{tr("tools.podcast.count", { visible: visibleEpisodes.length, total: episodes.length })}</span>
+              <span className="ml-auto text-2xs tabular-nums text-muted-foreground">{tr("tools.podcast.count", { visible: visibleEpisodes.length, total: episodes.length })}</span>
             </div>}
             {episodesLoading ? <p className="text-xs text-muted-foreground">{tr("tools.podcast.loading")}</p> : episodes.length === 0 ? (
               <p className="text-xs text-muted-foreground">这个订阅里还没有单集。</p>
             ) : visibleEpisodes.length === 0 ? (
               <p className="text-xs text-muted-foreground">{tr("tools.podcast.noMatch")}</p>
             ) : (
-              <ul data-testid="podcast-episodes" className="space-y-1">
+              <ul data-testid="podcast-episodes" className="space-y-0.5">
                 {visibleEpisodes.map((episode) => {
                   const isCurrent = playingEpisode?.id === episode.id;
                   return (
                     <li
                       key={episode.id}
-                      className={`flex items-center gap-3 rounded-md px-2 py-2 ${
-                        isCurrent ? "bg-accent" : "hover:bg-accent/50"
+                      aria-current={isCurrent ? "true" : undefined}
+                      className={`flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border-b border-border/40 px-3 py-3 transition-colors duration-fast last:border-b-0 ${
+                        isCurrent ? "bg-secondary" : "hover:bg-secondary/50"
                       }`}
                     >
                       <Button
                         variant="ghost"
                         size="sm"
+                        className="h-8 w-8 rounded-full bg-secondary p-0 text-foreground"
                         aria-label={isCurrent && status === "playing" ? tr("tools.podcast.pauseEpisode", { title: episode.title }) : tr("tools.podcast.playEpisode", { title: episode.title })}
                         onClick={() => void play(episode)}
                       >
                         {isCurrent && status === "playing" ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
                       </Button>
-                      <div className="min-w-0 flex-1">
-                        <p className="truncate text-sm">{episode.title}</p>
-                        <p className="truncate text-xs text-muted-foreground">
+                      <div className="min-w-0 flex-1 basis-40">
+                        <p className="truncate text-sm font-medium" title={episode.title}>{episode.title}</p>
+                        <p className="mt-1 truncate text-2xs text-muted-foreground">
                           {formatDay(episode.publishedAt)}
                           {episode.durationMs > 0
                             ? ` · ${formatTime(episode.durationMs)}`

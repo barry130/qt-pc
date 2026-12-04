@@ -394,7 +394,7 @@ export function SourcePackageSection(): React.JSX.Element {
         {packs.length === 0 ? (
           <span className="text-xs text-muted-foreground">{tr("settings.sourcePackage.noPacks")}</span>
         ) : (
-          <div className="@container divide-y divide-border/70 rounded-lg border border-border/70 bg-card/65 px-3">
+          <div className="@container divide-y divide-border/55 rounded-xl border border-border/55 bg-foreground/[0.02] px-3 dark:bg-foreground/[0.035] codex:rounded-lg codex:border-border/70 codex:bg-card">
             {(["meta", "play"] as const).map((kind) => {
               const isMeta = kind === "meta";
               const groupPacks = isMeta ? metaPacks : playPacks;

@@ -24,8 +24,14 @@ export function BroadcastBar(): React.JSX.Element {
   const codex = useAppearanceStore((state) => state.preference.uiTheme === "codex");
   const pathname = useLocation().pathname;
   const compactLayout = codex && !isPlaybackPage(pathname);
+  // 默认主题非播放页：与 PlayerBar 同一套播放坞外观（外框底部的圆角条）
+  const docked = !codex && !isPlaybackPage(pathname);
   return (
-    <div className={cn("relative z-20 flex h-20 shrink-0 items-center gap-4 border-t border-border/70 bg-background px-6", compactLayout && "h-auto min-h-20 flex-wrap gap-3 py-3")}>
+    <div className={cn(
+      "relative z-20 flex h-20 shrink-0 items-center gap-4",
+      docked ? "h-[74px] w-full rounded-xl border border-border/45 bg-card/75 px-4 shadow-[0_4px_20px_-6px_rgba(0,0,0,0.12),inset_0_1px_0_rgba(255,255,255,0.4)] backdrop-blur-xl dark:shadow-[0_6px_24px_-8px_rgba(0,0,0,0.45),inset_0_1px_0_rgba(255,255,255,0.06)]" : "border-t border-border/70 bg-background px-6",
+      compactLayout && "h-auto min-h-20 flex-wrap gap-3 py-3",
+    )}>
       <button type="button" className="flex min-w-0 flex-1 items-center gap-3 rounded-md text-left focus-visible:ring-2 focus-visible:ring-ring" aria-label={t("listening.live.open")} onClick={() => void navigate({ to: "/broadcast/playing" })}>
         <span className={cn("flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-muted", compactLayout && "h-11 w-11")}>
           {cover ? <img src={cover} alt="" className="h-full w-full object-contain" /> : <Antenna className="h-6 w-6 text-primary" />}

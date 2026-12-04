@@ -15,7 +15,7 @@ export function PageContainer(props: {
     )}>
       <PageHeader title={props.title} className={props.headerLayout === "side" ? "col-span-2" : undefined} />
       {props.stickyHeader != null && (
-        <div className={cn("shrink-0 px-6", props.headerLayout === "side" && "@min-[42rem]/workspace:col-start-1 @min-[42rem]/workspace:row-start-2 @min-[42rem]/workspace:mb-6 @min-[42rem]/workspace:min-h-0 @min-[42rem]/workspace:overflow-y-auto @min-[42rem]/workspace:border-r @min-[42rem]/workspace:border-border @min-[42rem]/workspace:pr-3")}>{props.stickyHeader}</div>
+        <div className={cn("shrink-0 px-6", props.headerLayout === "side" && "@min-[42rem]/workspace:col-start-1 @min-[42rem]/workspace:row-start-2 @min-[42rem]/workspace:mb-6 @min-[42rem]/workspace:min-h-0 @min-[42rem]/workspace:overflow-y-auto @min-[42rem]/workspace:border-r @min-[42rem]/workspace:border-border/60 @min-[42rem]/workspace:pr-3")}>{props.stickyHeader}</div>
       )}
       {/* scrollbar-gutter 由 index.css 统一给所有纵向滚动容器加，这里不再单独写 */}
       <div className={cn("min-h-0 min-w-0 flex-1 overflow-y-auto px-6 pb-5", props.stickyHeader != null ? "pt-1" : "pt-2", props.headerLayout === "side" && "@min-[42rem]/workspace:col-start-2 @min-[42rem]/workspace:row-start-2 @min-[42rem]/workspace:pt-0")}>{props.children}</div>

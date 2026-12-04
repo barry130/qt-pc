@@ -48,7 +48,7 @@ function CoverCardInner<T>(props: CoverCardProps<T>): React.JSX.Element {
         layout === "row" ? "w-32 shrink-0 snap-start" : "w-full",
       )}
     >
-      <div className="relative aspect-square w-full overflow-hidden rounded-lg ring-1 ring-inset ring-foreground/5">
+      <div className="relative aspect-square w-full overflow-hidden rounded-xl ring-1 ring-inset ring-foreground/[0.06]">
         {cover && !loadFailed ? (
           <img
             src={cover}
@@ -67,8 +67,8 @@ function CoverCardInner<T>(props: CoverCardProps<T>): React.JSX.Element {
           </div>
         )}
         {/* 悬停：渐变遮罩 + 播放按钮 */}
-        <div className="absolute inset-0 flex items-end justify-end bg-gradient-to-t from-black/45 via-transparent to-transparent p-3 opacity-0 transition-opacity duration-base group-hover:opacity-100">
-          <span className="flex h-10 w-10 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-surface transition-transform duration-base motion-safe:translate-y-1 motion-safe:group-hover:translate-y-0">
+        <div className="absolute inset-0 flex items-end justify-end bg-gradient-to-t from-black/50 via-black/10 to-transparent p-3 opacity-0 transition-opacity duration-base group-hover:opacity-100">
+          <span className="flex h-10 w-10 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-raised transition-transform duration-base motion-safe:translate-y-1 motion-safe:group-hover:translate-y-0">
             <Play className="h-4 w-4 fill-current" />
           </span>
         </div>
@@ -77,7 +77,7 @@ function CoverCardInner<T>(props: CoverCardProps<T>): React.JSX.Element {
           两行卡片同宽同构却差 2px 字号会被看成没对齐的 bug */}
       <div
         className={cn(
-          "mt-2.5 truncate font-medium leading-relaxed",
+          "mt-2.5 truncate font-medium leading-relaxed text-foreground/95 transition-colors duration-fast group-hover:text-foreground",
           layout === "row" ? "text-xs" : "text-sm",
         )}
       >
@@ -155,7 +155,7 @@ export function SectionTitle(props: {
 }): React.JSX.Element {
   return (
     <div className="mb-4 flex items-center justify-between gap-4">
-      <h2 className="min-w-0 text-lg font-semibold tracking-tight">{props.title}</h2>
+      <h2 className="min-w-0 text-lg font-semibold tracking-tight text-foreground/95">{props.title}</h2>
       {props.action}
     </div>
   );

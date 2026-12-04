@@ -29,7 +29,7 @@ type EmptyStateProps = {
   /** 错误态用 destructive 着色（与「空」区分开）。 */
   tone?: "muted" | "destructive";
   /** 传 "status" 让读屏播报（筛选后结果数变化时有用）。 */
-  role?: "status";
+  role?: "status" | "alert";
   className?: string;
 };
 

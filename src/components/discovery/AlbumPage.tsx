@@ -17,7 +17,7 @@ import { ErrorRetry, ListLoadProgress, TrackRowsSkeleton } from "./Skeletons";
 import { BackButton } from "@/components/layout/BackButton";
 
 
-import { DetailHero, EmptyState, HeroCover, HeroEyebrow, HeroMeta, HeroPlayButton } from "@/components/ui";
+import { DetailHero, EmptyState, HeroCover, HeroEyebrow, HeroMeta, HeroPlayButton, HeroTitle } from "@/components/ui";
 /**
  * 专辑页（路由 /album/$platform/$id）。
  *
@@ -205,19 +205,19 @@ function AlbumPageContent({
         {/* 返回键与封面头同一行（用户 2026-11-14）。行保持默认 stretch：
             信息列靠 justify-end 贴底（以下面为基准往上展示），返回键
             self-start 贴顶。 */}
-        <div className="relative flex gap-5 px-6 pb-6 pt-5">
+        <div className="relative flex gap-4 px-6 pb-3.5 pt-3.5">
           <BackButton className="self-start" />
           <HeroCover src={coverUrl} fallback={title} size="md" />
-          <div className="flex min-w-0 flex-1 flex-col justify-end pb-1">
+          <div className="flex min-w-0 flex-1 flex-col justify-end pb-0.5">
             <HeroEyebrow>专辑</HeroEyebrow>
-            <h1 className="mt-1 truncate text-2xl font-bold tracking-tight">{title}</h1>
+            <HeroTitle>{title}</HeroTitle>
             <HeroMeta live>{loading
                 ? "加载中…"
                 : query.trim()
                   ? `显示 ${visibleSongs.length} / ${songs.length} 首`
                   : `${songs.length} 首歌曲${finished ? "" : "，正在取完其余…"}`}</HeroMeta>
             {songs.length > 0 && (
-              <div className="mt-3">
+              <div className="mt-2">
                 <HeroPlayButton disabled={loading || visibleSongs.length === 0} onClick={() => void playQueue(sortedSongs, 0)} />
               </div>
             )}

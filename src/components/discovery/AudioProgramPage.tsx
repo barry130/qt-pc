@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useState } from "react";
-import { Play, Headphones } from "lucide-react";
+import { Play } from "lucide-react";
 import type { SourceId, Track } from "@/types";
 import * as sourceApi from "@/source-scripts";
 import { usePlayerStore } from "@/stores/player";
@@ -9,7 +9,7 @@ import { ErrorRetry, ListLoadProgress, TrackRowsSkeleton } from "./Skeletons";
 import { qtresCoverUrl } from "@/lib/lrc";
 import { usePagedList, type PageResult } from "@/hooks/usePagedList";
 
-import { EmptyState } from "@/components/ui";
+import { DetailHero, EmptyState, HeroCover, HeroEyebrow, HeroTitle, IconButton, Input } from "@/components/ui";
 /** 有声节目详情：章节是普通 Track，可沿用播放器、下载、收藏和批量操作。 */
 export function AudioProgramPage(props: { platform: SourceId; id: string }): React.JSX.Element {
   const { platform, id } = props;
@@ -48,21 +48,19 @@ export function AudioProgramPage(props: { platform: SourceId; id: string }): Rea
 
   return (
     <div className="flex h-full min-w-0 flex-col">
-      <header className="relative shrink-0 border-b border-border">
+      <DetailHero coverUrl={cover}>
         {/* 返回键与封面头同一行（用户 2026-11-14）。行保持默认 stretch：
             信息列 self-end 贴底（以下面为基准往上展示），返回键 self-start 贴顶。 */}
-        <div className="flex gap-5 px-6 pb-6 pt-5">
+        <div className="relative flex gap-4 px-6 pb-3.5 pt-3.5">
           <BackButton className="self-start" />
-          <div className="h-36 w-36 shrink-0 overflow-hidden rounded-2xl bg-secondary shadow-surface ring-1 ring-border">
-            {cover ? <img src={cover} alt="" className="h-full w-full object-cover" /> : <div className="flex h-full items-center justify-center text-muted-foreground/50"><Headphones className="h-10 w-10" /></div>}
-          </div>
+          <HeroCover src={cover} fallback={meta.name} />
           <div className="min-w-0 flex-1 self-end pb-1">
-            <p className="text-2xs font-medium uppercase tracking-[0.2em] text-muted-foreground">有声节目</p>
-            <h1 className="mt-1 truncate text-2xl font-bold tracking-tight">{meta.name}</h1>
+            <HeroEyebrow>有声节目</HeroEyebrow>
+            <HeroTitle>{meta.name}</HeroTitle>
             {meta.artist ? <p className="mt-1 truncate text-xs text-muted-foreground">{meta.artist}</p> : null}
             {meta.description ? <p className="mt-2 line-clamp-2 text-xs text-muted-foreground">{meta.description}</p> : null}
             <div className="mt-3 flex items-center gap-2">
-              <button type="button" disabled={loading || visibleTracks.length === 0} onClick={() => void playQueue(visibleTracks, 0)} className="flex h-9 w-9 items-center justify-center rounded-lg bg-primary text-primary-foreground shadow-lg shadow-primary/25 disabled:opacity-50" aria-label={query.trim() ? "播放搜索到的章节" : "播放全部章节"}><Play className="h-4 w-4 fill-current" /></button>
+              <IconButton variant="primary" size="lg" disabled={loading || visibleTracks.length === 0} onClick={() => void playQueue(visibleTracks, 0)} label={query.trim() ? "播放搜索到的章节" : "播放全部章节"}><Play className="h-4 w-4 fill-current" /></IconButton>
               {/* 搜索在已加载的章节里过滤；全量拉完之前要说清「正在取完其余」，
                   不能让人以为整本只剩这么多集。 */}
               <span className="text-xs text-muted-foreground">
@@ -75,10 +73,10 @@ export function AudioProgramPage(props: { platform: SourceId; id: string }): Rea
             </div>
           </div>
           <div className="flex shrink-0 items-end pb-1">
-            {tracks.length > 0 ? <input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="章节内搜索" aria-label="章节内搜索" className="h-8 w-40 rounded-lg border border-input bg-background/80 px-2 text-xs outline-none focus:ring-1 focus:ring-ring" /> : null}
+            {tracks.length > 0 ? <Input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="章节内搜索" aria-label="章节内搜索" className="w-40" /> : null}
           </div>
         </div>
-      </header>
+      </DetailHero>
       <div className="min-h-0 flex-1 overflow-y-auto">
         {error ? <ErrorRetry message={`加载失败：${error}`} onRetry={reload} /> : null}
         {!error && loading ? <TrackRowsSkeleton rows={8} /> : null}

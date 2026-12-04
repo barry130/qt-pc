@@ -15,40 +15,43 @@
 /*
  * shadcn 标准令牌名，通过 @theme inline 桥接 Tailwind。
  * 品牌主色：浅色 #4f46e5（靛蓝 600），深色 #6366f1（靛蓝 500，白字对比 ≥4.5:1）。
- * 中性色整体从中性微红（hue 15）转到冷灰（hue 260），与靛蓝主色同族。
+ * 中性色（2026-12-01 简约化）：底色、卡片、描边一律近无彩（oklch 色度 ≤0.008），
+ * 主色只留给播放进度、当前导航图标、开关与主操作，不再给大面积表面染色。
  * 注意：运行时 skins.ts 会覆盖 --primary/--background/--sidebar，
  * 这里的值是首帧回退，必须与默认皮肤保持一致，避免启动闪色。
  * 禁止自定义组件类（.glass 等），全部使用 Tailwind 原子类。
  */
 :root {
-  --radius: 0.75rem;
-  --background: oklch(0.99 0.003 260);
-  --foreground: oklch(0.2 0.02 265);
+  /* 圆角收紧一档（0.75 → 0.625rem）：rounded-xl 从 16px 降到 14px，卡片不再显得鼓胀 */
+  --radius: 0.625rem;
+  --background: #ffffff;
+  --foreground: oklch(0.21 0.006 270);
   --card: oklch(1 0 0);
-  --card-foreground: oklch(0.2 0.02 265);
+  --card-foreground: oklch(0.21 0.006 270);
   --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.2 0.02 265);
+  --popover-foreground: oklch(0.21 0.006 270);
   --primary: #4f46e5;
-  --primary-foreground: oklch(0.99 0.003 260);
-  --secondary: oklch(0.955 0.007 260);
-  --secondary-foreground: oklch(0.25 0.02 265);
-  --muted: oklch(0.955 0.007 260);
-  --muted-foreground: oklch(0.5 0.02 265);
-  --accent: oklch(0.955 0.007 260);
-  --accent-foreground: oklch(0.25 0.02 265);
+  --primary-foreground: #ffffff;
+  /* 表面层级：运行时由 skins.ts surfaceTokens() 按皮肤底色派生，这里是默认皮肤的首帧回退 */
+  --secondary: #f5f5f5;
+  --secondary-foreground: oklch(0.27 0.006 270);
+  --muted: #f6f6f6;
+  --muted-foreground: oklch(0.52 0.008 270);
+  --accent: #f0f0f0;
+  --accent-foreground: oklch(0.27 0.006 270);
   --destructive: oklch(0.58 0.22 27);
   /* 成功色（Toast / 收藏回执用）：浅色用 green-600，白底对比够；深色提亮到 green-500 */
   --success: #16a34a;
-  --border: oklch(0.915 0.008 260);
-  --input: oklch(0.915 0.008 260);
+  --border: #ebebec;
+  --input: #e1e1e1;
   --ring: #4f46e5;
-  --sidebar: oklch(0.972 0.006 260);
-  --sidebar-foreground: oklch(0.2 0.02 265);
+  --sidebar: #f7f7f8;
+  --sidebar-foreground: oklch(0.21 0.006 270);
   --sidebar-primary: #4f46e5;
-  --sidebar-primary-foreground: oklch(0.99 0.003 260);
-  --sidebar-accent: oklch(0.945 0.009 260);
-  --sidebar-accent-foreground: oklch(0.25 0.02 265);
-  --sidebar-border: oklch(0.915 0.008 260);
+  --sidebar-primary-foreground: #ffffff;
+  --sidebar-accent: #ebebec;
+  --sidebar-accent-foreground: oklch(0.27 0.006 270);
+  --sidebar-border: #e6e6e7;
   --sidebar-ring: #4f46e5;
   /* 标题栏 / 侧边栏底色。默认等同 --sidebar（首帧回退）；
      设了背景图时由 useAppearanceEffect 覆写成带 alpha 的版本，让壁纸透出。 */
@@ -63,7 +66,7 @@
    * 按主题分两份存：切主题只换读哪一份，不用回 JS 重算。
    */
   --lyric-highlight: var(--lyric-hl-light, var(--primary));
-  --lyric-inactive: oklch(0.55 0.02 265);
+  --lyric-inactive: oklch(0.56 0.008 270);
   /*
    * 动效令牌：时长三档 + 两条缓动。组件里统一用
    * `duration-[var(--motion-fast|base|slow)]` / `ease-[var(--motion-ease-*)]`，
@@ -74,47 +77,62 @@
   --motion-slow: 300ms;
   --motion-ease-out-expo: cubic-bezier(0.21, 1.02, 0.73, 1);
   --motion-ease-out-soft: cubic-bezier(0.32, 0.72, 0, 1);
-  --elevation-surface: 0 1px 2px color-mix(in oklab, var(--foreground) 8%, transparent);
+  /* 浅色阴影 2026-12-01 再减一档：卡片靠描边分层，阴影只做「浮起」的暗示 */
+  --elevation-surface: 0 1px 2px color-mix(in oklab, var(--foreground) 6%, transparent);
   --elevation-raised:
-    0 10px 26px -12px color-mix(in oklab, var(--foreground) 26%, transparent),
-    0 2px 6px -3px color-mix(in oklab, var(--foreground) 14%, transparent);
+    0 10px 26px -12px color-mix(in oklab, var(--foreground) 20%, transparent),
+    0 2px 6px -3px color-mix(in oklab, var(--foreground) 10%, transparent);
   --elevation-overlay:
-    0 28px 64px -22px color-mix(in oklab, var(--foreground) 38%, transparent),
-    0 8px 20px -10px color-mix(in oklab, var(--foreground) 20%, transparent);
+    0 28px 64px -22px color-mix(in oklab, var(--foreground) 30%, transparent),
+    0 8px 20px -10px color-mix(in oklab, var(--foreground) 14%, transparent);
 }
 
 .dark {
-  /* 深色家族：靛蓝黑（与默认皮肤 bgDark #0f0f23 同族），卡片逐级抬升 */
-  --background: #0f0f23;
-  --foreground: #f8fafc;
-  --card: #1b1b30;
-  --card-foreground: #f8fafc;
-  --popover: #1b1b30;
-  --popover-foreground: #f8fafc;
+  /*
+   * 深色家族（2026-12-01 改为中性石墨）。原先卡片与描边写死靛蓝黑（#1b1b30 / #2a2a45），
+   * 换成樱花、暖阳这类暖色皮肤后，底色是暖的、卡片还是蓝紫的，看着不是同一套。
+   * 运行时由 useAppearanceEffect 按当前皮肤底色调 skins.ts 的 surfaceTokens() 派生
+   * 整套表面色（卡片 / 弹层 / 次级 / 描边…）写到根节点上；这里只是默认皮肤
+   * （底色 #161618、侧栏 #121214）的首帧回退值，必须与 surfaceTokens 的输出一致。
+   */
+  --background: #161618;
+  --foreground: #f4f4f5;
+  --card: #202022;
+  --card-foreground: #f4f4f5;
+  --popover: #262628;
+  --popover-foreground: #f4f4f5;
   --primary: #6366f1;
   --primary-foreground: #ffffff;
-  --secondary: #26263e;
-  --secondary-foreground: #e2e8f0;
-  --muted: #232338;
-  --muted-foreground: #94a3b8;
-  --accent: #26263e;
-  --accent-foreground: #f8fafc;
+  --secondary: #29292a;
+  --secondary-foreground: #e4e4e7;
+  --muted: #232325;
+  --muted-foreground: #a1a1aa;
+  --accent: #2d2d2f;
+  --accent-foreground: #f4f4f5;
   --destructive: #ef4444;
   --success: #22c55e;
-  --border: #2a2a45;
-  --input: #2a2a45;
+  --border: #2b2b2d;
+  --input: #343436;
   --ring: #6366f1;
-  --sidebar: #14142b;
-  --sidebar-foreground: #f8fafc;
+  --sidebar: #121214;
+  --sidebar-foreground: #f4f4f5;
   --sidebar-primary: #6366f1;
   --sidebar-primary-foreground: #ffffff;
-  --sidebar-accent: #1e1e36;
-  --sidebar-accent-foreground: #f8fafc;
-  --sidebar-border: #23233c;
+  --sidebar-accent: #232324;
+  --sidebar-accent-foreground: #f4f4f5;
+  --sidebar-border: #232324;
   --sidebar-ring: #6366f1;
   /* 歌词高亮用亮一档的 indigo-400，深底上才够跳（跟随封面时同上，读深色那份） */
   --lyric-highlight: var(--lyric-hl-dark, #818cf8);
-  --lyric-inactive: #64748b;
+  --lyric-inactive: #71717a;
+  /* 深底上的阴影用纯黑：从 --foreground（近白）派生会变成一圈发灰的光晕 */
+  --elevation-surface: 0 1px 2px rgb(0 0 0 / 30%);
+  --elevation-raised:
+    0 12px 28px -12px rgb(0 0 0 / 60%),
+    0 2px 6px -2px rgb(0 0 0 / 40%);
+  --elevation-overlay:
+    0 28px 64px -20px rgb(0 0 0 / 70%),
+    0 8px 20px -8px rgb(0 0 0 / 45%);
 }
 
 :root[data-ui-theme="codex"] {
@@ -284,8 +302,10 @@
     color: var(--foreground);
     /* 浅色模式下细字重更清晰锐利（Windows ClearType 偏灰时改善明显） */
     -webkit-font-smoothing: antialiased;
+    /* 正文用 Segoe UI Variable 的 Text 光学尺寸：Display 是为 20px 以上标题调的，
+       14px 正文下字距偏紧 */
     font-family:
-      "Segoe UI Variable Display",
+      "Segoe UI Variable Text",
       "Segoe UI",
       "MiSans",
       "HarmonyOS Sans SC",

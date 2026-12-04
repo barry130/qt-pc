@@ -265,12 +265,12 @@ export function DownloadsPage(): React.JSX.Element {
         title="下载管理"
         className="border-b border-border/70"
         description={<>
-          <span className="block truncate">
-            {dir ? `保存位置：${dir}（在 设置 · 下载 中修改）` : "在歌曲列表里点「下载」即可加入队列"}
+          <span className="block truncate" title={dir || undefined}>
+            {dir ? `保存至 ${dir}` : "在歌曲列表里点「下载」即可加入队列"}
           </span>
           {playable.length > 0 && (
             <span className="mt-0.5 block">
-              已完成的可以直接点标题播放（本地文件播放，不联网取址）
+              {playable.length} 首可离线播放
             </span>
           )}
         </>}
@@ -496,8 +496,10 @@ function TaskRow(props: {
         if ((e.target as HTMLElement).closest("button, input, [role='menu']")) return;
         props.onPlay();
       }}
-      className={`border-b border-border/50 px-6 py-2.5 ${
-        props.onPlay ? "cursor-pointer hover:bg-secondary/40" : ""
+      className={`border-b border-border/40 px-6 py-3.5 transition-colors duration-fast ${
+        props.selected ? "bg-secondary/80" : "hover:bg-secondary/40"
+      } ${
+        props.onPlay ? "cursor-pointer" : ""
       }`}
     >
       {/* 一行展示：选择 / 标题 / 状态 / 操作按钮同排 */}
@@ -517,14 +519,14 @@ function TaskRow(props: {
               type="button"
               onClick={props.onPlay}
               title={`播放「${t.track.title}」（本地文件）`}
-              className="block max-w-full truncate text-left text-sm transition-colors hover:text-primary hover:underline"
+              className="block max-w-full truncate text-left text-sm font-medium transition-colors hover:text-primary hover:underline"
             >
               {t.track.title}
             </button>
           ) : (
-            <div className="truncate text-sm">{t.track.title}</div>
+            <div className="truncate text-sm font-medium">{t.track.title}</div>
           )}
-          <div className="truncate text-xs text-muted-foreground">
+          <div className="mt-1 truncate text-xs text-muted-foreground" title={t.error || undefined}>
             {/* 显示**实测**档位：请求 flac 而线路只给 320k 时，标请求档就是虚标。
                 没测出来（历史任务 / 取址没给结果）时退回请求档。 */}
             {t.track.singer} · {t.actualQuality || t.quality}
@@ -534,7 +536,7 @@ function TaskRow(props: {
             {t.error ? ` · ${t.error}` : ""}
           </div>
         </div>
-        <span className="shrink-0 text-xs text-muted-foreground">
+        <span className={`shrink-0 rounded-md px-2 py-1 text-xs tabular-nums ${t.status === "failed" ? "bg-destructive/10 text-destructive" : inFlight ? "bg-secondary text-foreground" : "text-muted-foreground"}`}>
           {STATUS_LABEL[t.status]}
           {inFlight || canResume ? ` ${pct}%` : ""}
         </span>

@@ -167,7 +167,7 @@ export function ChartsPage(): React.JSX.Element {
           <GridSkeleton count={12} padded={false} />
         )}
         {!loading && error && (
-          <div className="py-10 text-center text-sm text-destructive">加载失败：{error}</div>
+          <EmptyState tone="destructive" title={`加载失败：${error}`} />
         )}
         {!loading && !error && charts.length === 0 && (
           <EmptyState title="该音源暂无榜单" />

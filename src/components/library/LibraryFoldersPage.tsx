@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
 import { errMsg } from "@/lib/utils";
-import { RefreshCw, Trash2 } from "lucide-react";
+import { FolderOpen, RefreshCw, Trash2 } from "lucide-react";
 import * as ipc from "@/services/ipc";
 import { toast, toastError, toastSuccess } from "@/stores/toast";
 import { BackButton } from "@/components/layout/BackButton";
 import { AddDirButtons } from "./AddDirButtons";
 import { IconButton } from "@/components/common/IconButton";
 
-import { RowsSkeleton } from "@/components/ui";
+import { EmptyState, PageHeader, RowsSkeleton } from "@/components/ui";
 /**
  * 本地音乐文件夹管理（路由 /library/folders，DESIGN §13）。
  * 目录选择走 tauri-plugin-dialog 的目录选择器，路径落在 scan_dirs 表；
@@ -90,17 +90,12 @@ export function LibraryFoldersPage(): React.JSX.Element {
   };
 
   return (
-    <div className="h-full min-w-0 overflow-y-auto px-6 pb-6 pt-5">
-      <div className="flex items-center gap-2">
-        <BackButton />
-        <h1 className="text-xl font-semibold leading-tight tracking-tight">音乐文件夹</h1>
-      </div>
-      <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">
-        添加存放音乐的文件夹，轻听会把里面的音频文件读进本地曲库。
-        增删文件夹后点「立即扫描」刷新。
-      </p>
-
-      <div className="mt-6 flex flex-wrap items-center gap-2">
+    <div className="h-full min-w-0 overflow-y-auto px-6 pb-6">
+      <PageHeader
+        className="px-0"
+        title={<span className="flex items-center gap-2"><BackButton />音乐文件夹</span>}
+        description="添加音乐文件夹，点击「立即扫描」更新本地曲库。"
+        actions={<>
         <AddDirButtons onPick={(p) => void add(p)} disabled={busy} />
         <IconButton
           label={busy ? "处理中…" : "立即扫描"}
@@ -112,22 +107,22 @@ export function LibraryFoldersPage(): React.JSX.Element {
         >
           <RefreshCw />
         </IconButton>
-      </div>
+        </>}
+      />
 
       {loading ? (
         <RowsSkeleton rows={5} cover="none" className="-mx-4" />
       ) : dirs.length === 0 ? (
-        <p className="py-16 text-center text-sm text-muted-foreground">
-          还没有添加任何文件夹
-        </p>
+        <EmptyState icon={FolderOpen} title="还没有添加任何文件夹" description="添加存放音乐的文件夹，即可开始扫描。" />
       ) : (
-        <ul className="mt-5">
+        <ul className="mt-2">
           {dirs.map((dir) => (
             <li
               key={dir}
-              className="flex items-center gap-3 border-b border-border/50 py-2.5"
+              className="flex items-center gap-3 border-b border-border/50 py-4 last:border-b-0"
             >
-              <span className="min-w-0 flex-1 truncate text-sm">{dir}</span>
+              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-secondary text-muted-foreground"><FolderOpen className="h-5 w-5" /></span>
+              <span className="min-w-0 flex-1 truncate text-sm" title={dir}>{dir}</span>
               <IconButton
                 label="移除"
                 size="lg"

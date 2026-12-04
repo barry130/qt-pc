@@ -26,9 +26,9 @@ export function LocalMixCard(props: {
     <button
       type="button"
       onClick={props.onOpen}
-      className="group w-[clamp(12.5rem,calc((100cqw-3.5rem)/4),16rem)] min-w-0 shrink-0 snap-start rounded-xl border border-border/60 bg-card/70 p-4 text-left transition-colors hover:border-primary/30 hover:bg-card focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring codex:rounded-lg codex:border-transparent codex:bg-muted/60 codex:p-3 codex:hover:border-border codex:hover:bg-muted"
+      className="group w-[clamp(12.5rem,calc((100cqw-3.5rem)/4),16rem)] min-w-0 shrink-0 snap-start rounded-xl border border-border/55 bg-foreground/[0.02] p-3.5 text-left transition-colors hover:border-primary/35 hover:bg-foreground/[0.045] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring dark:bg-foreground/[0.035] dark:hover:bg-foreground/[0.06] codex:rounded-lg codex:border-transparent codex:bg-muted/60 codex:p-3 codex:hover:border-border codex:hover:bg-muted"
     >
-      <div className="mb-4 grid grid-cols-3 gap-2" aria-hidden="true">
+      <div className="mb-3 grid grid-cols-3 gap-2" aria-hidden="true">
         {[0, 1, 2].map((i) => <MixCover key={`${i}:${covers[i] ?? ""}`} url={covers[i] ?? ""} />)}
       </div>
       <div className="flex items-center justify-between gap-2">

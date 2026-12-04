@@ -84,7 +84,7 @@ export function PageFallback(props: {
         ) : shape === "detail" ? (
           <div className="animate-pulse">
             <div className="flex items-center gap-5">
-              <div className="h-36 w-36 shrink-0 rounded-2xl bg-muted" />
+              <div className="h-36 w-36 shrink-0 rounded-xl bg-muted" />
               <div className="min-w-0 flex-1">
                 <div className="h-7 w-56 max-w-full rounded bg-muted" />
                 <div className="mt-2.5 h-3 w-40 rounded bg-muted/70" />

@@ -2,6 +2,9 @@
 [data-playing-background]:where(:not([data-playing-background="theme"])) {
   --background: #14151f;
   --foreground: #f5f0ed;
+  --card: var(--secondary);
+  --card-foreground: var(--foreground);
+  --muted: var(--background);
   --muted-foreground: #bfbdca;
   --popover: #252632;
   --popover-foreground: #f5f0ed;
@@ -110,9 +113,9 @@
   max-width: 19em;
   font-size: clamp(2rem, calc(5.8vw * var(--rhythm-font-scale)), 8rem);
   font-size: clamp(2rem, calc(6.4cqw * var(--rhythm-font-scale)), 8rem);
-  font-weight: 800;
+  font-weight: 700;
   line-height: 1.65;
-  letter-spacing: 0.045em;
+  letter-spacing: 0.03em;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
   text-wrap: balance;
@@ -170,9 +173,9 @@
   width: min(100%, 54vh, 32rem);
   aspect-ratio: 1;
   overflow: hidden;
-  border-radius: 0.375rem;
-  border: 1px solid color-mix(in srgb, var(--foreground) 12%, transparent);
-  box-shadow: 0 1.5rem 4rem rgb(0 0 0 / 30%);
+  border-radius: 0.875rem;
+  border: 1px solid color-mix(in srgb, var(--foreground) 10%, transparent);
+  box-shadow: var(--elevation-overlay);
   background: var(--secondary);
 }
 .qt-gallery-art img { width: 100%; height: 100%; object-fit: cover; }
@@ -193,10 +196,11 @@
   width: min(100%, 54vh, 32rem);
   gap: 1.25rem;
   justify-content: space-between;
-  margin-top: 1rem;
+  margin-top: 1.125rem;
   color: var(--muted-foreground);
   font-size: 0.6875rem;
-  letter-spacing: 0.1em;
+  letter-spacing: 0.08em;
+  opacity: 0.82;
 }
 .qt-gallery-caption > :first-child { flex-shrink: 0; }
 .qt-gallery-caption > :last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -238,12 +242,15 @@
   bottom: 0.75rem;
   left: 50%;
   transform: translateX(-50%);
-  border: 1px solid var(--border);
+  border: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
   border-radius: 999px;
-  padding: 0.25rem 0.75rem;
-  background: var(--background);
+  padding: 0.3rem 0.85rem;
+  background: color-mix(in srgb, var(--popover) 90%, transparent);
+  backdrop-filter: blur(12px);
+  box-shadow: var(--elevation-surface);
   color: var(--muted-foreground);
   font-size: 0.75rem;
+  transition: color var(--motion-fast);
 }
 .qt-focus-resume:hover { color: var(--foreground); }
 .qt-focus-text {
@@ -272,14 +279,16 @@
   overflow: hidden;
   border-radius: 0.375rem;
 }
-.qt-style-preview-classic { background: #e7e6ee; }
+.qt-style-preview-classic { background: var(--secondary); }
+.qt-style-preview-classic .qt-style-preview-lines i { background: var(--muted-foreground); }
+.qt-style-preview-classic .qt-style-preview-lines i:nth-child(2) { background: var(--primary); }
 .qt-style-preview-disc {
   width: 2.5rem;
   height: 2.5rem;
-  border: 0.65rem solid #292737;
+  border: 0.65rem solid var(--background);
   border-radius: 50%;
-  background: #a99aae;
-  box-shadow: 0 0 0 2px #4a4557;
+  background: var(--primary);
+  box-shadow: 0 0 0 2px var(--border);
 }
 .qt-style-preview-lines { display: grid; gap: 0.4rem; }
 .qt-style-preview-lines i { width: 2rem; height: 3px; border-radius: 2px; background: #a59cb7; }

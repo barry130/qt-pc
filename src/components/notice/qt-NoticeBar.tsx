@@ -133,7 +133,7 @@ export function NoticeBar(props: {
   };
 
   return (
-    <div className="flex items-center gap-2 rounded-xl border border-border bg-secondary/60 px-3 py-2 codex:rounded-lg codex:border-transparent codex:bg-muted/70">
+    <div className="flex items-center gap-2 rounded-xl border border-border/55 bg-foreground/[0.02] px-3 py-1.5 dark:bg-foreground/[0.035] codex:rounded-lg codex:border-transparent codex:bg-muted/70">
       <Bell className="h-3.5 w-3.5 shrink-0 text-primary codex:text-muted-foreground" aria-hidden="true" />
       {openable ? (
         <button
@@ -213,7 +213,7 @@ export function NoticeBarHost(): React.JSX.Element | null {
   if (loading || dismissed || bars.length === 0) return null;
 
   return (
-    <section className="px-5 pt-4">
+    <section className="px-6 pt-3">
       <NoticeBar
         notices={bars}
         onOpen={onOpen}

@@ -22,8 +22,8 @@ export function IconButton(props: {
   variant?: "ghost" | "outline" | "primary";
   /** sm = 列表行（22px，对齐 RowActions）；md = 工具条（28px）；lg = 页头（32px） */
   size?: "sm" | "md" | "lg";
-  /** 悬停底色：列表行用 background，面板 / 工具条用 secondary */
-  hover?: "background" | "secondary";
+  /** 悬停底色：列表行用 background，面板 / 工具条用 secondary，标题栏 / 侧栏顶部这类外框入口用 chrome */
+  hover?: "background" | "secondary" | "chrome";
   /** 危险操作（删除类）悬停变红 */
   danger?: boolean;
   className?: string;
@@ -44,7 +44,14 @@ export function IconButton(props: {
         ? "h-7 w-7 p-0 [&_svg]:h-3.5 [&_svg]:w-3.5"
         : "h-8 w-8 p-0 [&_svg]:h-4 [&_svg]:w-4";
 
-  const hoverClass = hover === "background" ? "hover:bg-background" : "hover:bg-secondary";
+  // chrome：外框底色与 secondary 几乎同色（浅色 #f7f7f8 对 #f4f4f4），悬停改叠一层前景色；
+  // Codex 的外框另有底色，仍用 secondary
+  const hoverClass =
+    hover === "background"
+      ? "hover:bg-background"
+      : hover === "chrome"
+        ? "hover:bg-foreground/[0.06] codex:hover:bg-secondary"
+        : "hover:bg-secondary";
 
   return (
     <Button

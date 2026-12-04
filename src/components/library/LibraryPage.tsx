@@ -472,7 +472,7 @@ export function LibraryPage(): React.JSX.Element {
             className="h-6 w-14 rounded border border-input bg-background px-1 text-center text-xs outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50"
           />
           秒的音频
-          <span className="text-muted-foreground/70">
+          <span className="text-muted-foreground">
             （时长读不到的仍会保留；改动后重新扫描生效）
           </span>
         </label>
@@ -506,7 +506,7 @@ export function LibraryPage(): React.JSX.Element {
             className="h-6 w-14 rounded border border-input bg-background px-1 text-center text-xs outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50"
           />
           MB 的文件
-          <span className="text-muted-foreground/70">
+          <span className="text-muted-foreground">
             （读不到大小的仍会保留；改动后重新扫描生效）
           </span>
         </label>
@@ -521,7 +521,7 @@ export function LibraryPage(): React.JSX.Element {
             className="h-3.5 w-3.5 accent-primary"
           />
           扫描目录变动时自动更新曲库
-          <span className="text-muted-foreground/70">
+          <span className="text-muted-foreground">
             （丢进这些目录的新歌自动出现，移走的曲目自动从库里清掉）
           </span>
         </label>
@@ -576,7 +576,8 @@ export function LibraryPage(): React.JSX.Element {
               onChange={(e) => changeQuery(e.target.value)}
               placeholder="搜索标题 / 歌手 / 专辑"
               aria-label="搜索本地歌曲"
-              className="w-48"
+              type="search"
+              className="min-w-40 flex-1 basis-40"
             />
             <IconButton
               label="播放当前列表全部歌曲"
@@ -597,7 +598,7 @@ export function LibraryPage(): React.JSX.Element {
               value={sortKey}
               onChange={(e) => setSortKey(e.target.value as SortKey)}
               aria-label="排序方式"
-              wrapperClassName="w-32"
+              wrapperClassName="w-28 shrink-0"
             >
               {SORT_OPTIONS.map((o) => (
                 <option key={o.value} value={o.value}>
@@ -709,7 +710,7 @@ export function LibraryPage(): React.JSX.Element {
         )}
       </PageHeader>
 
-      <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-6 pt-2">
+      <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-4 pt-1.5">
         {maintenanceOpen && <Suspense fallback={<p className="p-4 text-xs text-muted-foreground">加载维护工具…</p>}><LibraryMaintenance /></Suspense>}
         {error && (
           <div className="p-6 text-center text-sm text-destructive">
@@ -728,7 +729,7 @@ export function LibraryPage(): React.JSX.Element {
           <div>
             {groups?.map(([name, list]) => (
               <section key={name}>
-                <h2 className="sticky top-0 z-10 border-b border-border bg-background/95 px-4 py-1.5 text-xs font-medium text-muted-foreground backdrop-blur-sm">
+                <h2 className="sticky top-0 z-10 border-b border-border/60 bg-background/75 px-4 py-1.5 text-xs font-medium text-muted-foreground backdrop-blur-md codex:border-border codex:bg-background/95 codex:backdrop-blur-sm">
                   {name}
                   <span className="ml-2 font-normal">{list.length} 首</span>
                 </h2>

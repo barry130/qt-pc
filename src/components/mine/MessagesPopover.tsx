@@ -40,7 +40,7 @@ export function MessagesPopover(): React.JSX.Element {
           onMouseDown={(e) => e.stopPropagation()}
           onDoubleClick={(e) => e.stopPropagation()}
           // 圆角小块 hover，与标题栏右侧其它入口同形状（窗口控制仍为贴边全高矩形）
-          className="mx-1 flex h-8 w-9 items-center justify-center rounded-md text-foreground/80 transition-colors hover:bg-secondary hover:text-foreground"
+          className="mx-1 flex h-8 w-9 items-center justify-center rounded-md text-foreground/80 transition-colors hover:bg-foreground/[0.06] hover:text-foreground codex:hover:bg-secondary"
         >
           {/* 铃铛：通知语义比气泡（消息）更准，与标题栏「通知」的定位一致 */}
           <Bell className="h-4 w-4" />
@@ -184,10 +184,7 @@ function MessagesPanel(props: {
             {loading ? (
               <RowsSkeleton rows={5} cover="none" />
             ) : error ? (
-              <div className="px-4 py-10 text-center">
-                <p className="text-sm text-muted-foreground">暂时读不到消息</p>
-                <p className="mt-1 text-2xs text-muted-foreground">{error}</p>
-              </div>
+              <EmptyState title="暂时读不到消息" description={error} />
             ) : items.length === 0 ? (
               <EmptyState title="还没有消息" />
             ) : (

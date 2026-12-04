@@ -72,7 +72,7 @@ export function StatsPage(): React.JSX.Element {
   const playTrack = (track: Track): void => { void play(track); };
 
   return (
-    <div className="h-full min-w-0 overflow-y-auto">
+    <div className="@container/report h-full min-w-0 overflow-y-auto">
       <PageHeader
         title="听歌报告"
         description="把听过的歌，重新听一遍"
@@ -82,7 +82,7 @@ export function StatsPage(): React.JSX.Element {
         </>}
       />
       <div className="px-6 pb-6 pt-2">
-        <details className="rounded-lg border border-border/60 bg-card/60 px-3 py-2 text-xs text-muted-foreground">
+        <details className="rounded-lg border border-border/55 bg-foreground/[0.02] px-3 py-2 text-xs text-muted-foreground dark:bg-foreground/[0.035] codex:border-border codex:bg-card">
           <summary className="w-fit cursor-pointer select-none"><Info className="mr-1 inline h-3.5 w-3.5 align-text-bottom" />统计说明</summary>
           <div className="mt-2 space-y-1.5 leading-relaxed">
             <p>时长按实际收听累计，未播完也计入；暂停、缓冲和拖动跳过的时间不计入。</p>
@@ -106,16 +106,15 @@ export function StatsPage(): React.JSX.Element {
           </div>
         ) : data && (
           <>
-            <section aria-label="听歌概览" className="relative mt-5 overflow-hidden rounded-2xl border border-border bg-card/60 p-5">
-              <div className="pointer-events-none absolute -right-16 -top-24 h-48 w-48 rounded-full bg-primary/10 blur-3xl" />
-              <div className="relative grid grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-3 lg:grid-cols-5">
+            <section aria-label="听歌概览" className="mt-4 rounded-xl border border-border/55 bg-foreground/[0.02] p-5 dark:bg-foreground/[0.035] codex:border-border codex:bg-card">
+              <div className="grid grid-cols-2 gap-x-5 gap-y-6 @min-[40rem]/report:grid-cols-3 @min-[54rem]/report:grid-cols-5">
                 <HeroStat label="累计时长" value={formatReportDuration(data.overview.totalMs)} />
                 <HeroStat label="有效播放" value={`${data.overview.totalPlays} 次`} />
                 <HeroStat label="听过歌曲" value={`${data.overview.trackCount} 首`} />
                 <HeroStat label="活跃天数" value={`${data.overview.activeDays} 天`} />
                 <HeroStat label="常听歌手" value={`${data.singerCount} 组`} />
               </div>
-              <p className="relative mt-5 flex flex-wrap gap-x-4 gap-y-1 border-t border-border/60 pt-3 text-xs text-muted-foreground">
+              <p className="mt-5 flex flex-wrap gap-x-4 gap-y-1 border-t border-border/60 pt-3 text-xs text-muted-foreground">
                 <span>完整听完 {data.overview.finishedPlays} 次{data.overview.totalPlays > 0 ? ` · 占有效播放 ${Math.round(data.overview.finishedPlays / data.overview.totalPlays * 100)}%` : ""}</span>
                 {data.overview.lastPlayedAt != null && <span>最近播放 {formatReportDate(data.overview.lastPlayedAt)}</span>}
               </p>
@@ -123,7 +122,7 @@ export function StatsPage(): React.JSX.Element {
 
             {data.tracks.length > 0 && <section className="mt-7" aria-label="常听歌曲">
               <SectionTitle title="常听歌曲" onOpen={() => setDetail({ kind: "tracks" })} />
-              <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+              <div className="grid grid-cols-2 gap-4 @min-[40rem]/report:grid-cols-4">
                 {data.tracks.slice(0, 4).map((item, index) => <TrackStatCard key={`${item.track.platform}:${item.track.id}`} item={item} rank={index + 1} onPlay={() => playTrack(item.track)} onDetail={() => setDetail({ kind: "tracks", entry: trackEntry(item) })} />)}
               </div>
               <ul className="mt-2">
@@ -138,7 +137,7 @@ export function StatsPage(): React.JSX.Element {
               </ul>
             </section>}
 
-            <div className="mt-7 grid items-start gap-6 lg:grid-cols-2">
+            <div className="mt-7 grid items-start gap-6 @min-[48rem]/report:grid-cols-2">
               <section aria-label="常听歌手">
                 <SectionTitle title="常听歌手" onOpen={() => setDetail({ kind: "singers" })} />
                 <ul>{data.singers.map((item, index) => <GroupRow key={item.id} item={item} rank={index + 1} name={item.name} totalPlays={data.overview.totalPlays} onOpen={() => setDetail({ kind: "singers", entry: item })} />)}</ul>
@@ -164,17 +163,17 @@ function trackEntry(item: PlayStatItem): ListenReportEntry {
 }
 
 function SectionTitle(props: { title: string; onOpen: () => void }): React.JSX.Element {
-  return <div className="mb-3 flex items-center justify-between gap-2"><h2 className="text-sm font-medium text-muted-foreground">{props.title}</h2><Button variant="link" aria-label={`查看全部${props.title}`} onClick={props.onOpen}>全部<ChevronRight className="h-3 w-3" /></Button></div>;
+  return <div className="mb-3 flex items-center justify-between gap-2"><h2 className="text-base font-semibold">{props.title}</h2><Button variant="link" aria-label={`查看全部${props.title}`} onClick={props.onOpen}>全部<ChevronRight className="h-3 w-3" /></Button></div>;
 }
 
 function HeroStat(props: { label: string; value: string }): React.JSX.Element {
-  return <div className="min-w-0"><div className="text-xs text-muted-foreground">{props.label}</div><div className="mt-1 text-2xl font-bold tabular-nums tracking-tight">{props.value}</div></div>;
+  return <div className="min-w-0"><div className="text-xs text-muted-foreground">{props.label}</div><div className="mt-2 text-2xl font-semibold tabular-nums tracking-tight">{props.value}</div></div>;
 }
 
 function TrackStatCard(props: { item: PlayStatItem; rank: number; onPlay: () => void; onDetail: () => void }): React.JSX.Element {
   const { item } = props;
   const cover = qtresCoverUrl(item.track.picUrl, 300);
-  return <div className="group min-w-0 rounded-xl border border-border bg-card/60 p-2.5 transition-colors hover:border-primary/40">
+  return <div className="group min-w-0 rounded-xl border border-border/55 bg-foreground/[0.02] p-3 transition-colors hover:border-primary/40 hover:bg-foreground/[0.045] dark:bg-foreground/[0.035] dark:hover:bg-foreground/[0.06] codex:border-border codex:bg-card">
     <button type="button" className="block w-full text-left" onClick={props.onPlay} aria-label={`播放 ${item.track.title}`}>
       <div className="relative aspect-square overflow-hidden rounded-lg bg-secondary">
         {cover ? <img src={cover} alt="" loading="lazy" className="h-full w-full object-cover transition-transform duration-fast group-hover:scale-[1.03]" /> : <span className="flex h-full w-full items-center justify-center text-2xl text-muted-foreground">{Array.from(item.track.title)[0] || "?"}</span>}
@@ -202,5 +201,5 @@ function GroupRow(props: { item: ListenReportEntry; rank: number; name: string; 
 }
 
 function ReportSkeleton(): React.JSX.Element {
-  return <div role="status" aria-label="正在读取听歌报告"><div className="mt-5 h-32 animate-pulse rounded-2xl bg-secondary/60" /><div className="mt-7 grid grid-cols-2 gap-3 md:grid-cols-4">{Array.from({ length: 4 }, (_, index) => <div key={index} className="aspect-[3/4] animate-pulse rounded-xl bg-secondary/60" />)}</div></div>;
+  return <div role="status" aria-label="正在读取听歌报告"><div className="mt-5 h-32 animate-pulse rounded-xl bg-secondary/60" /><div className="mt-7 grid grid-cols-2 gap-3 md:grid-cols-4">{Array.from({ length: 4 }, (_, index) => <div key={index} className="aspect-[3/4] animate-pulse rounded-xl bg-secondary/60" />)}</div></div>;
 }

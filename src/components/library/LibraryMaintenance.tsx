@@ -6,7 +6,7 @@ import {
 import * as ipc from "@/services/ipc";
 import { errMsg } from "@/lib/utils";
 import { IconButton } from "@/components/common/IconButton";
-import { Button, buttonClass as sharedButtonClass, CONTROL_TRACK, Spinner } from "@/components/ui";
+import { buttonClass as sharedButtonClass, Pagination, Spinner, Tabs } from "@/components/ui";
 
 const PAGE_SIZE = 25;
 const buttonClass = sharedButtonClass();
@@ -23,11 +23,8 @@ function when(ms: number): string {
 function Pages({ page, total, onChange }: { page: number; total: number; onChange: (page: number) => void }): React.JSX.Element | null {
   const count = Math.ceil(total / PAGE_SIZE);
   if (count <= 1) return null;
-  return <div className="flex items-center justify-end gap-3 py-2 text-xs">
-    <button type="button" className={buttonClass} disabled={page === 0} onClick={() => onChange(page - 1)}>上一页</button>
-    <span>{page + 1} / {count}</span>
-    <button type="button" className={buttonClass} disabled={page + 1 >= count} onClick={() => onChange(page + 1)}>下一页</button>
-  </div>;
+  return <Pagination className="py-2" status={`${page + 1} / ${count}`} canPrev={page !== 0} canNext={page + 1 < count}
+    onPrev={() => onChange(page - 1)} onNext={() => onChange(page + 1)} />;
 }
 
 /** 体检三类的中文标题 = 后端 kind。 */
@@ -198,13 +195,10 @@ export default function LibraryMaintenance(): React.JSX.Element {
   };
 
   return <section aria-label="曲库维护" className="border-b border-border bg-secondary/20 px-4 py-3">
-    <div role="tablist" aria-label="维护工具" className={`mb-2 flex w-fit max-w-full gap-1 overflow-x-auto ${CONTROL_TRACK}`}>
-      {([ ["duplicates", "重复文件检测"], ["organize", "整理预览"], ["health", "库体检"] ] as const).map(([key, label]) =>
-        <Button key={key} id={`maintenance-${key}`} variant="choice" selected={tab === key} role="tab" aria-selected={tab === key}
-          aria-controls="maintenance-content" disabled={busy} onClick={() => { setTab(key); setPage(0); setError(null); }}
-          >{label}</Button>,
-      )}
-    </div>
+    <Tabs label="维护工具" className="mb-2" value={tab} disabled={busy}
+      tabs={[{ value: "duplicates", label: "重复文件检测" }, { value: "organize", label: "整理预览" }, { value: "health", label: "库体检" }]}
+      onChange={(key) => { setTab(key); setPage(0); setError(null); }}
+      tabId={(key) => `maintenance-${key}`} panelId={() => "maintenance-content"} />
     <div id="maintenance-content" role="tabpanel" aria-labelledby={`maintenance-${tab}`}>
       <p className="mb-2 text-xs text-muted-foreground">
         {tab === "duplicates"

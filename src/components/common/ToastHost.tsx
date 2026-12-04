@@ -147,7 +147,8 @@ export function ToastHost(): React.JSX.Element | null {
   return (
     <div
       aria-live="polite"
-      className="pointer-events-none fixed right-4 top-[48px] z-50 flex flex-col items-end gap-2"
+      // 标题栏高 44px（h-11）+ 8px 间距
+      className="pointer-events-none fixed right-4 top-[52px] z-50 flex flex-col items-end gap-2"
     >
       {items.map((item) => (
         <Toast key={item.id} item={item} />

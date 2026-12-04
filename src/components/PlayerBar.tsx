@@ -402,15 +402,16 @@ export function PlayerBar(): React.JSX.Element {
         // 内容区是 `relative z-10`，层数更高的内容区会盖在播放条（连同它的弹窗）上面，
         // 于是向上弹的收藏 / 音质菜单被页面内容整个遮住，表现是「点了没反应」。
         // 与 TitleBar 的 z-20 同理（见 TitleBar.tsx 同位置注释）。
-        "relative z-20 flex h-[80px] shrink-0 items-center gap-4 border-t px-4",
+        "relative z-20 flex h-[80px] shrink-0 items-center gap-4 px-4",
         // 播放条的底色**不**跟队列开关联动：用户口径（m04741「我要和左边桌面歌词
         // 打开后效果一样就行」）指的是队列按钮**自身点亮**——和桌面歌词按钮开启态
         // 同一套填充（见下方 "queue" 分支的 emphasis），不是整条换表面。
         // 先前试过整条换 bg-secondary / 提高不透明度，都被判定为「没有变色」/「不是
         // 我要的」。播放页不渲染队列面板（AppShell 里 !isPlayingPage 才挂
         // QueuePanel），且那里播放条走自己的封面色渐变，本分支不受影响。
-        isPlayingPage ? "" : "border-border bg-card/70",
-        compactLayout && "player-bar-inline border-border/70 bg-background",
+        isPlayingPage ? "border-t" : "border-border/45 bg-card/75",
+        !isPlayingPage && !compactLayout && "h-[74px] w-full rounded-xl border px-4 shadow-[0_4px_20px_-6px_rgba(0,0,0,0.12),inset_0_1px_0_rgba(255,255,255,0.4)] backdrop-blur-xl dark:shadow-[0_6px_24px_-8px_rgba(0,0,0,0.45),inset_0_1px_0_rgba(255,255,255,0.06)]",
+        compactLayout && "player-bar-inline border-t border-border/70 bg-background",
       )}
       style={
         isPlayingPage
@@ -432,7 +433,7 @@ export function PlayerBar(): React.JSX.Element {
         拆成独立层（负 z 序，位于底色之上、内容之下，观感不变）后，
         进度条的更新不再触发背景重抓。
       */}
-      {!compactLayout && <div aria-hidden className="pointer-events-none absolute inset-0 -z-10 backdrop-blur-xl" />}
+      {!compactLayout && <div aria-hidden className="pointer-events-none absolute inset-0 -z-10 rounded-[inherit] backdrop-blur-xl" />}
       {/* 频谱背景：与毛玻璃同为 -z-10，DOM 顺序靠后所以画在毛玻璃之上、内容之下 */}
       <SpectrumBackgroundMemo />
       {/* 播放失败提示（REQUIREMENTS §3.1：重取仍失败时提示不可播放）。
@@ -449,9 +450,9 @@ export function PlayerBar(): React.JSX.Element {
         aria-label={isPlayingPage ? t("player.backFromPlaying") : t("player.openPlaying")}
         title={compactLayout && track ? [track.title, track.singer, bitrateKbps !== null ? `${bitrateKbps} kbps` : ""].filter(Boolean).join(" · ") : undefined}
         onClick={togglePlayingPage}
-        className={cn("flex w-56 min-w-0 items-center gap-3 rounded-md text-left transition-colors hover:bg-secondary/60", compactLayout && "w-auto gap-2 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40")}
+        className={cn("-ml-1.5 flex w-56 min-w-0 items-center gap-3 rounded-xl px-1.5 py-1 text-left transition-colors duration-fast hover:bg-secondary/50", compactLayout && "ml-0 w-auto gap-2 rounded-lg px-0 py-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40")}
       >
-        <div className={cn("flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-secondary", compactLayout && "h-11 w-11")}>
+        <div className={cn("flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-secondary ring-1 ring-inset ring-foreground/[0.06]", compactLayout && "h-11 w-11")}>
           {cover ? (
             <img
               src={cover}
@@ -510,7 +511,8 @@ export function PlayerBar(): React.JSX.Element {
               onClick={handleToggle}
               disabled={!track || (playing && !canPause)}
               className={cn(
-                "flex h-12 w-12 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-surface transition-[transform,opacity] duration-base hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background motion-safe:active:scale-95 disabled:cursor-not-allowed disabled:opacity-40",
+                // 播放键是整条里唯一的主色实心块；收小一档、只留贴地阴影，不再「浮」在条上
+                "flex h-11 w-11 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-surface transition-[transform,filter,opacity] duration-base hover:brightness-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background motion-safe:active:scale-95 disabled:cursor-not-allowed disabled:opacity-40",
                 loading && "animate-pulse",
                 compactLayout && "player-bar-play h-9 w-9 shrink-0 bg-foreground text-background shadow-none",
               )}
@@ -686,7 +688,7 @@ export const ProgressSlider = memo(function ProgressSlider(props: { compact?: bo
         style={{ touchAction: "none" }}
         className="group relative flex h-4 min-w-0 flex-1 cursor-pointer items-center rounded-full"
       >
-        <div className={cn("relative h-1.5 w-full rounded-full bg-secondary/60 transition-[height] duration-fast ease-soft group-hover:h-2 group-focus-visible:h-2", props.compact && "h-[3px] bg-border group-hover:h-1 group-focus-visible:h-1")}>
+        <div className={cn("relative h-1 w-full rounded-full bg-foreground/10 transition-[height] duration-fast ease-soft group-hover:h-1.5 group-focus-visible:h-1.5", props.compact && "h-[3px] bg-border group-hover:h-1 group-focus-visible:h-1")}>
           <div
             className="absolute inset-y-0 left-0 rounded-full bg-primary"
             style={{ width: `${percent}%` }}
@@ -696,7 +698,7 @@ export const ProgressSlider = memo(function ProgressSlider(props: { compact?: bo
         <div
           aria-hidden
           className={cn(
-            "pointer-events-none absolute top-1/2 h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-full bg-primary shadow-[0_1px_4px_rgba(0,0,0,0.3)]",
+            "pointer-events-none absolute top-1/2 h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-full bg-primary shadow-surface ring-2 ring-background",
             "transition-[opacity,scale] duration-fast ease-soft",
             props.compact && "h-2.5 w-2.5 shadow-sm",
             isDraggingProgress
@@ -878,7 +880,7 @@ function SpectrumBackground(): React.JSX.Element {
     <canvas
       ref={canvasRef}
       aria-hidden
-      className="pointer-events-none absolute inset-x-0 bottom-0 -z-10 h-full w-full"
+      className="pointer-events-none absolute inset-x-0 bottom-0 -z-10 h-full w-full rounded-[inherit]"
     />
   );
 }

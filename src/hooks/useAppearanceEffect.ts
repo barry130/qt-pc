@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import { useAppearanceStore } from "@/stores/appearance";
-import { getSkin, hexToRgb, isLightColor } from "@/lib/skins";
+import { SURFACE_TOKEN_KEYS, getSkin, hexToRgb, isLightColor, surfaceTokens } from "@/lib/skins";
 import type { AppearancePreference } from "@/types";
 
 /**
@@ -102,6 +102,16 @@ export function useAppearanceEffect(): void {
       root.style.setProperty("--primary", primary);
       root.style.setProperty("--ring", primary);
       root.style.setProperty("--background", skinBg);
+      // 表面层级（卡片 / 弹层 / 次级 / 描边…）跟随皮肤底色派生，让暖色、冷色皮肤的
+      // 卡片与底色同族。Codex 有自己写死的一套中性令牌，这里必须让出（移除内联值），
+      // 否则内联样式会盖过 :root[data-ui-theme="codex"] 里的定义。
+      const surfaces = codex
+        ? null
+        : surfaceTokens(skinBg, skinSidebar, isDark);
+      for (const key of SURFACE_TOKEN_KEYS) {
+        if (surfaces) root.style.setProperty(key, surfaces[key]);
+        else root.style.removeProperty(key);
+      }
       // --sidebar-base 始终是皮肤底色（不含封面色），作为 --sidebar 混合的基准。
       // 跟随封面时让侧栏底色也被封面色轻染：基准色是 CSS 变量而非 JS 计算值，
       // 所以深浅模式切换或换肤后 mix 会自动重算，不用等下一次切歌。
@@ -109,7 +119,7 @@ export function useAppearanceEffect(): void {
       // （Tailwind 的 bg-sidebar/60 会再包一层 color-mix）；需要半透明用 --sidebar-surface。
       root.style.setProperty("--sidebar-base", skinSidebar);
       const sidebarColor = coverTintEnabled
-        ? `color-mix(in srgb, var(--cover-primary, var(--sidebar-base)) 22%, var(--sidebar-base))`
+        ? `color-mix(in srgb, var(--cover-primary, var(--sidebar-base)) 6%, var(--sidebar-base))`
         : skinSidebar;
       root.style.setProperty("--sidebar", sidebarColor);
       // 标题栏 / 侧边栏的底色（消费方统一用 bg-[color:var(--sidebar-surface)]）。

@@ -647,7 +647,7 @@ export function PlayingPage(props: { fm?: boolean } = {}): React.JSX.Element {
       <button
         type="button"
         onClick={handleBack}
-        className="absolute left-4 top-3 z-10 flex h-8 w-8 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+        className="absolute left-4 top-3 z-10 flex h-8 w-8 items-center justify-center rounded-full text-muted-foreground transition-colors duration-fast hover:bg-foreground/[0.08] hover:text-foreground"
         aria-label="返回"
       >
         <ChevronDown className="h-5 w-5" />
@@ -663,7 +663,7 @@ export function PlayingPage(props: { fm?: boolean } = {}): React.JSX.Element {
       <div className="flex min-h-0 w-full flex-1">
         {/* 经典唱片和画廊分别使用旋转唱片、静态方形专辑；FM 同样跟随所选风格。 */}
         {!podcast && style === "classic" ? (
-          <div className="flex w-[38%] shrink-0 items-center justify-center">
+          <div className="flex w-[38%] shrink-0 items-center justify-center pl-6">
             <VinylCover track={track} playing={playing} />
           </div>
         ) : !podcast && style === "gallery" ? <GalleryCover track={track} /> : null}
@@ -671,11 +671,11 @@ export function PlayingPage(props: { fm?: boolean } = {}): React.JSX.Element {
         {/* 右侧：曲目信息 + 歌词 */}
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           {/* 标题在工具条下方，长标题与窄窗口也不会挤到风格/窗口按钮。 */}
-          <div className={compact ? "qt-rhythm-header" : "pl-8 pr-12 pt-14 pb-4"}>
+          <div className={compact ? "qt-rhythm-header" : "flex flex-wrap items-end justify-between gap-x-6 gap-y-2 pl-8 pr-12 pt-14 pb-4"}>
             <TrackInfo track={track} cross={cross} compact={compact} eyebrow={fmLabel} />
             {/* 偏移 + 搜索歌词：后者与换源同款（自绘 popover，点外面/Esc 收起），
                 常驻在这里——不只是「暂无歌词」时才能纠错，词挂错版本时也要能换 */}
-            {!podcast ? <div className="mt-2 flex flex-wrap items-center justify-end gap-1">
+            {!podcast ? <div className="flex shrink-0 flex-wrap items-center justify-end gap-0.5 rounded-xl border border-foreground/[0.08] bg-foreground/[0.03] p-0.5">
               {fm && track ? <FmControls track={track} /> : null}
               <LyricSearchButton
                 track={track}
@@ -915,7 +915,7 @@ function VinylCover(props: { track: Track | null; playing: boolean }): React.JSX
           恢复播放从原角度继续，不会跳回 0 度。
           尺寸随视口呼吸：窄窗不低于 240px，宽窗封顶 420px（固定 280/320 在大屏全屏下偏小） */}
       <div
-        className="vinyl-spin relative rounded-full bg-neutral-900 shadow-2xl"
+        className="vinyl-spin relative rounded-full bg-neutral-950 shadow-overlay ring-1 ring-white/10"
         style={{
           width: "clamp(240px, 30vw, 420px)",
           height: "clamp(240px, 30vw, 420px)",
@@ -923,16 +923,16 @@ function VinylCover(props: { track: Track | null; playing: boolean }): React.JSX
         }}
       >
         {/* 唱片纹理（同心圆）：百分比 inset，随唱片尺寸等比缩放 */}
-        <div className="absolute inset-0 rounded-full border border-neutral-800" />
-        <div className="absolute inset-[5%] rounded-full border border-neutral-800" />
-        <div className="absolute inset-[10%] rounded-full border border-neutral-800" />
-        <div className="absolute inset-[15%] rounded-full border border-neutral-800" />
+        <div className="absolute inset-0 rounded-full border border-white/[0.08]" />
+        <div className="absolute inset-[5%] rounded-full border border-white/[0.06]" />
+        <div className="absolute inset-[10%] rounded-full border border-white/[0.06]" />
+        <div className="absolute inset-[15%] rounded-full border border-white/[0.06]" />
 
         {/* 专辑封面：占唱片直径 64%（2026-10-06 从 38% 放大——旧占比下唱片
             绝大多数是 neutral-900 底色，深色主题观感就是一大块黑）。留 18% 外缘
             给刻纹，黑胶质感还在，封面成了视觉主体 */}
         <div className="absolute inset-0 flex items-center justify-center">
-          <div className="relative h-[64%] w-[64%] overflow-hidden rounded-full shadow-lg">
+          <div className="relative h-[64%] w-[64%] overflow-hidden rounded-full shadow-raised ring-1 ring-black/30">
             {coverUrl ? (
               <img
                 src={coverUrl}
@@ -951,7 +951,7 @@ function VinylCover(props: { track: Track | null; playing: boolean }): React.JSX
         </div>
 
         {/* 中心轴孔 */}
-        <div className="absolute left-1/2 top-1/2 h-2 w-2 -translate-x-1/2 -translate-y-1/2 rounded-full bg-neutral-700 ring-1 ring-neutral-600" />
+        <div className="absolute left-1/2 top-1/2 h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-neutral-800 ring-2 ring-white/15" />
       </div>
     </div>
   );
@@ -983,10 +983,10 @@ function TrackInfo(props: { track: Track | null; cross?: CrossSourceHit | null; 
   // 与播放条保持同一口径：宁可空着，也不写 0 kbps 冒充「码率极低」。
   const bitrateKbps = usePlayerStore((s) => s.state?.bitrateKbps ?? null);
   return (
-    <div className="min-w-0">
-      {props.eyebrow ? <p className="mb-1.5 truncate text-xs text-muted-foreground">{props.eyebrow}</p> : null}
+    <div className="min-w-0 flex-1 basis-56">
+      {props.eyebrow ? <p className="mb-1 truncate text-2xs font-medium tracking-wider text-muted-foreground/80">{props.eyebrow}</p> : null}
       <div className="flex min-w-0 items-center gap-x-2">
-        <span className={cn("min-w-0 truncate tracking-tight", props.compact ? "text-base font-medium" : "text-2xl font-bold")}>
+        <span className={cn("min-w-0 truncate tracking-tight", props.compact ? "text-base font-semibold" : "text-2xl font-semibold")}>
           {track ? track.title : "未在播放"}
         </span>
         {track && <SourceTag platform={props.cross?.target ?? track.platform} />}
@@ -999,7 +999,7 @@ function TrackInfo(props: { track: Track | null; cross?: CrossSourceHit | null; 
       {track ? (
         // 歌手在前（音乐 App 惯例），专辑可选展示，用「·」分隔替代全角空格；
         // 两段都可收缩截断，长专辑名不再把歌手名挤出视野
-        <div className={cn("mt-2 flex min-w-0 items-center gap-x-2 text-muted-foreground", props.compact ? "text-xs" : "text-sm")}>
+        <div className={cn("mt-1.5 flex min-w-0 items-center gap-x-2 text-muted-foreground/90", props.compact ? "text-xs" : "text-sm")}>
           <span className="min-w-0 truncate">{track.singer}</span>
           {track.album && (
             <>

@@ -10,7 +10,7 @@ import { usePlayerStore } from "@/stores/player";
 import { toastError } from "@/stores/toast";
 import { IconButton } from "@/components/common/IconButton";
 import { SourceTag } from "@/components/common/SourceTag";
-import { Button, EmptyState, LoadingState, Modal, Segmented } from "@/components/ui";
+import { Button, EmptyState, LoadingState, Modal, Pagination, Segmented } from "@/components/ui";
 import { EntryPicture } from "./ListenReportBits";
 
 const PAGE_SIZE = 30;
@@ -86,13 +86,15 @@ export function ListenReportDetail(props: {
       bodyClassName="px-5 py-0"
       footer={
         !song ? (
-          <>
-          <span>{!loading && page ? `共 ${page.total} 条 · ${page.items.length ? `${offset + 1}-${offset + page.items.length}` : "暂无"}` : ""}</span>
-          <div className="flex gap-2">
-            <Button variant="outline" size="xs" disabled={offset === 0 || loading || !!error} onClick={() => setOffset(Math.max(0, offset - PAGE_SIZE))}>上一页</Button>
-            <Button variant="outline" size="xs" disabled={!page || offset + PAGE_SIZE >= page.total || loading || !!error} onClick={() => setOffset(offset + PAGE_SIZE)}>下一页</Button>
-          </div>
-          </>
+          <Pagination
+            className="w-full"
+            summary={!loading && page ? `共 ${page.total} 条 · ${page.items.length ? `${offset + 1}-${offset + page.items.length}` : "暂无"}` : ""}
+            status={!loading && page && page.total > 0 ? `${Math.floor(offset / PAGE_SIZE) + 1} / ${Math.ceil(page.total / PAGE_SIZE)}` : null}
+            canPrev={!(offset === 0 || loading || !!error)}
+            canNext={!(!page || offset + PAGE_SIZE >= page.total || loading || !!error)}
+            onPrev={() => setOffset(Math.max(0, offset - PAGE_SIZE))}
+            onNext={() => setOffset(offset + PAGE_SIZE)}
+          />
         ) : undefined
       }
       footerClassName="justify-between border-border/60 text-xs text-muted-foreground"

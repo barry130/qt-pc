@@ -81,16 +81,8 @@ export function ProfilePage(): React.JSX.Element {
 
   return (
     <div className="h-full min-w-0 overflow-y-auto">
-      <div className="px-6 pb-2 pt-5">
-        {/* 正文内容卡：与首页 hero 卡同一配方——不做实底（壁纸下会变成整块白板），
-            用极淡品牌色渐变直接铺在壁纸上；卡内次级面用 bg-card/xx 半透明砖，
-            与发现页胶囊（bg-card/60）同一表面语言。 */}
-        <section className="relative overflow-hidden rounded-2xl border border-border bg-gradient-to-br from-primary/10 via-primary/5 to-transparent p-5">
-          <div
-            aria-hidden
-            className="pointer-events-none absolute inset-0 bg-gradient-to-br from-primary/10 via-transparent to-transparent"
-          />
-
+      <div className="px-6 pb-2 pt-3.5">
+        <section className="rounded-xl border border-border/55 bg-foreground/[0.02] p-5 dark:bg-foreground/[0.035] codex:border-border/60 codex:bg-card">
           <div className="relative flex items-center gap-4">
             {/* 头像：真实头像优先，拿不到回退应用 logo（与标题栏口径一致） */}
             <div className="shrink-0 rounded-full ring-1 ring-border">
@@ -105,7 +97,7 @@ export function ProfilePage(): React.JSX.Element {
             </div>
 
             <div className="min-w-0 flex-1">
-              <div className="truncate text-lg font-semibold tracking-tight">
+              <div className="truncate text-2xl font-semibold tracking-tight">
                 {name}
               </div>
               <div className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground">
@@ -138,7 +130,7 @@ export function ProfilePage(): React.JSX.Element {
           </div>
 
           {/* 本地统计：登录与否都能看 */}
-          <div className="relative mt-5 grid grid-cols-3 gap-2.5">
+          <div className="mt-6 grid grid-cols-3 divide-x divide-border/60 border-t border-border/60 pt-5">
             <Stat label="歌单" value={stats.playlists} />
             <Stat label="本地歌曲" value={stats.tracks} />
             <Stat label="已下载" value={stats.downloads} />
@@ -149,7 +141,7 @@ export function ProfilePage(): React.JSX.Element {
             <button
               type="button"
               onClick={() => void navigate({ to: "/profile/edit" })}
-              className="group relative mt-3 flex w-full cursor-pointer items-center gap-2.5 rounded-xl border border-border bg-card/50 px-3 py-2.5 text-left transition-colors hover:border-primary/40 hover:bg-card/70"
+              className="group mt-4 flex w-full cursor-pointer items-center gap-3 rounded-lg bg-secondary/50 px-3 py-3 text-left transition-colors hover:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               <UserRound className="h-4 w-4 shrink-0 text-primary" />
               <span className="min-w-0 flex-1">
@@ -165,10 +157,10 @@ export function ProfilePage(): React.JSX.Element {
       </div>
 
       <section className="px-6 py-4">
-        <h2 className="mb-2.5 text-2xs font-medium uppercase tracking-wider text-muted-foreground">
+        <h2 className="mb-3 text-base font-semibold">
           常用
         </h2>
-        <div className="grid grid-cols-2 gap-2.5">
+        <div className="grid gap-3 @min-[36rem]/workspace:grid-cols-2">
           {LINKS.map((item) => {
             const Icon = item.icon;
             return (
@@ -176,9 +168,9 @@ export function ProfilePage(): React.JSX.Element {
                 key={item.to}
                 type="button"
                 onClick={() => void navigate({ to: item.to })}
-                className="group flex cursor-pointer items-center gap-3 rounded-xl border border-border bg-card/60 p-3 text-left transition-colors hover:border-primary/40 hover:bg-card/80"
+                className="group flex cursor-pointer items-center gap-3 rounded-xl border border-border/55 bg-foreground/[0.02] p-4 text-left transition-colors hover:bg-foreground/[0.045] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring dark:bg-foreground/[0.035] dark:hover:bg-foreground/[0.06] codex:border-border/60 codex:bg-card codex:hover:bg-secondary"
               >
-                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-secondary text-muted-foreground">
                   <Icon className="h-4 w-4" />
                 </span>
                 <span className="min-w-0 flex-1">
@@ -199,10 +191,9 @@ export function ProfilePage(): React.JSX.Element {
   );
 }
 
-/** 统计格：bg-card 半透明砖，壁纸/深浅模式下都和卡内其他次级面同语言 */
 function Stat(props: { label: string; value: number }): React.JSX.Element {
   return (
-    <div className="rounded-xl bg-card/50 px-3 py-2.5">
+    <div className="px-4 first:pl-0">
       <div className="text-lg font-semibold tabular-nums leading-tight">
         {props.value}
       </div>

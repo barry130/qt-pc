@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useParams } from "@tanstack/react-router";
 import { BackButton } from "@/components/layout/BackButton";
+import { EmptyState, LoadingState, PageHeader } from "@/components/ui";
 import * as ipc from "@/services/ipc";
 import { errMsg } from "@/lib/utils";
 import {
@@ -87,23 +88,18 @@ export function FeedbackDetailPage(): React.JSX.Element {
 
   return (
     <div className="flex h-full min-w-0 flex-col">
-      <div className="flex shrink-0 items-center gap-2 px-6 pb-4 pt-5">
-        <BackButton />
-        <h1 className="text-xl font-semibold leading-tight tracking-tight">反馈详情</h1>
-      </div>
+      <PageHeader title={<span className="flex items-center gap-2"><BackButton />反馈详情</span>} />
 
       <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto px-6 pb-6 pt-2">
         <div className="mx-auto w-full max-w-2xl space-y-3">
           {loading ? (
-            <div className="py-16 text-center text-sm text-muted-foreground">加载中…</div>
+            <LoadingState />
           ) : notFound || fb === null ? (
-            <div className="py-16 text-center text-sm text-muted-foreground">
-              反馈不存在或无权查看
-            </div>
+            <EmptyState title="反馈不存在或无权查看" />
           ) : (
             <>
               {/* 反馈主体 */}
-              <div className="rounded-2xl border border-border bg-card/60 p-5">
+              <div className="rounded-xl border border-border/55 bg-foreground/[0.02] p-5 dark:bg-foreground/[0.035] codex:border-border/60 codex:bg-card">
                 <div className="flex items-center gap-2">
                   <span
                     className={`rounded px-1.5 py-0.5 text-2xs font-medium ${feedbackTypeClass(fb.type)}`}
@@ -130,12 +126,10 @@ export function FeedbackDetailPage(): React.JSX.Element {
               </div>
 
               {/* 回复时间线 */}
-              <div className="rounded-2xl border border-border bg-card/60 p-5">
+              <div className="rounded-xl border border-border/55 bg-foreground/[0.02] p-5 dark:bg-foreground/[0.035] codex:border-border/60 codex:bg-card">
                 <p className="text-xs font-medium text-muted-foreground">回复（{replies.length}）</p>
                 {replies.length === 0 ? (
-                  <p className="py-6 text-center text-xs text-muted-foreground">
-                    暂无回复，官方会尽快处理
-                  </p>
+                  <EmptyState size="sm" title="暂无回复，官方会尽快处理" />
                 ) : (
                   <ul className="mt-3 flex flex-col gap-3">
                     {replies.map((r) => {
@@ -182,7 +176,7 @@ export function FeedbackDetailPage(): React.JSX.Element {
 
       {/* 底部回复框：公开反馈只读 */}
       {fb !== null && !notFound && (
-        <div className="shrink-0 border-t border-border bg-card/60 px-6 py-3">
+        <div className="shrink-0 border-t border-border/55 bg-foreground/[0.02] px-6 py-3 dark:bg-foreground/[0.035] codex:border-border codex:bg-card">
           <div className="mx-auto w-full max-w-2xl">
             {canReply ? (
               <div className="flex gap-2">

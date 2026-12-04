@@ -558,8 +558,9 @@ const TrackRow = memo(function TrackRow(props: TrackRowProps): React.JSX.Element
         e.preventDefault();
         setCtx({ x: e.clientX, y: e.clientY });
       }}
-      className={`cv-row group flex min-h-14 w-full cursor-pointer items-center gap-3 rounded-lg px-4 py-2 text-left transition-colors hover:bg-secondary/60 focus-visible:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring codex:rounded-none codex:border-b codex:border-border/50 ${
-        selected ? "bg-primary/10 ring-1 ring-inset ring-primary/25" : activeRow ? "bg-primary/5" : ""
+      className={`cv-row group flex min-h-14 w-full cursor-pointer items-center gap-3 rounded-lg px-4 py-2 text-left transition-colors duration-fast hover:bg-secondary/55 focus-visible:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring codex:rounded-none codex:border-b codex:border-border/50 ${
+        // 选中靠中性底 + 细描边，正在播放只靠主色歌名与均衡条，不再整行染色
+        selected ? "bg-secondary ring-1 ring-inset ring-foreground/10" : activeRow ? "bg-secondary/45" : ""
         // 被屏蔽的行压暗：还能点、还能播（规则只是「别自动出现」），
         // 但要让人一眼看出它不在常规轮换里
       } ${disliked ? "opacity-40" : ""}`}
@@ -610,7 +611,7 @@ const TrackRow = memo(function TrackRow(props: TrackRowProps): React.JSX.Element
         )}
       </span>
       {!plainRow && (
-        <div className="h-9 w-9 shrink-0 overflow-hidden rounded-md bg-secondary">
+        <div className="h-9 w-9 shrink-0 overflow-hidden rounded-md bg-secondary ring-1 ring-inset ring-foreground/[0.06]">
           {t.platform === "local" ? (
             <LocalCover path={t.id} className="h-full w-full object-cover" />
           ) : cover ? (
@@ -624,7 +625,7 @@ const TrackRow = memo(function TrackRow(props: TrackRowProps): React.JSX.Element
           {/* 平台简称：本地曲目由 SourceTag 自己判空（本地没有"平台"可言） */}
           <SourceTag platform={t.platform} size="xs" />
           {!plainRow && isDownloaded && (
-            <span className="shrink-0 rounded bg-primary/15 px-1 py-px text-3xs text-primary">
+            <span className="shrink-0 rounded bg-secondary px-1 py-px text-3xs text-muted-foreground">
               已下载
             </span>
           )}
@@ -684,7 +685,7 @@ const TrackRow = memo(function TrackRow(props: TrackRowProps): React.JSX.Element
       </div>
       {/* 悬停露出队列操作：下一首播放 / 加入队尾（不打断当前播放）；
           本地模式第一个按钮改为「播放」，语义同点击整行（从这首起播当前列表） */}
-      <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
+      <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity duration-fast focus-within:opacity-100 group-hover:opacity-100">
         <button
           type="button"
           title={localRow ? "播放" : "下一首播放"}
@@ -702,7 +703,7 @@ const TrackRow = memo(function TrackRow(props: TrackRowProps): React.JSX.Element
               );
             }
           }}
-          className="rounded p-1 text-muted-foreground transition-colors hover:bg-background hover:text-foreground"
+          className="rounded-md p-1.5 text-muted-foreground transition-colors duration-fast hover:bg-secondary hover:text-foreground"
         >
           {/* 本地模式这个按钮就是「播放」，用 Play；其余列表是「下一首播放」，
               用 PlayNextIcon（播放三角 + 回车形 = 插到这首后面）。原先两处都用
@@ -724,7 +725,7 @@ const TrackRow = memo(function TrackRow(props: TrackRowProps): React.JSX.Element
               (err) => toastError(`加入播放队列失败：${errMsg(err)}`),
             );
           }}
-          className="rounded p-1 text-muted-foreground transition-colors hover:bg-background hover:text-foreground"
+          className="rounded-md p-1.5 text-muted-foreground transition-colors duration-fast hover:bg-secondary hover:text-foreground"
         >
           <ListEnd className="h-3.5 w-3.5" />
         </button>
@@ -739,7 +740,7 @@ const TrackRow = memo(function TrackRow(props: TrackRowProps): React.JSX.Element
             e.stopPropagation();
             setRatingAt({ x: e.clientX, y: e.clientY });
           }}
-          className="rounded p-1 text-muted-foreground transition-colors hover:bg-background hover:text-foreground"
+          className="rounded-md p-1.5 text-muted-foreground transition-colors duration-fast hover:bg-secondary hover:text-foreground"
         >
           <Star className={`h-3.5 w-3.5 ${rating > 0 ? "fill-amber-400 text-amber-400" : ""}`} />
         </button>
@@ -761,7 +762,7 @@ const TrackRow = memo(function TrackRow(props: TrackRowProps): React.JSX.Element
               onBanSong(t);
             }
           }}
-          className="rounded p-1 text-muted-foreground transition-colors hover:bg-background hover:text-foreground"
+          className="rounded-md p-1.5 text-muted-foreground transition-colors duration-fast hover:bg-secondary hover:text-foreground"
         >
           <Ban className="h-3.5 w-3.5" />
         </button>

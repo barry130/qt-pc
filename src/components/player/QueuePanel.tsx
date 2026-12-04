@@ -14,6 +14,7 @@ import {
 import * as ipc from "@/services/ipc";
 import { usePlayerStore } from "@/stores/player";
 import { radioOwnsQueue, useRadioStore } from "@/stores/radio";
+import { useAppearanceStore } from "@/stores/appearance";
 import { qtresCoverUrl, formatTime } from "@/lib/lrc";
 import { cn, errMsg } from "@/lib/utils";
 import { SourceTag } from "@/components/common/SourceTag";
@@ -25,7 +26,7 @@ import { IconButton } from "@/components/common/IconButton";
 import { PlayNextIcon } from "@/components/common/PlayNextIcon";
 import { useT } from "@/lib/i18n";
 import type { Track } from "@/types";
-import { Button } from "@/components/ui";
+import { Button, EmptyState } from "@/components/ui";
 import { SaveQueueDialog } from "./SaveQueueDialog";
 
 type QueueSnapshot = {
@@ -122,6 +123,7 @@ export function QueuePanel(): React.JSX.Element | null {
         : null;
   const currentRef = useRef<HTMLDivElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
+  const bgImage = useAppearanceStore((s) => (s.preference.uiTheme === "codex" ? "" : s.preference.bgImage));
 
   // 拖动排序：dragIndex 为被拖的行，overIndex 为当前悬停的行
   const [dragIndex, setDragIndex] = useState<number | null>(null);
@@ -493,7 +495,16 @@ export function QueuePanel(): React.JSX.Element | null {
   };
 
   return (
-    <aside className="flex h-full w-[320px] shrink-0 flex-col border-l border-border bg-card/60 backdrop-blur-sm codex:bg-background codex:backdrop-blur-none">
+    // 默认主题：队列是外框里与内容画布并排的第二块圆角画布（左侧留 8px 外框间距）；
+    // Codex：贴在内容右侧的通栏，只留一条左分隔线。
+    <aside
+      className={cn(
+        "ml-2 flex h-full w-[320px] shrink-0 flex-col overflow-hidden rounded-xl border border-border/45 backdrop-blur-xl codex:ml-0 codex:rounded-none codex:border-y-0 codex:border-r-0 codex:border-border codex:bg-background codex:backdrop-blur-none codex:shadow-none",
+        bgImage
+          ? "bg-background/72 shadow-[inset_1px_1px_0_rgba(255,255,255,0.22)] dark:shadow-[inset_1px_1px_0_rgba(255,255,255,0.06)]"
+          : "bg-background/85",
+      )}
+    >
       <div className="flex h-11 shrink-0 items-center justify-between border-b border-border px-3">
         {selecting ? (
           <>
@@ -635,9 +646,7 @@ export function QueuePanel(): React.JSX.Element | null {
       {saveSnapshot && <SaveQueueDialog tracks={saveSnapshot} onClose={() => setSaveSnapshot(null)} />}
       <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto">
         {queue.length === 0 ? (
-          <p className="p-6 text-center text-sm text-muted-foreground">
-            {tr("queue.empty")}
-          </p>
+          <EmptyState size="sm" icon={ListMusic} title={tr("queue.empty")} />
         ) : (
           queue.map((t, i) => (
             <QueueRow
@@ -737,9 +746,10 @@ const QueueRow = memo(function QueueRow({
       className={cn(
         // cv-row：视口外的行跳过布局与绘制（见 index.css）。队列可长达数百条，
         // 拖拽 / 多选时每次重渲都要处理全部行，跳绘能明显减轻滚动与拖拽的掉帧。
-        "cv-row group relative flex w-full cursor-pointer items-center gap-2 px-2 py-2 text-left transition-colors hover:bg-secondary",
-        active && "bg-primary/10 hover:bg-primary/10",
-        checked && "bg-primary/5",
+        "cv-row group relative flex w-full cursor-pointer items-center gap-2 px-2 py-2 text-left transition-colors hover:bg-secondary/60",
+        // 当前曲目已有左侧主色竖条做标识，底色只需中性抬一档
+        active && "bg-secondary hover:bg-secondary",
+        checked && !active && "bg-secondary/40",
         dragging && "opacity-50",
         dropTarget
           ? "border-t-2 border-primary"

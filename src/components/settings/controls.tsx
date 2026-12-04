@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { EmptyState } from "@/components/common/EmptyState";
 import * as ipc from "@/services/ipc";
 import { type AppearancePreference } from "@/types";
 import { ExternalLink } from "lucide-react";
@@ -48,10 +49,7 @@ export function GenericSection(props: { hint: string }): React.JSX.Element {
   const tr = useT();
   return (
     <div className="flex h-full min-h-40 flex-col items-center justify-center">
-      <div className="text-center text-sm text-muted-foreground">
-        <p>{tr("common.notDeveloped", { hint: props.hint })}</p>
-        <p className="mt-1 text-xs">{tr("common.comingSoon")}</p>
-      </div>
+      <EmptyState title={tr("common.notDeveloped", { hint: props.hint })} description={tr("common.comingSoon")} />
     </div>
   );
 }

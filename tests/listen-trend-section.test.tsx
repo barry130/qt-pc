@@ -49,8 +49,10 @@ function makeReport(rowName: string): ListenDayReport {
   };
 }
 
+// 按结构取卡片（区块里紧跟标题行的那一块），不按圆角类名：圆角随设计令牌调整
+//（2026-12-01 rounded-2xl → rounded-xl），而 rounded-xl 又与 Segmented 的轨道重名。
 function card(container: HTMLElement): HTMLElement {
-  const el = container.querySelector<HTMLElement>("[aria-busy], .rounded-2xl");
+  const el = container.querySelector<HTMLElement>('section[aria-label="听歌趋势"] > div:nth-of-type(2)');
   if (el === null) throw new Error("没有找到趋势卡片");
   return el;
 }

@@ -125,7 +125,7 @@ export function AiAssistantPage(): React.JSX.Element {
       {(
         <aside
           className={cn(
-            "flex shrink-0 flex-col border-r border-border bg-card/30 transition-[width]",
+            "flex shrink-0 flex-col border-r border-border/55 bg-foreground/[0.02] transition-[width] dark:bg-foreground/[0.03] codex:border-border/60 codex:bg-card",
             historyOpen ? "w-[200px]" : "w-0 overflow-hidden border-r-0",
           )}
         >
@@ -166,7 +166,7 @@ export function AiAssistantPage(): React.JSX.Element {
       )}
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <div className="flex items-center gap-2 border-b border-border px-4 py-2.5">
+        <div className="flex items-center gap-3 border-b border-border/60 px-6 pb-2.5 pt-3.5">
           <button
             type="button"
             title={historyOpen ? "收起历史对话" : "展开历史对话"}
@@ -182,10 +182,10 @@ export function AiAssistantPage(): React.JSX.Element {
           </button>
           <div className="min-w-0">
             <div className="flex items-center gap-1.5">
-              <Sparkles className="h-3.5 w-3.5 text-primary" />
-              <span className="truncate text-sm font-semibold">{chat.agentName}</span>
+              <Sparkles className="h-4 w-4 shrink-0 text-primary" aria-hidden />
+              <h1 className="truncate text-xl font-semibold leading-tight tracking-tight">{chat.agentName}</h1>
             </div>
-            <div className="truncate text-2xs text-muted-foreground">
+            <div className="mt-0.5 truncate text-xs text-muted-foreground">
               {MODE_SUBTITLE[chat.mode]}
             </div>
           </div>
@@ -209,11 +209,11 @@ export function AiAssistantPage(): React.JSX.Element {
           >
             <Info className="h-3.5 w-3.5 shrink-0" />
             <span className="min-w-0 flex-1">{chat.modeHint}</span>
-            <span className="shrink-0 text-2xs opacity-70">设置 → AI 可切换</span>
+            <span className="shrink-0 text-2xs">设置 → AI 可切换</span>
           </div>
         )}
 
-        <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
+        <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto px-6 py-4">
           <div className="mx-auto flex w-full max-w-3xl flex-col gap-4">
             {chat.loading ? (
               <div className="flex items-center justify-center gap-2 py-16 text-sm text-muted-foreground">
@@ -254,8 +254,8 @@ export function AiAssistantPage(): React.JSX.Element {
           </div>
         </div>
 
-        <div className="border-t border-border px-4 py-3">
-          <div className="mx-auto flex w-full max-w-3xl items-end gap-2">
+        <div className="px-6 pb-4 pt-2">
+          <div className="mx-auto flex w-full max-w-3xl items-end gap-2 rounded-xl border border-input/80 bg-foreground/[0.025] p-2 shadow-surface focus-within:border-ring/60 focus-within:ring-2 focus-within:ring-ring/20 dark:bg-foreground/[0.04] codex:border-input codex:bg-card">
             <textarea
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
@@ -267,7 +267,8 @@ export function AiAssistantPage(): React.JSX.Element {
               }}
               rows={1}
               placeholder="想听什么？Enter 发送，Shift+Enter 换行"
-              className="max-h-32 min-h-9 flex-1 resize-none rounded-xl border border-border bg-background px-3 py-2 text-sm outline-none transition-colors placeholder:text-muted-foreground focus:border-primary/60"
+              className="max-h-32 min-h-9 min-w-0 flex-1 resize-none bg-transparent px-2 py-2 text-sm outline-none placeholder:text-muted-foreground"
+              aria-label="向音乐助手提问"
             />
             {chat.sending ? (
               <Button
@@ -351,7 +352,7 @@ function EmptyState(props: {
   const picks = useMemo(() => props.suggestions.slice(0, 4), [props.suggestions]);
   return (
     <div className="flex flex-col items-center gap-4 py-14 text-center">
-      <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-primary/10 text-primary">
+      <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-primary/10 text-primary">
         <Sparkles className="h-6 w-6" />
       </div>
       <div>
@@ -360,7 +361,7 @@ function EmptyState(props: {
           {props.hint}
         </div>
       </div>
-      <div className="flex w-full max-w-lg flex-col gap-1.5">
+      <div className="grid w-full max-w-lg gap-2 @min-[45rem]/workspace:grid-cols-2">
         {picks.map((text) => (
           <Button
             key={text}

@@ -108,7 +108,7 @@ export const PlayingStyleControl = memo(function PlayingStyleControl(): React.JS
                       <span className="qt-style-preview-lines"><i /><i /><i /></span>
                     )}
                   </span>
-                  <span className="mt-2 flex items-center justify-between gap-1 text-xs font-medium">
+                  <span className="mt-2 flex items-center justify-between gap-1 text-xs font-medium text-foreground">
                     {item.label}
                     {style === item.id ? <Check className="h-3.5 w-3.5 text-primary" aria-hidden /> : null}
                   </span>

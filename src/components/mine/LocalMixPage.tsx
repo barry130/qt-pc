@@ -12,7 +12,7 @@ import { usePlayerStore } from "@/stores/player";
 import { TrackList } from "@/components/discovery/TrackList";
 import { TrackSortSelect } from "@/components/TrackSortSelect";
 import { DEFAULT_TRACK_SORT, parseTrackSort, sortTracks } from "@/lib/track-sort";
-import { Spinner } from "@/components/ui";
+import { Button, EmptyState, IconButton, PageHeader, RowsSkeleton } from "@/components/ui";
 
 /** 合辑详情实时重算，不把动态规则合辑保存成静态歌单。 */
 export function LocalMixPage({ mixKey }: { mixKey: string }): React.JSX.Element {
@@ -63,49 +63,28 @@ export function LocalMixPage({ mixKey }: { mixKey: string }): React.JSX.Element 
 
   return (
     <div className="flex h-full min-w-0 flex-col">
-      <header className="flex shrink-0 flex-wrap items-center gap-3 border-b border-border/70 px-6 pb-4 pt-5">
-        <button
-          type="button" aria-label="返回发现音乐" title="返回发现音乐"
-          onClick={() => void navigate({ to: "/" })}
-          className="rounded-full p-2 text-muted-foreground hover:bg-accent hover:text-foreground"
-        >
-          <ArrowLeft className="h-5 w-5" />
-        </button>
-        <div className="min-w-0 flex-1">
-          <h1 className="text-xl font-semibold leading-tight tracking-tight">{mix?.title ?? "本地合辑"}</h1>
-          <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">
-            {mix?.subtitle ?? "根据本机收听记录和收藏整理"}
-            {!loading && tracks.length > 0 ? ` · 精选 ${tracks.length} 首` : ""}
-          </p>
-        </div>
-        <button
-          type="button" aria-label="重新整理合辑" disabled={loading}
-          onClick={() => setRefreshKey((key) => key + 1)}
-          className="rounded-full p-2 text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50"
-        >
-          <RefreshCw className="h-4 w-4" />
-        </button>
-        <button
-          type="button" disabled={loading || playing || tracks.length === 0}
-          onClick={() => void playAll()}
-          className="flex items-center gap-2 rounded-full bg-primary px-4 py-2 text-sm font-medium text-primary-foreground disabled:opacity-50"
-        >
-          {playing ? <Spinner size="md" className="h-4 w-4" /> : <Play className="h-4 w-4" />}
-          播放全部
-        </button>
-      </header>
+      <PageHeader
+        className="border-b border-border/60"
+        title={<span className="flex items-center gap-2">
+          <IconButton label="返回发现音乐" onClick={() => void navigate({ to: "/" })}><ArrowLeft /></IconButton>
+          {mix?.title ?? "本地合辑"}
+        </span>}
+        description={`${mix?.subtitle ?? "根据本机收听记录和收藏整理"}${!loading && tracks.length > 0 ? ` · 精选 ${tracks.length} 首` : ""}`}
+        actions={<>
+          <TrackSortSelect value={sortValue} onChange={setSortValue} />
+          <IconButton label="重新整理合辑" disabled={loading} onClick={() => setRefreshKey((key) => key + 1)}><RefreshCw /></IconButton>
+          <Button variant="primary" icon={<Play />} loading={playing} disabled={loading || tracks.length === 0} onClick={() => void playAll()}>播放全部</Button>
+        </>}
+      />
       {error && <p role="alert" className="px-6 pt-4 text-sm text-destructive">{error}</p>}
-      <div className="flex shrink-0 items-center justify-end px-6 py-2">
-        <TrackSortSelect value={sortValue} onChange={setSortValue} />
-      </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-6">
         {loading ? (
-          <p className="py-12 text-center text-sm text-muted-foreground">正在整理合辑…</p>
+          <RowsSkeleton rows={8} label="正在整理合辑…" />
         ) : tracks.length > 0 ? (
           <TrackList tracks={sortedTracks} showIndex showCollect showDownload />
         ) : !error ? (
-          <p className="py-12 text-center text-sm text-muted-foreground">暂时没有足够的曲目，听听歌后再来看看。</p>
+          <EmptyState title="暂时没有足够的曲目" description="听听歌后再来看看。" />
         ) : null}
       </div>
     </div>

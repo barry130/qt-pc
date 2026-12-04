@@ -44,7 +44,7 @@ export function LocalMixSection(): React.JSX.Element | null {
 
   if (mixes.length < MIN_SHOWN_MIXES) return null;
   return (
-    <section className="@container mt-8 px-6" aria-label="为你整理">
+    <section className="@container mt-6 px-6" aria-label="为你整理">
       <SectionTitle
         title="为你整理"
         action={

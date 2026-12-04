@@ -16,7 +16,6 @@ import { NetworkSection } from "@/components/settings/sections/NetworkSection";
 import { AiSection } from "@/components/settings/sections/AiSection";
 import { useT, type MessageKey } from "@/lib/i18n";
 import { useEffect, useRef } from "react";
-import { useAppearanceStore } from "@/stores/appearance";
 
 // 页签文案走 i18n（B6 第二轮，R84）：这里只存键，显示时再取当前语言的词条
 const SECTION_TITLES: Record<string, MessageKey> = {
@@ -56,7 +55,7 @@ function SettingsTabs(props: { active: string }): React.JSX.Element {
   const offers = useSourceUpdateStore((s) => s.offers);
   const sourceDot = offers.length > 0;
   return (
-    <nav ref={navigationRef} aria-label={tr("settings.title")} className="mb-1 flex gap-1 overflow-x-auto border-b border-border/70 pb-2 codex:@min-[42rem]/workspace:flex-col codex:@min-[42rem]/workspace:overflow-visible codex:@min-[42rem]/workspace:border-b-0">
+    <nav ref={navigationRef} aria-label={tr("settings.title")} className="mb-1 flex gap-1 overflow-x-auto border-b border-border/70 pb-2 @min-[42rem]/workspace:flex-col @min-[42rem]/workspace:overflow-visible @min-[42rem]/workspace:border-b-0">
       {Object.entries(SECTION_TITLES).map(([key, labelKey]) => (
         <button
           key={key}
@@ -65,9 +64,9 @@ function SettingsTabs(props: { active: string }): React.JSX.Element {
           onClick={() =>
             void navigate({ to: "/settings/$section", params: { section: key } })
           }
-          className={`relative shrink-0 whitespace-nowrap rounded-lg px-3 py-2 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring codex:@min-[42rem]/workspace:text-left ${
+          className={`relative shrink-0 whitespace-nowrap rounded-lg px-3 py-2 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring @min-[42rem]/workspace:text-left ${
             props.active === key
-              ? "bg-primary/10 font-semibold text-primary codex:bg-secondary codex:text-foreground"
+              ? "bg-secondary font-medium text-foreground"
               : "text-muted-foreground hover:bg-secondary/60 hover:text-foreground"
           }`}
         >
@@ -86,14 +85,14 @@ function SettingsTabs(props: { active: string }): React.JSX.Element {
 
 export function SettingsPage(props: { section: string }): React.JSX.Element {
   const tr = useT();
-  const codex = useAppearanceStore((state) => state.preference.uiTheme === "codex");
   const labelKey = SECTION_TITLES[props.section];
   const title = labelKey ? tr(labelKey) : tr("settings.title");
   return (
     <PageContainer
       title={tr("settings.titleWithSection", { section: title })}
       stickyHeader={<SettingsTabs active={props.section} />}
-      headerLayout={codex ? "side" : "top"}
+      // 所有主题统一：正文够宽（42rem）时分区导航竖排在左栏，窄时回到顶部横排
+      headerLayout="side"
     >
       {props.section === "general" ? (
         <GeneralSection />

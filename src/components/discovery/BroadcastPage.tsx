@@ -21,11 +21,11 @@ function StationCover(props: { station: BroadcastStation }): React.JSX.Element {
       src={cover}
       alt=""
       loading="lazy"
-      className="h-11 w-11 shrink-0 rounded-md object-cover"
+      className="h-12 w-12 shrink-0 rounded-lg object-cover ring-1 ring-inset ring-foreground/[0.06]"
     />
   ) : (
     <div
-      className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground"
+      className="flex h-12 w-12 shrink-0 items-center justify-center rounded-lg bg-secondary text-muted-foreground"
       aria-hidden="true"
     >
       <Antenna className="h-5 w-5" />
@@ -54,9 +54,10 @@ function StationRow(props: { station: BroadcastStation }): React.JSX.Element {
 
   return (
     <div
+      aria-current={current ? "true" : undefined}
       className={
-        "flex min-h-14 items-center gap-3 rounded-lg px-3 py-2 transition-colors hover:bg-secondary/60 " +
-        (current ? "bg-primary/5" : "")
+        "flex min-w-0 items-center gap-3 rounded-lg border border-transparent px-3 py-3 transition-colors duration-fast " +
+        (current ? "border-border bg-secondary/70" : "hover:bg-secondary/50")
       }
     >
       <StationCover station={props.station} />
@@ -74,7 +75,7 @@ function StationRow(props: { station: BroadcastStation }): React.JSX.Element {
             </span>
           ) : null}
         </div>
-        <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+        <div className="mt-1 flex min-w-0 items-center gap-1.5 text-2xs text-muted-foreground">
           <span className="shrink-0">{props.station.region}</span>
           {program ? (
             <span className="truncate">{t("broadcast.onAir", { program })}</span>
@@ -92,16 +93,18 @@ function StationRow(props: { station: BroadcastStation }): React.JSX.Element {
         <Star className={"h-4 w-4 " + (favorited ? "fill-current" : "")} />
       </IconButton>
       {active && !paused && !buffering ? (
-        <IconButton size="lg" onClick={() => void pause()} label={t("broadcast.pause")}>
+        <IconButton size="lg" variant="primary" className="rounded-full" onClick={() => void pause()} label={t("broadcast.pause")}>
           <Pause className="h-4 w-4" />
         </IconButton>
       ) : active && paused ? (
-        <IconButton size="lg" onClick={() => void resume()} label={t("broadcast.resume")}>
+        <IconButton size="lg" variant="primary" className="rounded-full" onClick={() => void resume()} label={t("broadcast.resume")}>
           <Play className="h-4 w-4" />
         </IconButton>
       ) : (
         <IconButton
           size="lg"
+          variant="primary"
+          className="rounded-full"
           disabled={!hasLine || buffering}
           label={t(!hasLine ? "broadcast.noLines" : buffering ? "broadcast.buffering" : "broadcast.play")}
           onClick={() => { void play(props.station); void navigate({ to: "/broadcast/playing" }); }}
@@ -124,7 +127,7 @@ function StationList(props: { stations: BroadcastStation[]; emptyKey: MessageKey
     return <EmptyState title={t("broadcast.empty")} description={t(props.emptyKey)} />;
   }
   return (
-    <div className="flex flex-col gap-0.5">
+    <div className="grid grid-cols-1 gap-x-5 gap-y-1 @min-[52rem]/broadcast:grid-cols-2">
       {props.stations.map((station) => (
         <StationRow key={station.id} station={station} />
       ))}
@@ -187,26 +190,28 @@ export function BroadcastPage(): React.JSX.Element {
   const error = tab === "cloud" ? cloudError : tab === "browser" ? browserError : null;
 
   return (
-    <div className="flex h-full min-h-0 min-w-0 flex-col px-6 pb-6">
-      <PageHeader className="px-0 pb-6" title={t("nav.broadcast")} description={t("broadcast.pageSubtitle")} />
-
-      <div className="shrink-0">
-        <Segmented<BroadcastTab>
-          block
-          label={t("nav.broadcast")}
-          value={tab}
-          onChange={setTab}
-          options={[
-            { value: "cloud", label: t("broadcast.tabCloud") },
-            { value: "browser", label: t("broadcast.tabBrowser") },
-            { value: "cctv", label: t("broadcast.tabCctv") },
-            { value: "favorites", label: t("broadcast.tabFavorites") },
-          ]}
-        />
-      </div>
+    <div className="@container/broadcast flex h-full min-h-0 min-w-0 flex-col px-6 pb-3">
+      <PageHeader
+        className="px-0 pb-2.5 pt-3.5"
+        title={t("nav.broadcast")}
+        description={t("broadcast.pageSubtitle")}
+        actions={
+          <Segmented<BroadcastTab>
+            label={t("nav.broadcast")}
+            value={tab}
+            onChange={setTab}
+            options={[
+              { value: "cloud", label: t("broadcast.tabCloud") },
+              { value: "browser", label: t("broadcast.tabBrowser") },
+              { value: "cctv", label: t("broadcast.tabCctv") },
+              { value: "favorites", label: t("broadcast.tabFavorites") },
+            ]}
+          />
+        }
+      />
 
       {tab === "cloud" ? (
-        <div className="mt-4 flex shrink-0 flex-wrap items-center gap-2">
+        <div className="flex shrink-0 flex-wrap items-center gap-2 border-t border-border/50 pt-2.5">
           <Select
             wrapperClassName="w-36"
             value={categoryId}
@@ -237,14 +242,14 @@ export function BroadcastPage(): React.JSX.Element {
           <Button variant="outline" size="sm" loading={cloudLoading} icon={<RefreshCw />} onClick={() => void loadCloud(true)}>
             {cloudLoading ? t("broadcast.refreshing") : t("broadcast.refresh")}
           </Button>
-          <span className="text-xs text-muted-foreground">
+          <span className="ml-auto text-xs tabular-nums text-muted-foreground">
             {cloudRegion} · {cloudLoading ? t("broadcast.loading") : t("broadcast.stationCount", { count: String(cloudStations.length) })}
           </span>
         </div>
       ) : null}
 
       {tab === "browser" ? (
-        <div className="mt-4 flex shrink-0 flex-wrap items-center gap-2">
+        <div className="flex shrink-0 flex-wrap items-center gap-2 border-t border-border/50 pt-2.5">
           <Select
             wrapperClassName="w-36"
             value={browserProvinceCode}
@@ -259,14 +264,14 @@ export function BroadcastPage(): React.JSX.Element {
               </option>
             ))}
           </Select>
-          <span className="text-xs text-muted-foreground">
+          <span className="ml-auto text-xs tabular-nums text-muted-foreground">
             {browserLoading ? t("broadcast.loading") : t("broadcast.stationCount", { count: String(browserStations.length) })}
           </span>
         </div>
       ) : null}
 
       {tab === "cloud" || tab === "browser" ? (
-        <p id="broadcast-filter-scope" className="mt-2 shrink-0 text-xs text-muted-foreground">
+        <p id="broadcast-filter-scope" className="mt-1.5 shrink-0 text-2xs leading-relaxed text-muted-foreground">
           {t(tab === "cloud" ? "broadcast.cloudScope" : "broadcast.browserScope")}
         </p>
       ) : null}
@@ -276,7 +281,7 @@ export function BroadcastPage(): React.JSX.Element {
         aria-label={t("broadcast.stationList")}
         aria-busy={loading}
         tabIndex={0}
-        className="mt-2 min-h-0 flex-1 overflow-y-auto rounded-md focus-visible:outline-2 focus-visible:outline-ring"
+        className="mt-2.5 min-h-0 flex-1 overflow-y-auto rounded-lg focus-visible:outline-2 focus-visible:outline-ring"
       >
         {error ? (
           <ErrorRow message={error} onRetry={() => void (tab === "cloud" ? loadCloud(true) : loadBrowser(browserProvinceCode))} />

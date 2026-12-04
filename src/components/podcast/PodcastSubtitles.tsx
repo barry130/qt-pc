@@ -1,7 +1,7 @@
 import { useT } from "@/lib/i18n";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Captions, FileUp, Languages, RotateCcw, Settings2 } from "lucide-react";
-import { Button, Input, Select } from "@/components/ui";
+import { Button, EmptyState, Input, Pagination, Select } from "@/components/ui";
 import { ConfirmDialog } from "@/components/ui/modal";
 import { SubtitleSettings } from "@/components/podcast/SubtitleSettings";
 import { EMPTY_SUBTITLE_ENTRY, needsChineseTranslation, precedingSubtitleIndex, subtitleIndex, usePodcastSubtitleStore } from "@/stores/podcastSubtitles";
@@ -177,17 +177,17 @@ const SubtitleReader = memo(function SubtitleReader(props: { document: SubtitleD
         onChange={(event) => { setQuery(event.target.value); setPage(0); setFollowing(false); container.current?.scrollTo({ top: 0 }); }} />
       {search ? <><span role="status" className="text-2xs text-muted-foreground">{tr("tools.subtitles.matches", { count: indices.length })}</span><Button size="xs" variant="ghost" onClick={resumeFollowing}>{tr("tools.subtitles.clearSearch")}</Button></> : null}
     </div>
-    {indices.length > PAGE_SIZE ? <div className="flex shrink-0 items-center justify-center gap-2 pt-2 text-2xs text-muted-foreground">
-      <Button size="xs" variant="ghost" disabled={visiblePage === 0} onClick={() => changePage(visiblePage - 1)}>前 {PAGE_SIZE} 句</Button>
-      <span>{offset + 1}–{Math.min(offset + PAGE_SIZE, indices.length)} / {indices.length}</span>
-      <Button size="xs" variant="ghost" disabled={offset + PAGE_SIZE >= indices.length} onClick={() => changePage(visiblePage + 1)}>后 {PAGE_SIZE} 句</Button>
-    </div> : null}
+    {indices.length > PAGE_SIZE ? <Pagination align="center" className="shrink-0 pt-2" label="字幕分页"
+      status={`${offset + 1}–${Math.min(offset + PAGE_SIZE, indices.length)} / ${indices.length}`}
+      prevLabel={`前 ${PAGE_SIZE} 句`} nextLabel={`后 ${PAGE_SIZE} 句`}
+      canPrev={visiblePage !== 0} canNext={offset + PAGE_SIZE < indices.length}
+      onPrev={() => changePage(visiblePage - 1)} onNext={() => changePage(visiblePage + 1)} /> : null}
     <div ref={container} className="relative min-h-0 flex-1 overflow-y-auto py-5" tabIndex={0} aria-label="字幕正文"
       onWheel={stopFollowing} onTouchMove={stopFollowing} onPointerDown={(event) => { if (event.target === event.currentTarget) stopFollowing(); }}
       onKeyDown={(e) => { if (["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End"].includes(e.key)) stopFollowing(); }}>
       <div ref={content} className="mx-auto max-w-3xl space-y-2">
         {rows}
-        {indices.length === 0 ? <p className="py-8 text-center text-sm text-muted-foreground">{tr("tools.subtitles.noMatch")}</p> : null}
+        {indices.length === 0 ? <EmptyState size="sm" title={tr("tools.subtitles.noMatch")} /> : null}
       </div>
     </div>
     {doc.timed ? <div className="flex shrink-0 flex-wrap items-center justify-center gap-1 py-2">

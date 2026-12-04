@@ -765,10 +765,10 @@ export function SourceAccountsPage(): React.JSX.Element {
                 <div
                   key={item.id}
                   data-source-card={item.id}
-                  className={`rounded-xl border bg-card/60 px-4 py-3 ${
+                  className={`rounded-xl border bg-foreground/[0.02] px-5 py-4 dark:bg-foreground/[0.035] codex:bg-card ${
                     dragOverId === item.id && draggingId !== null && draggingId !== item.id
                       ? "border-primary shadow-sm"
-                      : "border-border"
+                      : "border-border/55 codex:border-border"
                   } ${draggingId === item.id ? "opacity-70 ring-2 ring-primary/60" : ""}`}
                 >
                   <div className="flex flex-wrap items-center justify-between gap-3">
@@ -959,9 +959,9 @@ export function SourceAccountsPage(): React.JSX.Element {
                       {!item.orphan ? (
                         <>
                           <div className="flex items-center justify-between gap-4 py-2">
-                            <div className="min-w-0">
-                              <p className="text-sm">启用平台</p>
-                              <p className="mt-0.5 text-xs text-muted-foreground">
+                            <div className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1">
+                              <p className="shrink-0 text-sm">启用平台</p>
+                              <p className="text-xs leading-relaxed text-muted-foreground">
                                 {sourceEnabled(item.id)
                                   ? `已启用 · 优先级第 ${sourceRank(item.id)}/${enabledSources.length} 位，拖动卡片左侧把手排序`
                                   : "关闭后该平台的搜索/歌单/榜单下线；正在播放与已收藏不受影响"}
@@ -977,9 +977,9 @@ export function SourceAccountsPage(): React.JSX.Element {
                             </span>
                           </div>
                           <div className="flex items-center justify-between gap-4 py-2">
-                            <div className="min-w-0">
-                              <p className="text-sm">参与聚合搜索</p>
-                              <p className="mt-0.5 text-xs text-muted-foreground">
+                            <div className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1">
+                              <p className="shrink-0 text-sm">参与聚合搜索</p>
+                              <p className="text-xs leading-relaxed text-muted-foreground">
                                 {sourceEnabled(item.id)
                                   ? "只影响聚合类搜索（全部音源、AI 找歌、跨源补充），单源搜索不受影响"
                                   : "启用平台后生效；原参与设置会保留"}
@@ -995,9 +995,9 @@ export function SourceAccountsPage(): React.JSX.Element {
                         </>
                       ) : null}
                       <div className="flex items-center justify-between gap-4 py-2">
-                        <div className="min-w-0">
-                          <p className="text-sm">数据请求使用登录态</p>
-                          <p className="mt-0.5 text-xs text-muted-foreground">
+                        <div className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1">
+                          <p className="shrink-0 text-sm">数据请求使用登录态</p>
+                          <p className="text-xs leading-relaxed text-muted-foreground">
                             搜索/歌单/歌词等数据请求带上该源凭据（如B站登录后才能取AI字幕歌词）。同步歌单也依赖此项，关闭时同步会报「未登录」。
                           </p>
                         </div>
@@ -1009,9 +1009,9 @@ export function SourceAccountsPage(): React.JSX.Element {
                         />
                       </div>
                       <div className="flex items-center justify-between gap-4 py-2">
-                        <div className="min-w-0">
-                          <p className="text-sm">播放请求使用登录态</p>
-                          <p className="mt-0.5 text-xs text-muted-foreground">
+                        <div className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1">
+                          <p className="shrink-0 text-sm">播放请求使用登录态</p>
+                          <p className="text-xs leading-relaxed text-muted-foreground">
                             取链/播放请求带上该源凭据（如大会员解锁 hires/dolby 音质档）。与数据请求互不影响。
                           </p>
                         </div>
@@ -1040,9 +1040,9 @@ export function SourceAccountsPage(): React.JSX.Element {
                             const current = row.value;
                             return (
                               <div key={`${row.key}-${qualityTick}`} className="flex items-center justify-between gap-4 py-2">
-                                <div className="min-w-0">
-                                  <p className="text-sm">{row.title}</p>
-                                  <p className="mt-0.5 text-xs text-muted-foreground">{row.desc}</p>
+                                <div className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1">
+                                  <p className="shrink-0 text-sm">{row.title}</p>
+                                  <p className="text-xs leading-relaxed text-muted-foreground">{row.desc}</p>
                                 </div>
                                 <Select
                                   value={current}

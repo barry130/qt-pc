@@ -4,11 +4,11 @@
  *
  * 用户原话 m04741：「我要和左边桌面歌词打开后效果一样就行」——要的是**队列按钮
  * 自身点亮**，和「桌面歌词」按钮开启态同一套填充，不是整条播放条换表面。
- * 先前两次跑偏（bg-card/70 → bg-card、整条换 bg-secondary）都被判定「没有变色 /
+ * 先前两次跑偏（bg-card → bg-card、整条换 bg-secondary）都被判定「没有变色 /
  * 不是我要的」，这里按最终口径锁住：
  *   1. 队列关闭：按钮不铺底色（走 hover 浅底那一套）；
  *   2. 队列打开：按钮铺主色填充，与桌面歌词开启态完全同款；
- *   3. 播放条根节点底色不随队列开关变化（恒为 bg-card/70）；
+ *   3. 播放条根节点底色不随队列开关变化（恒为 bg-card）；
  *   4. 播放页（m04913）：队列按钮禁用 —— 播放页不渲染 QueuePanel，点了没用。
  * 回归测试文件：tests/playerbar.queue-button.test.tsx。
  */
@@ -39,7 +39,7 @@ import { PLAYER_BAR_DEFAULT_VISIBLE } from "@/lib/player-bar";
 import { usePlayerBarStore } from "@/stores/playerBar";
 import { usePlayerStore } from "@/stores/player";
 
-/** 根节点的 class 集合（空格切分，避免 `bg-card` 误命中 `bg-card/70`） */
+/** 根节点的 class 集合（空格切分，避免 `bg-card` 误命中 `bg-card`） */
 function rootClasses(container: HTMLElement): string[] {
   const root = container.firstElementChild;
   expect(root).toBeTruthy();
@@ -96,13 +96,13 @@ describe("播放队列按钮：开启态点亮（与桌面歌词同款）", () =
     expect(queue.className).toMatch(/shadow-\[0_2px_8px_color-mix/);
   });
 
-  it("播放条底色不随队列开关变化：恒为 bg-card/70", () => {
+  it("播放条底色不随队列开关变化：恒为 bg-card", () => {
     const closed = rootClasses(renderBar());
-    expect(closed).toContain("bg-card/70");
+    expect(closed).toContain("bg-card/75");
 
     usePlayerStore.setState({ queueOpen: true });
     const open = rootClasses(renderBar());
-    expect(open).toContain("bg-card/70");
+    expect(open).toContain("bg-card/75");
     expect(open).not.toContain("bg-secondary");
   });
 

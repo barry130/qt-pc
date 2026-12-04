@@ -436,11 +436,11 @@ export function SearchPage(): React.JSX.Element {
    */
 
   return (
-    <div className="flex h-full min-w-0 flex-col">
-      <div className="relative flex shrink-0 items-center gap-2 border-b border-border/70 px-6 pb-4 pt-5">
+    <div className="@container/search flex h-full min-w-0 flex-col">
+      <div className="relative flex shrink-0 items-center gap-3 border-b border-border/50 px-6 pb-3 pt-3.5">
         <BackButton />
-        <Search className="h-4 w-4 text-muted-foreground" />
-        <div className="relative flex-1">
+        <div className="relative min-w-0 flex-1">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
           <input
             ref={inputRef}
             role="combobox"
@@ -479,7 +479,7 @@ export function SearchPage(): React.JSX.Element {
               }
             }}
             placeholder="搜索歌曲 / 歌单 / 歌手 / 专辑"
-            className="h-9 w-full rounded-md border border-input bg-background pl-3 pr-9 text-sm outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring"
+            className="h-10 w-full rounded-xl border border-input bg-secondary/40 pl-10 pr-9 text-sm outline-none transition-colors duration-fast placeholder:text-muted-foreground focus-visible:bg-background focus-visible:ring-2 focus-visible:ring-ring"
           />
           {keyword && (
             <button
@@ -497,43 +497,42 @@ export function SearchPage(): React.JSX.Element {
               <X className="h-3.5 w-3.5" />
             </button>
           )}
+          {suggestionsVisible && (
+            <div id={suggestionsId} role="listbox" aria-label={tr("tools.search.suggestions")} className="qt-popup-scroll absolute inset-x-0 top-full z-20 mt-2 rounded-xl border border-border bg-popover py-1 text-popover-foreground shadow-raised">
+              {suggestions.map((w, index) => (
+                <button
+                  key={w}
+                  id={`${suggestionsId}-${index}`}
+                  type="button"
+                  role="option"
+                  tabIndex={-1}
+                  aria-selected={index === suggestionIndex}
+                  // 保持输入焦点；真正的 click 同时支持鼠标、触摸与辅助技术。
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => submit(w)}
+                  className={`flex w-full items-center gap-2 px-3 py-1.5 text-left text-sm transition-colors hover:bg-secondary ${index === suggestionIndex ? "bg-secondary" : ""}`}
+                >
+                  <Search className="h-3 w-3 shrink-0 text-muted-foreground" />
+                  <span className="truncate">{w}</span>
+                </button>
+              ))}
+            </div>
+          )}
         </div>
         <Button
           variant="primary"
-          size="md"
+          size="lg"
           onClick={() => submit(keyword)}
           disabled={searching || !keyword.trim()}
         >
           {searching ? "搜索中…" : "搜索"}
         </Button>
-
-        {suggestionsVisible && (
-          <div id={suggestionsId} role="listbox" aria-label={tr("tools.search.suggestions")} className="qt-popup-scroll absolute left-14 right-32 top-full z-20 mt-1 rounded-xl border border-border bg-popover/95 backdrop-blur-xl py-1 text-popover-foreground shadow-raised">
-            {suggestions.map((w, index) => (
-              <button
-                key={w}
-                id={`${suggestionsId}-${index}`}
-                type="button"
-                role="option"
-                tabIndex={-1}
-                aria-selected={index === suggestionIndex}
-                // 保持输入焦点；真正的 click 同时支持鼠标、触摸与辅助技术。
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => submit(w)}
-                className={`flex w-full items-center gap-2 px-3 py-1.5 text-left text-sm transition-colors hover:bg-secondary ${index === suggestionIndex ? "bg-secondary" : ""}`}
-              >
-                <Search className="h-3 w-3 shrink-0 text-muted-foreground" />
-                <span className="truncate">{w}</span>
-              </button>
-            ))}
-          </div>
-        )}
       </div>
 
       {/* 页签栏只在**搜过之后**出现：落地页（历史 / 热搜）上没有结果可
           切，摆一排灰按钮只会让人以为「搜索已经开始但没结果」。 */}
       {searched && (
-      <div className="flex shrink-0 flex-wrap items-center gap-1 border-b border-border/70 px-6 py-2">
+      <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border/50 px-6 py-2">
         <Segmented
           label="搜索类型"
           value={tab}
@@ -691,7 +690,7 @@ function SearchLanding(props: {
   const nothing = props.history.length === 0 && props.hotWords.length === 0;
 
   return (
-    <div className="mx-auto w-full max-w-3xl px-6 py-7">
+    <div className="w-full px-6 py-4">
       {nothing && (
         <EmptyState title="输入歌名、歌手或专辑名开始搜索；搜过和听过的歌会自动出现在这里。" />
       )}
@@ -709,12 +708,12 @@ function SearchLanding(props: {
             {props.history.map((kw) => (
               <span
                 key={kw}
-                className="group flex h-7 items-center gap-1 rounded-full bg-secondary/60 pl-3 pr-1.5 text-xs"
+                className="group flex h-8 items-center gap-2 rounded-lg border border-border/60 bg-secondary/40 pl-3 pr-2 text-xs transition-colors duration-fast hover:bg-secondary"
               >
                 <button
                   type="button"
                   onClick={() => props.onPick(kw)}
-                  className="max-w-40 truncate transition-colors hover:text-primary"
+                  className="max-w-40 truncate rounded-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   title={kw}
                 >
                   {kw}
@@ -723,7 +722,7 @@ function SearchLanding(props: {
                   type="button"
                   aria-label={`删除历史 ${kw}`}
                   onClick={() => props.onRemoveHistory(kw)}
-                  className="rounded-full p-0.5 text-muted-foreground/60 transition-colors hover:bg-background hover:text-foreground"
+                  className="rounded-full p-0.5 text-muted-foreground transition-colors duration-fast hover:bg-background hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   <X className="h-3 w-3" />
                 </button>
@@ -737,19 +736,19 @@ function SearchLanding(props: {
         <LandingSection
           title="热门搜索"
           hint="多源聚合"
-          className="mt-7"
+          className={props.history.length > 0 ? "mt-8" : undefined}
         >
-          <ol className="mt-1 grid grid-cols-2 gap-x-8">
+          <ol className="grid grid-cols-1 gap-x-8 @min-[32rem]/search:grid-cols-2">
             {props.hotWords.slice(0, 14).map((word, i) => (
               <li key={word}>
                 <button
                   type="button"
                   onClick={() => props.onPick(word)}
-                  className="flex w-full items-center gap-2.5 py-1.5 text-left text-sm transition-colors hover:text-primary"
+                  className="flex w-full items-center gap-3 rounded-lg px-3 py-3 text-left text-sm transition-colors duration-fast hover:bg-secondary/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                 >
                   <span
-                    className={`w-4 shrink-0 text-right text-xs tabular-nums ${
-                      i < 3 ? "font-semibold text-primary" : "text-muted-foreground/60"
+                    className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-xs tabular-nums ${
+                      i < 3 ? "bg-secondary font-semibold text-foreground" : "text-muted-foreground"
                     }`}
                   >
                     {i + 1}
@@ -776,15 +775,15 @@ function LandingSection(props: {
   return (
     <section className={props.className}>
       <div className="flex items-center justify-between">
-        <h3 className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+        <h3 className="flex items-center gap-2 text-base font-semibold text-foreground">
           {props.title}
           {props.hint ? (
-            <span className="text-muted-foreground/60">· {props.hint}</span>
+            <span className="text-xs font-normal text-muted-foreground">{props.hint}</span>
           ) : null}
         </h3>
         {props.action}
       </div>
-      <div className="mt-2">{props.children}</div>
+      <div className="mt-4">{props.children}</div>
     </section>
   );
 }

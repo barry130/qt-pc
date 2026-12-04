@@ -33,7 +33,7 @@ export function PodcastTools(): React.JSX.Element {
   const speed = usePlayerStore((s) => s.state?.speed ?? 1);
   const casting = usePlayerStore((s) => s.state?.cast != null);
   const [busy, setBusy] = useState(false);
-  return <div className="mt-2 flex flex-wrap items-center justify-center gap-3">
+  return <div className="flex shrink-0 flex-wrap items-center justify-end gap-3">
     <span className="text-xs text-muted-foreground">{t("listening.podcast.reader")}</span>
     <Select aria-label={t("listening.podcast.speed")} wrapperClassName="w-28" controlSize="sm" value={speed} disabled={casting || busy}
       title={casting ? t("listening.podcast.castRate") : undefined}

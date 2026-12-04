@@ -142,8 +142,8 @@ describe("首页发现音乐卡片", () => {
 
   it("提供真实功能入口，进入首页不会自行开启 FM 或广播", () => {
     render(<Shortcuts />);
-    expect(screen.getAllByRole("article")).toHaveLength(8);
-    expect(screen.getAllByRole("article")[0].getAttribute("aria-label")).toBe("我的收藏");
+    expect(screen.getAllByRole("article")).toHaveLength(5);
+    expect(screen.getAllByRole("article")[0].getAttribute("aria-label")).toBe("每日推荐");
     expect(screen.getByRole("heading", { name: "发现音乐" })).toBeTruthy();
     expect(useRadioStore.getState().start).not.toHaveBeenCalled();
     expect(useBroadcastStore.getState().resume).not.toHaveBeenCalled();
@@ -163,7 +163,7 @@ describe("首页发现音乐卡片", () => {
     render(<DiscoveryShortcuts sourceLabel="测试音源" songs={[]} playlists={[]} charts={[]}
       showLatest={false} showPlaylists={false} showCharts={false} />);
     expect(screen.getAllByRole("article")).toHaveLength(5);
-    expect(screen.getAllByRole("article")[0].getAttribute("aria-label")).toBe("我的收藏");
+    expect(screen.getAllByRole("article")[0].getAttribute("aria-label")).toBe("每日推荐");
     fireEvent.click(screen.getByRole("button", { name: "我的收藏" }));
     expect(navigation.navigate).toHaveBeenLastCalledWith({ to: "/my/playlists" });
     expect(screen.queryByRole("heading", { name: "每日新歌" })).toBeNull();

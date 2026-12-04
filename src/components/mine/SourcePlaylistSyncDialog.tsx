@@ -11,7 +11,7 @@ import { SourceAuthExpiredError } from "@/lib/source-auth-error";
 import type { SourceAccountPlaylist } from "@/source-scripts";
 import { toast, toastError } from "@/stores/toast";
 import { errMsg } from "@/lib/utils";
-import { Badge, Button, Checkbox, LoadingState, Modal } from "@/components/ui";
+import { Badge, Button, Checkbox, EmptyState, LoadingState, Modal } from "@/components/ui";
 import { qtresImageSrc } from "@/lib/lrc";
 
 /**
@@ -233,7 +233,7 @@ export function SourcePlaylistSyncDialog(props: {
             ) : null}
           </>
         ) : total === 0 ? (
-          <p className="py-8 text-center text-xs text-muted-foreground">平台侧没有歌单</p>
+          <EmptyState size="sm" title="平台侧没有歌单" />
         ) : (
           <>
             <div className="mb-2 border-b border-border/60 pb-3">

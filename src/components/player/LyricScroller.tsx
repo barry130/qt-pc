@@ -290,7 +290,7 @@ export function LyricScroller(props: {
         ref={containerRef}
         data-testid="lyric-scroller"
         className={cn(
-          "relative h-full overflow-y-auto scroll-smooth px-8 [mask-image:linear-gradient(to_bottom,transparent,black_15%,black_85%,transparent)]",
+          "relative h-full overflow-y-auto scroll-smooth px-8 [mask-image:linear-gradient(to_bottom,transparent,black_12%,black_88%,transparent)]",
           dragging && "cursor-grabbing",
         )}
         style={{ touchAction: "none" }}
@@ -337,7 +337,7 @@ export function LyricScroller(props: {
           aria-live="polite"
         >
           <span className="h-px flex-1 bg-primary/40" />
-          <span className="rounded-full border border-primary/30 bg-background/95 px-3 py-1.5 text-xs shadow-sm">
+          <span className="rounded-full border border-border/70 bg-popover/90 px-3.5 py-1.5 text-xs shadow-raised backdrop-blur-md">
             <span className="font-medium tabular-nums text-primary">{formatTime(targetLine.timeMs + seekOffsetMs)}</span>
             <span className="ml-2 text-muted-foreground">松开定位 · Esc 取消</span>
           </span>
@@ -348,7 +348,7 @@ export function LyricScroller(props: {
         <button
           type="button"
           onClick={resumeFollow}
-          className="absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full border border-border/70 bg-background/95 px-3 py-1 text-2xs text-muted-foreground shadow-surface transition-colors duration-fast hover:text-foreground"
+          className="absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full border border-border/70 bg-popover/90 px-3.5 py-1.5 text-2xs font-medium text-muted-foreground shadow-raised backdrop-blur-md transition-colors duration-fast hover:border-border hover:text-foreground"
         >
           回到当前行
         </button>
@@ -411,12 +411,12 @@ const LyricLineRow = memo(function LyricLineRow(props: {
         onSeekMs(line.timeMs);
       } : undefined}
       className={cn(
-        "rounded-md text-center transition-[transform,color,background-color] duration-slow",
+        "rounded-md px-3 py-1 text-center transition-[transform,color,background-color] duration-slow",
         line.timeMs >= 0 && (dragging
           ? "cursor-grabbing"
           : "cursor-pointer hover:text-lyric-highlight/70 focus-visible:outline-none"),
         active
-          ? "qt-lyric-active scale-105 font-semibold text-lyric-highlight"
+          ? "qt-lyric-active origin-center scale-[1.03] font-semibold text-lyric-highlight"
           : "text-lyric-inactive",
         target && "bg-primary/10 ring-1 ring-primary/30",
       )}

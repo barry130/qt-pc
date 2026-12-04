@@ -14,12 +14,12 @@ const VARIANT: Record<
   titlebar: {
     group: "flex h-full items-stretch",
     button:
-      "flex w-11 items-center justify-center text-foreground/80 transition-colors hover:bg-secondary hover:text-foreground",
+      "flex w-11 items-center justify-center text-foreground/80 transition-colors duration-fast hover:bg-foreground/[0.06] hover:text-foreground codex:hover:bg-secondary",
   },
   floating: {
     group: "flex items-center gap-1",
     button:
-      "flex h-8 w-8 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground",
+      "flex h-8 w-8 items-center justify-center rounded-full text-muted-foreground transition-colors duration-fast hover:bg-foreground/[0.08] hover:text-foreground",
   },
 };
 
@@ -140,7 +140,7 @@ export function WindowControls(props: {
         onClick={() => void win.close()}
         className={cn(
           styles.button,
-          "hover:bg-destructive hover:text-white",
+          "hover:bg-destructive hover:text-white codex:hover:bg-destructive",
         )}
       >
         <X className="h-4 w-4" />

@@ -3,7 +3,7 @@ import { errMsg } from "@/lib/utils";
 import * as ipc from "@/services/ipc";
 import { toastError, toastSuccess } from "@/stores/toast";
 import { BackButton } from "@/components/layout/BackButton";
-import { Button, Segmented } from "@/components/ui";
+import { Button, Field, Input, PageHeader, Segmented, Textarea } from "@/components/ui";
 
 /**
  * 意见反馈提交页（路由 /feedback/submit，入口在反馈列表页右上「写反馈」）。
@@ -46,50 +46,42 @@ export function FeedbackSubmitPage(): React.JSX.Element {
   };
 
   return (
-    <div className="h-full min-w-0 overflow-y-auto">
-      <div className="px-6 pb-6 pt-5">
-      <div className="mb-6 flex items-center gap-2">
-        <BackButton />
-        <h1 className="text-xl font-semibold leading-tight tracking-tight">意见反馈</h1>
-      </div>
+    <div className="h-full min-w-0 overflow-y-auto px-6 pb-6">
+      <PageHeader className="px-0" title={<span className="flex items-center gap-2"><BackButton />意见反馈</span>} />
 
-      {/* 表单装进玻璃卡：壁纸页不做实底，与个人中心/资料编辑同一表面语言 */}
-      <div className="max-w-xl space-y-4 rounded-2xl border border-border bg-card/60 p-5">
+      <div className="max-w-xl space-y-5 rounded-xl border border-border/55 bg-foreground/[0.02] p-5 dark:bg-foreground/[0.035] codex:border-border/60 codex:bg-card">
         <div>
           <div className="mb-1 text-xs text-muted-foreground">反馈类型</div>
           <Segmented label="反馈类型" value={kind} options={[...KINDS]} onChange={setKind} />
         </div>
 
-        <div>
-          <div className="mb-1 text-xs text-muted-foreground">标题</div>
-          <input
+        <Field label="标题">
+          <Input
             value={title}
             onChange={(e) => setTitle(e.target.value)}
             placeholder="一句话描述"
-            className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring"
+            controlSize="md"
           />
-        </div>
+        </Field>
 
-        <div>
-          <div className="mb-1 text-xs text-muted-foreground">详细描述</div>
-          <textarea
+        <Field label="详细描述">
+          <Textarea
             value={content}
             onChange={(e) => setContent(e.target.value)}
             rows={6}
             placeholder="复现步骤、期望结果等"
-            className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring"
+            className="text-sm"
           />
-        </div>
+        </Field>
 
-        <div>
-          <div className="mb-1 text-xs text-muted-foreground">联系方式（选填）</div>
-          <input
+        <Field label="联系方式（选填）">
+          <Input
             value={contact}
             onChange={(e) => setContact(e.target.value)}
             placeholder="邮箱 / QQ，方便回访"
-            className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring"
+            controlSize="md"
           />
-        </div>
+        </Field>
 
         {error && (
           <div className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">
@@ -105,7 +97,6 @@ export function FeedbackSubmitPage(): React.JSX.Element {
         >
           {submitting ? "提交中…" : "提交反馈"}
         </Button>
-      </div>
       </div>
     </div>
   );

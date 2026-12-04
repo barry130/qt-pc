@@ -5,7 +5,7 @@ import {
   EyeOff,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { Button, Segmented } from "@/components/ui";
+import { Button, Input, Segmented } from "@/components/ui";
 import { IconButton } from "@/components/common/IconButton";
 
 /**
@@ -22,11 +22,11 @@ export function AuthShell(props: {
   children: React.ReactNode;
 }): React.JSX.Element {
   return (
-    <div className="flex h-full items-center justify-center overflow-y-auto p-6">
-      <div className="w-full max-w-sm">
-        <h1 className="text-center text-lg font-semibold">{props.title}</h1>
-        <p className="mt-1 text-center text-xs text-muted-foreground">{props.subtitle}</p>
-        <div className="mt-5 space-y-3">{props.children}</div>
+    <div className="flex h-full flex-col overflow-y-auto p-6">
+      <div className="mx-auto my-auto w-full max-w-sm shrink-0 rounded-xl border border-border/55 bg-foreground/[0.02] p-6 dark:bg-foreground/[0.035] codex:border-border/60 codex:bg-card">
+        <h1 className="text-center text-2xl font-semibold tracking-tight">{props.title}</h1>
+        <p className="mt-2 text-center text-xs leading-relaxed text-muted-foreground">{props.subtitle}</p>
+        <div className="mt-6 space-y-3">{props.children}</div>
       </div>
     </div>
   );
@@ -47,20 +47,19 @@ export function AuthInput(props: {
 }): React.JSX.Element {
   return (
     <div className="relative">
-      <input
+      <Input
         value={props.value}
         onChange={(e) => props.onChange(e.target.value)}
         type={props.type ?? "text"}
         placeholder={props.placeholder}
+        aria-label={props.placeholder}
+        controlSize="md"
         autoComplete={props.autoComplete}
         maxLength={props.maxLength}
         onKeyDown={(e) => {
           if (e.key === "Enter") props.onEnter?.();
         }}
-        className={cn(
-          "h-9 w-full rounded-md border border-input bg-background px-3 text-sm outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring",
-          props.action ? "pr-10" : "",
-        )}
+        className={cn(props.action && "pr-10")}
       />
       {props.action ? (
         <div className="absolute inset-y-0 right-0 flex items-center pr-1.5">

@@ -98,7 +98,7 @@ export function QtNoticeDialog(): React.JSX.Element | null {
         role="dialog"
         aria-modal="true"
         aria-labelledby="qt-notice-title"
-        className="qt-popup-scroll flex w-[560px] max-w-full flex-col rounded-2xl border border-border bg-background shadow-overlay"
+        className="qt-popup-scroll flex w-[560px] max-w-full flex-col rounded-xl border border-border bg-background shadow-overlay"
       >
         {notice.title && (
           <div className="shrink-0 px-6 pb-2 pt-6 text-center">

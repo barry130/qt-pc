@@ -137,18 +137,18 @@ export function SongRecognitionPage(): React.JSX.Element {
 
   return (
     <PageContainer title={t("recognition.title")}>
-      <div className="mx-auto grid min-h-full w-full max-w-5xl grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)] items-center gap-8 py-2 lg:gap-12">
+      <div className="mx-auto grid min-h-full w-full max-w-5xl items-center gap-6 py-4 @min-[40rem]/workspace:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)] @min-[56rem]/workspace:gap-12">
         <div className="relative flex aspect-square w-full max-w-[min(20rem,48vh)] items-center justify-center justify-self-center">
           <div aria-hidden className={cn("pointer-events-none absolute inset-0 rounded-full border border-border/50", busy && "border-primary/20")} />
           <div aria-hidden className={cn("pointer-events-none absolute inset-[10%] rounded-full border border-border/70", busy && "border-primary/30")} />
           <div aria-hidden className={cn("pointer-events-none absolute inset-[20%] rounded-full bg-primary/5", busy && "motion-safe:animate-pulse bg-primary/10")} />
           <IconButton label={busy ? t("recognition.cancelMic") : t("recognition.startMic")} variant="primary" size="lg"
-            className="relative h-[44%] w-[44%] rounded-full shadow-xl shadow-primary/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-4 focus-visible:ring-offset-background [&_svg]:h-[38%] [&_svg]:w-[38%]"
+            className="relative h-[44%] w-[44%] rounded-full shadow-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-4 focus-visible:ring-offset-background [&_svg]:h-[38%] [&_svg]:w-[38%]"
             onClick={() => { if (busy) cancel(); else void start(); }}>
             {busy ? <Square aria-hidden /> : <Mic aria-hidden strokeWidth={1.7} />}
           </IconButton>
         </div>
-        <div className="min-w-0 w-full max-w-md text-left">
+        <div className="w-full min-w-0 max-w-md justify-self-center text-left">
           <div role="status" aria-live="polite">
             <h2 className="text-xl font-semibold">{status}</h2>
             {view.phase === "error" ? <p className="mt-3 max-h-28 overflow-y-auto break-words text-sm leading-relaxed text-destructive" role="alert">{view.message}</p>

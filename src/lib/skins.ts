@@ -26,17 +26,17 @@ export interface SkinDef {
 
 export const SKINS: SkinDef[] = [
   {
-    // 默认皮肤：Deep Indigo 影院深色（设计库 Music Streaming 配色）。
-    // 深底用带靛蓝倾向的深蓝黑 #0F0F23，比中性近黑 #171717 更有氛围，
-    // 也给封面渐变 banner 和主色辉光留了色彩空间。
+    // 默认皮肤（2026-12-01 简约化）：底色与侧栏改为近中性的石墨 / 浅灰，
+    // 靛蓝只留在主色上。原先深底 #0F0F23、侧栏 #14142B 整片带蓝紫，
+    // 与封面色、皮肤主色同时出现时画面颜色过多。
     id: "default",
     name: "默认",
     primaryLight: "#4f46e5",
     primaryDark: "#6366f1",
     bgLight: "#ffffff",
-    bgDark: "#0f0f23",
-    sidebarLight: "#f4f4fb",
-    sidebarDark: "#14142b",
+    bgDark: "#161618",
+    sidebarLight: "#f7f7f8",
+    sidebarDark: "#121214",
   },
   {
     id: "sakura",
@@ -94,6 +94,63 @@ export function getSkin(id: string, customColor?: string): SkinDef {
     };
   }
   return SKINS.find((s) => s.id === id) ?? SKINS[0];
+}
+
+/**
+ * 由皮肤底色派生的表面层级（卡片 / 弹层 / 次级填充 / 描边 / 侧栏选中…）。
+ *
+ * 表面一律从「当前底色」出发混入少量墨色（浅色）或白色（深色），而不是写死一套
+ * 中性灰：这样樱花、暖阳等皮肤的卡片与描边会跟着底色带一点同族色调，
+ * 不会出现「暖色底 + 冷灰卡片」。输出是十六进制实色，canvas（分享卡片）与
+ * parseCssColor 都能直接用。底色解析不出来（非常规自定义值）时返回 null，
+ * 调用方回退 index.css 里的静态令牌。
+ */
+export const SURFACE_TOKEN_KEYS = [
+  "--card",
+  "--popover",
+  "--secondary",
+  "--muted",
+  "--accent",
+  "--border",
+  "--input",
+  "--sidebar-accent",
+  "--sidebar-border",
+] as const;
+
+export type SurfaceTokens = Record<(typeof SURFACE_TOKEN_KEYS)[number], string>;
+
+const LIGHT_INK: Rgb = [24, 24, 27];
+const DARK_INK: Rgb = [255, 255, 255];
+
+/** 混入墨色的占比：数值越大离底色越远（浅色向暗、深色向亮） */
+const SURFACE_STEPS = {
+  light: { card: 0, popover: 0, secondary: 0.045, muted: 0.04, accent: 0.065, border: 0.085, input: 0.13, sidebarAccent: 0.055, sidebarBorder: 0.075 },
+  dark: { card: 0.045, popover: 0.07, secondary: 0.08, muted: 0.055, accent: 0.1, border: 0.09, input: 0.13, sidebarAccent: 0.07, sidebarBorder: 0.07 },
+} as const;
+
+function rgbToHex([r, g, b]: Rgb): string {
+  return "#" + [r, g, b].map((c) => c.toString(16).padStart(2, "0")).join("");
+}
+
+export function surfaceTokens(background: string, sidebar: string, dark: boolean): SurfaceTokens | null {
+  const bg = hexToRgb(background);
+  const side = hexToRgb(sidebar) ?? bg;
+  if (!bg || !side) return null;
+  const ink = dark ? DARK_INK : LIGHT_INK;
+  const s = dark ? SURFACE_STEPS.dark : SURFACE_STEPS.light;
+  const on = (base: Rgb, w: number): string => rgbToHex(mixRgb(ink, base, w));
+  return {
+    // 浅色卡片保持纯白：底色本身就接近白，卡片靠描边与阴影分层
+    "--card": dark ? on(bg, s.card) : "#ffffff",
+    "--popover": dark ? on(bg, s.popover) : "#ffffff",
+    "--secondary": on(bg, s.secondary),
+    "--muted": on(bg, s.muted),
+    "--accent": on(bg, s.accent),
+    "--border": on(bg, s.border),
+    "--input": on(bg, s.input),
+    "--sidebar-accent": on(side, s.sidebarAccent),
+    "--sidebar-border": on(side, s.sidebarBorder),
+  };
 }
 
 /** 判断 RGB 颜色是否偏亮（需要暗色前景文本） */
@@ -349,7 +406,8 @@ export async function extractCoverAccent(url: string): Promise<string | null> {
 export type Rgb = [number, number, number];
 
 /**
- * 估算对比度用的参考底色：浅色主题取纯白、深色主题取最深那档（#0f0f23）。
+ * 估算对比度用的参考底色：浅色主题取纯白、深色主题取比各皮肤深色底都更深的一档
+ *（#0f0f23，旧默认深底；现行最深的是默认皮肤 #161618）。
  * 都取极端值 —— 底色越接近白/黑，算出来的补偿越保守（宁可深一点也别看不清）。
  */
 export const LIGHT_BACKDROP: Rgb = [255, 255, 255];

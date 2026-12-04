@@ -31,6 +31,7 @@ import {
   HeroEyebrow,
   HeroMeta,
   HeroPlayButton,
+  HeroTitle,
   Modal,
   Button,
 } from "@/components/ui";
@@ -466,12 +467,12 @@ function PlaylistDetailContent(props: PlaylistDetailPageProps): React.JSX.Elemen
             行不设 items-start（默认 stretch）——信息列/右列要拉满行高走
             justify-end 贴底（用户 2026-11-14：以下面为基准往上展示），
             返回键单独 self-start 贴顶。 */}
-        <div className="relative flex gap-5 px-6 pb-6 pt-5">
+        <div className="relative flex gap-4 px-6 pb-3.5 pt-3.5">
           <BackButton className="self-start" />
           {/* 封面高度 = 整块 hero 的高度：右侧内容（标题 / 计数 / 简介 / 按钮）全部
               收在这个高度以内，不许把页头撑得比封面高（用户 2026-10-24：「左边图片，
               右边内容，高度不要超过图片，内容全部往右边搭」）。与每日推荐页同尺寸，
-              两页 hero 模板保持一套；歌单/专辑页保持 144px 那套，不动。 */}
+              两页 hero 模板保持一套（h-36 / 144px）；专辑/歌手页用 h-28 / 112px。 */}
           <div className="group/cover relative shrink-0">
             <HeroCover src={cover} fallback={name || (isChart ? tr("playlist.detail.fallbackChart") : tr("playlist.detail.fallbackPlaylist"))} size="lg" />
             {isLocal ? (
@@ -479,17 +480,15 @@ function PlaylistDetailContent(props: PlaylistDetailPageProps): React.JSX.Elemen
                 type="button"
                 onClick={() => setEditOpen(true)}
                 aria-label={tr("playlist.edit.changeCover")}
-                className="absolute inset-0 flex items-end justify-center rounded-2xl bg-black/45 pb-3 text-xs font-medium text-white opacity-0 transition-opacity hover:opacity-100 group-hover/cover:opacity-100"
+                className="absolute inset-0 flex items-end justify-center rounded-xl bg-black/45 pb-3 codex:rounded-lg text-xs font-medium text-white opacity-0 transition-opacity hover:opacity-100 group-hover/cover:opacity-100"
               >
                 {tr("playlist.edit.changeCover")}
               </button>
             ) : null}
           </div>
-          <div className="flex min-w-0 flex-1 flex-col justify-end pb-1">
+          <div className="flex min-w-0 flex-1 flex-col justify-end pb-0.5">
             <HeroEyebrow>{isLocal ? tr("nav.myPlaylists") : isChart ? "榜单" : "歌单"}</HeroEyebrow>
-            <h1 className="mt-1 truncate text-2xl font-bold tracking-tight">
-              {name || fallbackTitle}
-            </h1>
+            <HeroTitle>{name || fallbackTitle}</HeroTitle>
             {/* 只报「共 N 首歌」：各音源 playCount 口径不一（有的算累计播放、
                 有的直接给歌数），拿不到一致含义就不摆出来 */}
             {!loading ? (
@@ -498,9 +497,9 @@ function PlaylistDetailContent(props: PlaylistDetailPageProps): React.JSX.Elemen
             {/* 榜单不带简介：它是榜单，简介位留给歌单（在线歌单的简介本来就长，
                 这里 line-clamp-2 兜住 —— 多一行就会把 hero 撑得比封面高） */}
             {description ? (
-              <p className="mt-2 line-clamp-2 text-xs text-muted-foreground">{description}</p>
+              <p className="mt-1 line-clamp-2 text-xs text-muted-foreground">{description}</p>
             ) : null}
-            <div className="mt-3 flex flex-wrap items-center gap-2">
+            <div className="mt-2 flex flex-wrap items-center gap-2">
               <HeroPlayButton disabled={loading || visibleTracks.length === 0} onClick={() => void playQueue(sortedTracks, 0)} />
               {/* 歌单级收藏只给歌单（榜单没有这个层级），且两颗来源点下去
                   不是一回事：

@@ -27,23 +27,23 @@ import { IconButton } from "@/components/common/IconButton";
 /** 铺底：放大 125% 的封面 + 往页面底色过渡的渐变。裁切落在这一层。 */
 export function HeroBackdrop(props: { src: string }): React.JSX.Element {
   return (
-    <div className="absolute inset-0 overflow-hidden codex:hidden">
+    <div className="pointer-events-none absolute inset-0 overflow-hidden [mask-image:linear-gradient(to_bottom,black_30%,transparent_100%)] codex:hidden">
       <img
         src={props.src}
         alt=""
         aria-hidden
         draggable={false}
-        className="absolute inset-0 h-full w-full scale-125 select-none object-cover opacity-25 blur-3xl"
+        className="absolute inset-0 h-full w-full scale-125 select-none object-cover opacity-22 blur-3xl"
       />
-      <div className="absolute inset-0 bg-gradient-to-b from-background/10 to-[color:var(--page-fade)]" />
+      <div className="absolute inset-0 bg-gradient-to-b from-background/15 via-background/5 to-transparent" />
     </div>
   );
 }
 
 /**
  * 方形封面。`size` 跟着页头信息量走：
- * - `md`（h-36 / 144px）专辑、歌手这类只有标题+曲数的页；
- * - `lg`（h-44 / 176px）每日推荐、歌单详情这类右侧信息更多的页。
+ * - `md`（h-28 / 112px）专辑、歌手这类只有标题+曲数的页；
+ * - `lg`（h-36 / 144px）每日推荐、歌单详情这类右侧信息更多的页。
  *
  * 没封面时退化成首字方块（不是空白灰块）：列表里认封面，详情页认字更快。
  */
@@ -56,8 +56,8 @@ export function HeroCover(props: {
   return (
     <div
       className={cn(
-        "shrink-0 overflow-hidden rounded-xl bg-secondary shadow-surface ring-1 ring-border/60 codex:rounded-lg codex:shadow-none",
-        size === "lg" ? "h-44 w-44" : "h-36 w-36",
+        "shrink-0 overflow-hidden rounded-xl bg-secondary shadow-raised ring-1 ring-foreground/[0.08] codex:rounded-lg codex:shadow-none",
+        size === "lg" ? "h-36 w-36" : "h-28 w-28",
       )}
     >
       {props.src ? (
@@ -84,7 +84,7 @@ export function HeroEyebrow(props: {
   return (
     <p
       className={cn(
-        "text-2xs font-medium tracking-wide text-muted-foreground",
+        "text-2xs font-medium text-muted-foreground",
         props.className,
       )}
     >
@@ -99,7 +99,7 @@ export function HeroTitle(props: {
   className?: string;
 }): React.JSX.Element {
   return (
-    <h1 className={cn("mt-1 truncate text-2xl font-semibold tracking-tight", props.className)}>
+    <h1 className={cn("mt-0.5 truncate text-xl font-semibold tracking-tight", props.className)}>
       {props.children}
     </h1>
   );
@@ -115,7 +115,7 @@ export function HeroMeta(props: {
   return (
     <p
       role={props.live ? "status" : undefined}
-      className={cn("mt-1 text-xs text-muted-foreground", props.className)}
+      className={cn("mt-0.5 text-xs text-muted-foreground", props.className)}
     >
       {props.children}
     </p>
@@ -156,7 +156,7 @@ export function DetailHero(props: {
 }): React.JSX.Element {
   const Tag = props.as ?? "header";
   return (
-    <Tag className={cn("relative shrink-0 border-b border-border", props.className)}>
+    <Tag className={cn("relative shrink-0 border-b border-border/60 codex:border-border", props.className)}>
       {props.coverUrl ? <HeroBackdrop src={props.coverUrl} /> : null}
       {props.children}
     </Tag>

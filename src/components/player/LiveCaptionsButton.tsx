@@ -20,7 +20,7 @@ export function LiveCaptionsTrigger(): React.JSX.Element {
   const tr = useT();
   const open = useLiveCaptionStore(s => s.panelOpen);
   const active = useLiveCaptionStore(s => Boolean(s.session?.active) || s.broadcastEnabled);
-  return <IconButton label={tr("settings.ai.subtitleLiveCaptions")} size="md" hover="secondary" ariaHasPopup="dialog" ariaExpanded={open}
+  return <IconButton label={tr("settings.ai.subtitleLiveCaptions")} size="md" hover="chrome" ariaHasPopup="dialog" ariaExpanded={open}
     className={active ? "text-primary" : ""} onClick={() => useLiveCaptionStore.getState().setPanelOpen(true)}><Captions aria-hidden /></IconButton>;
 }
 

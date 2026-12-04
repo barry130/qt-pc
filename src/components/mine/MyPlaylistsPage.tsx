@@ -21,7 +21,7 @@ import { IconButton } from "@/components/common/IconButton";
 import { useKeepAliveActive } from "@/components/layout/keepAliveActive";
 import { useDismissOnOutside } from "@/hooks/useDismissOnOutside";
 
-import { EmptyState, PageHeader, RowsSkeleton } from "@/components/ui";
+import { EmptyState, Input, PageHeader, RowsSkeleton } from "@/components/ui";
 /**
  * 我的歌单（路由 /my/playlists，DESIGN §5.3）——「我的歌单」与「收藏」已合成一页。
  *
@@ -242,16 +242,16 @@ export function MyPlaylistsPage(): React.JSX.Element {
         title={tr("nav.myPlaylists")}
         description={`共 ${local.length} 个本地歌单 · ${online.length} 个在线歌单`}
         className="border-b border-border/70"
-      >
-        <div className="flex gap-2">
-          <input
+        actions={<div className="flex max-w-full items-center gap-2">
+          <Input
             value={name}
             onChange={(e) => setName(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter") void create();
             }}
             placeholder="新建歌单名称"
-            className="h-8 flex-1 rounded-md border border-input bg-background px-3 text-xs outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring"
+            aria-label="新建歌单名称"
+            className="w-52 min-w-0"
           />
           <IconButton
             label="新建歌单"
@@ -281,8 +281,8 @@ export function MyPlaylistsPage(): React.JSX.Element {
           >
             <SlidersHorizontal />
           </IconButton>
-        </div>
-      </PageHeader>
+        </div>}
+      />
 
       <div className="min-h-0 flex-1 overflow-y-auto pb-6 pt-2">
         {error && (
@@ -389,13 +389,14 @@ function Group(props: {
   // 在线歌单的源展示名走数据包注册表（stores/sourceRegistry）
   const sourceLabel = useSourceLabelFn();
   return (
-    <div className="pb-2">
-      <h2 className="px-6 pb-2 pt-3 text-xs text-muted-foreground">
+    <div className="px-6 pb-5">
+      <h2 className="flex items-center gap-2 pb-3 pt-3 text-sm font-semibold">
         {props.title}
+        <span className="text-xs font-normal tabular-nums text-muted-foreground">{props.items.length}</span>
       </h2>
       {/* 空分组也保留标题与引导：另一组有内容时，这组空着要说得清为什么 */}
       {props.items.length === 0 ? (
-        <p className="px-6 py-2 text-xs text-muted-foreground">{props.emptyHint}</p>
+        <p className="py-2 text-xs text-muted-foreground">{props.emptyHint}</p>
       ) : (
         <ul>
         {props.items.map((p) => {
@@ -403,7 +404,7 @@ function Group(props: {
           return (
             <li
               key={`${p.platform}:${p.pid}`}
-            className="flex items-center gap-3 border-b border-border/50 px-6 py-2"
+            className="flex items-center gap-3 rounded-lg border-b border-border/40 px-3 py-3 transition-colors duration-fast last:border-b-0 hover:bg-secondary/60 focus-within:bg-secondary/60"
             >
               <PlaylistCoverImage p={p} />
 
@@ -426,14 +427,14 @@ function Group(props: {
                   className="min-w-0 flex-1 text-left"
                 >
                   <div className="flex items-center gap-1.5">
-                    <span className="truncate text-sm">{p.name}</span>
+                    <span className="truncate text-sm font-medium">{p.name}</span>
                     {p.isSmart === true && (
                       <span className="shrink-0 rounded bg-primary/10 px-1 py-0.5 text-2xs text-primary">
                         智能
                       </span>
                     )}
                   </div>
-                  <div className="text-xs text-muted-foreground">
+                  <div className="mt-1 text-xs text-muted-foreground">
                     {p.platform === ipc.LOCAL_PLATFORM
                       ? p.isSmart === true
                         ? `按规则自动收集 · ${p.trackCount} 首`
@@ -537,10 +538,10 @@ function PlaylistCoverImage({ p }: { p: MyPlaylistSummary }): React.JSX.Element 
       <img
         src="/static/icon/xxxhdpi.png"
         alt=""
-        className="h-10 w-10 shrink-0 rounded object-cover"
+        className="h-12 w-12 shrink-0 rounded-lg object-cover"
         draggable={false}
       />
     );
   }
-  return <img src={src} alt="" className="h-10 w-10 shrink-0 rounded object-cover" />;
+  return <img src={src} alt="" className="h-12 w-12 shrink-0 rounded-lg object-cover" />;
 }

@@ -149,6 +149,9 @@ export function HistoryPage(): React.JSX.Element {
             )}
         </>}
         actions={<>
+          <Input type="search" aria-label={tr("tools.history.searchLabel")} placeholder={tr("tools.history.searchPlaceholder")} value={query}
+            className="w-64 max-w-full"
+            onChange={(e) => { setQuery(e.target.value); setSelected(new Set()); }} />
           {selected.size > 0 && (
             <>
               <span className="text-xs text-muted-foreground">
@@ -179,10 +182,7 @@ export function HistoryPage(): React.JSX.Element {
             </IconButton>
           )}
         </>}
-      >
-        <Input type="search" aria-label={tr("tools.history.searchLabel")} placeholder={tr("tools.history.searchPlaceholder")} value={query}
-          onChange={(e) => { setQuery(e.target.value); setSelected(new Set()); }} />
-      </PageHeader>
+      />
       <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-6 pt-2">
         {error && (
           <div className="p-6 text-center text-sm text-destructive">

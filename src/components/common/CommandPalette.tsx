@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useFocusTrap } from "@/hooks/useFocusTrap";
 import { useViewportClamp } from "@/components/ui/modal";
+import { EmptyState } from "@/components/common/EmptyState";
 import { isComposingEnter } from "@/lib/keyboard";
 import { useNavigate } from "@tanstack/react-router";
 import {
@@ -400,9 +401,7 @@ export function CommandPalette(): React.JSX.Element | null {
           className="min-h-12 flex-1 overflow-y-auto overscroll-contain p-1.5"
         >
           {results.length === 0 ? (
-            <div className="px-3 py-6 text-center text-sm text-muted-foreground">
-              没有匹配的页面或操作
-            </div>
+            <EmptyState size="sm" title="没有匹配的页面或操作" />
           ) : (
             results.map((cmd, index) => {
               const Icon = cmd.icon;
