@@ -1247,6 +1247,8 @@ fn default_appearance() -> serde_json::Value {
         "followCoverColor": false,
         "reduceMotion": false,
         "fontScale": 1.0,
+        "fontStyle": "studio",
+        "customFontName": "",
         "bgImage": "",
     })
 }

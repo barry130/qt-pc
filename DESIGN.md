@@ -2878,6 +2878,8 @@ export interface AppearancePreference {
   followCoverColor: boolean     // 是否启用封面取色
   reduceMotion: boolean         // 低性能设备关闭动画
   fontScale: number             // 0.9 ~ 1.3
+  fontStyle: 'studio' | 'system' | 'light' | 'serif' | 'custom' // 默认 studio（内置 QtStudioSans，与移动端一致）
+  customFontName: string        // 已导入的本地自定义字体展示名（二进制数据单独存 appearance.customFontData）
 }
 
 /** 皮肤定义，即 .ltskin.json 文件内容 */

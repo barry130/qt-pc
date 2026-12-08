@@ -4,6 +4,34 @@
 @custom-variant dark (&:is(.dark *));
 @custom-variant codex (&:where([data-ui-theme="codex"], [data-ui-theme="codex"] *));
 
+@font-face {
+  font-family: "QtStudioSans";
+  src: url("/static/fonts/qt-studio-sans.ttf") format("truetype");
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+}
+@font-face {
+  font-family: "QtLightLatin";
+  src: local("Segoe UI Light"), local("HelveticaNeue-Light"), local("Helvetica Neue Light");
+  font-style: normal;
+  font-weight: 400;
+  unicode-range: U+0000-024F, U+1E00-1EFF, U+2000-206F, U+20A0-20CF, U+2100-214F;
+}
+@font-face {
+  font-family: "QtLightCjk";
+  src:
+    local("PingFang SC Light"),
+    local("PingFangSC-Light"),
+    local("Microsoft YaHei UI Light"),
+    local("Microsoft YaHei Light"),
+    local("DengXian Light"),
+    local("Noto Sans CJK SC Light"),
+    local("Source Han Sans SC Light");
+  font-style: normal;
+  font-weight: 400;
+}
+
 .qt-popup-scroll,
 [data-qt-popover] > .absolute {
   max-height: 60vh;
@@ -24,6 +52,16 @@
 :root {
   /* 圆角收紧一档（0.75 → 0.625rem）：rounded-xl 从 16px 降到 14px，卡片不再显得鼓胀 */
   --radius: 0.625rem;
+  --app-font-family:
+    "QtStudioSans",
+    "Segoe UI Variable Text",
+    "Segoe UI",
+    "MiSans",
+    "HarmonyOS Sans SC",
+    "Microsoft YaHei UI",
+    "Microsoft YaHei",
+    system-ui,
+    sans-serif;
   --background: #ffffff;
   --foreground: oklch(0.21 0.006 270);
   --card: oklch(1 0 0);
@@ -192,6 +230,7 @@
 }
 
 @theme inline {
+  --font-sans: var(--app-font-family);
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);
@@ -302,17 +341,7 @@
     color: var(--foreground);
     /* 浅色模式下细字重更清晰锐利（Windows ClearType 偏灰时改善明显） */
     -webkit-font-smoothing: antialiased;
-    /* 正文用 Segoe UI Variable 的 Text 光学尺寸：Display 是为 20px 以上标题调的，
-       14px 正文下字距偏紧 */
-    font-family:
-      "Segoe UI Variable Text",
-      "Segoe UI",
-      "MiSans",
-      "HarmonyOS Sans SC",
-      "Microsoft YaHei UI",
-      "Microsoft YaHei",
-      system-ui,
-      sans-serif;
+    font-family: var(--app-font-family);
     overflow: hidden;
     user-select: none;
   }

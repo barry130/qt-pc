@@ -617,6 +617,8 @@ export interface SourceRegistry {
 }
 
 /** 外观偏好（DESIGN §9.2 AppearancePreference，存 SQLite settings 表） */
+export type FontStyleId = "studio" | "system" | "light" | "serif" | "custom";
+
 export interface AppearancePreference {
   uiTheme: "default" | "codex";
   /** 亮暗模式：浅色 / 深色 / 跟随系统 */
@@ -631,6 +633,10 @@ export interface AppearancePreference {
   reduceMotion: boolean;
   /** 字体缩放倍率（0.85–1.25） */
   fontScale: number;
+  /** 全局字体风格（默认 studio = 内置 QtStudioSans，与 qt-uniappx 一致） */
+  fontStyle: FontStyleId;
+  /** 已导入的自定义字体展示名（fontStyle="custom" 或预留展示用） */
+  customFontName: string;
   /** 背景图片（data URL，留空则不显示） */
   bgImage: string;
 }
@@ -644,6 +650,8 @@ export const DEFAULT_APPEARANCE: AppearancePreference = {
   followCoverColor: false,
   reduceMotion: false,
   fontScale: 1.0,
+  fontStyle: "studio",
+  customFontName: "",
   bgImage: "",
 };
 

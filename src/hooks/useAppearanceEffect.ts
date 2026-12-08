@@ -1,6 +1,15 @@
 import { useEffect } from "react";
 import { useAppearanceStore } from "@/stores/appearance";
 import { SURFACE_TOKEN_KEYS, getSkin, hexToRgb, isLightColor, surfaceTokens } from "@/lib/skins";
+import {
+  isCustomFontLoaded,
+  loadCustomFontFace,
+  normalizeFontStyle,
+  readStoredCustomFontData,
+  resolveFontFamily,
+  subscribeCustomFontState,
+  unloadCustomFontFace,
+} from "@/lib/fonts";
 import type { AppearancePreference } from "@/types";
 
 /**
@@ -61,6 +70,8 @@ export function useAppearanceEffect(): void {
     uiTheme,
     mode,
     fontScale,
+    fontStyle,
+    customFontName,
     reduceMotion,
     skinId,
     followCoverColor,
@@ -188,6 +199,41 @@ export function useAppearanceEffect(): void {
       root.style.transition = "";
     };
   }, [fontScale, reduceMotion]);
+
+  // 字体风格与自定义字体同步（主窗与迷你窗共用，默认 studio = 内置 QtStudioSans）
+  useEffect(() => {
+    const root = document.documentElement;
+    const resolvedStyle = normalizeFontStyle(fontStyle);
+    const hasCustomName = customFontName.trim().length > 0;
+    let cancelled = false;
+
+    const applyFont = (): void => {
+      root.style.setProperty(
+        "--app-font-family",
+        resolveFontFamily(resolvedStyle, isCustomFontLoaded()),
+      );
+      root.dataset.fontStyle = resolvedStyle;
+    };
+
+    if (!hasCustomName && resolvedStyle !== "custom" && isCustomFontLoaded()) {
+      unloadCustomFontFace();
+    }
+
+    applyFont();
+    const unsubscribe = subscribeCustomFontState(applyFont);
+
+    if ((resolvedStyle === "custom" || hasCustomName) && !isCustomFontLoaded()) {
+      void readStoredCustomFontData().then(async (storedData) => {
+        if (cancelled || !storedData) return;
+        await loadCustomFontFace(storedData);
+      });
+    }
+
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
+  }, [fontStyle, customFontName]);
 
   // 减弱动效
   useEffect(() => {

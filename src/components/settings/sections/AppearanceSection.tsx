@@ -1,9 +1,26 @@
-import { useState } from "react";
+import { useRef, useState, useSyncExternalStore } from "react";
 import { SKINS } from "@/lib/skins";
+import {
+  clearStoredCustomFontData,
+  DEFAULT_FONT_STYLE,
+  FONT_STYLES,
+  inferFontName,
+  isAllowedFontFileName,
+  isCustomFontLoaded,
+  loadCustomFontFace,
+  MAX_CUSTOM_FONT_BYTES,
+  normalizeFontStyle,
+  readFontFileAsDataUrl,
+  readStoredCustomFontData,
+  resolveSampleFontFamily,
+  saveStoredCustomFontData,
+  subscribeCustomFontState,
+  unloadCustomFontFace,
+} from "@/lib/fonts";
 import { useAppearanceStore } from "@/stores/appearance";
 import { SettingRow, Switch, modeOptions } from "../controls";
 import { Button, buttonClass, CONTROL_TRACK, Segmented } from "@/components/ui";
-import type { AppearancePreference } from "@/types";
+import type { AppearancePreference, FontStyleId } from "@/types";
 import { useT } from "@/lib/i18n";
 
 export function AppearanceSection(): React.JSX.Element {
@@ -17,6 +34,93 @@ export function AppearanceSection(): React.JSX.Element {
   const followCover = !codex && preference.followCoverColor;
   const skinsDisabled = codex || followCover;
   const [bgError, setBgError] = useState<string | null>(null);
+  const fontInputRef = useRef<HTMLInputElement | null>(null);
+  const [fontBusy, setFontBusy] = useState(false);
+  const [fontError, setFontError] = useState<string | null>(null);
+  const customFontReady = useSyncExternalStore(
+    subscribeCustomFontState,
+    isCustomFontLoaded,
+    isCustomFontLoaded,
+  );
+  const activeFontStyle = normalizeFontStyle(preference.fontStyle);
+  const hasCustomFont = preference.customFontName.trim().length > 0;
+
+  const handleSelectFontStyle = async (style: FontStyleId): Promise<void> => {
+    if (style !== "custom") {
+      setFontError(null);
+      await update({ fontStyle: style });
+      return;
+    }
+    if (!hasCustomFont) {
+      setFontError(null);
+      fontInputRef.current?.click();
+      return;
+    }
+    if (!isCustomFontLoaded()) {
+      setFontBusy(true);
+      try {
+        const storedData = await readStoredCustomFontData();
+        if (!storedData) {
+          fontInputRef.current?.click();
+          return;
+        }
+        const loaded = await loadCustomFontFace(storedData);
+        if (!loaded) {
+          setFontError(tr("appearance.fontLoadFailed"));
+          return;
+        }
+      } finally {
+        setFontBusy(false);
+      }
+    }
+    setFontError(null);
+    await update({ fontStyle: "custom" });
+  };
+
+  const handleCustomFontFile = async (
+    event: React.ChangeEvent<HTMLInputElement>,
+  ): Promise<void> => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    if (!isAllowedFontFileName(file.name)) {
+      setFontError(tr("appearance.fontInvalidFormat"));
+      return;
+    }
+    if (file.size === 0 || file.size > MAX_CUSTOM_FONT_BYTES) {
+      setFontError(tr("appearance.fontTooLarge"));
+      return;
+    }
+    setFontError(null);
+    setFontBusy(true);
+    try {
+      const dataUrl = await readFontFileAsDataUrl(file);
+      const loaded = await loadCustomFontFace(dataUrl);
+      if (!loaded) {
+        setFontError(tr("appearance.fontLoadFailed"));
+        return;
+      }
+      await saveStoredCustomFontData(dataUrl);
+      const fontName = inferFontName(file.name);
+      await update({ fontStyle: "custom", customFontName: fontName });
+    } catch {
+      setFontError(tr("appearance.fontLoadFailed"));
+    } finally {
+      setFontBusy(false);
+    }
+  };
+
+  const handleRemoveCustomFont = async (): Promise<void> => {
+    setFontError(null);
+    unloadCustomFontFace();
+    try {
+      await clearStoredCustomFontData();
+    } catch {
+      // 忽略清理底层 KV 失败，先确保界面状态回退默认字体
+    }
+    const nextStyle = activeFontStyle === "custom" ? DEFAULT_FONT_STYLE : activeFontStyle;
+    await update({ fontStyle: nextStyle, customFontName: "" });
+  };
 
   const handleBgImage = (e: React.ChangeEvent<HTMLInputElement>): void => {
     if (useAppearanceStore.getState().preference.uiTheme === "codex") return;
@@ -95,6 +199,102 @@ export function AppearanceSection(): React.JSX.Element {
           </span>
         </div>
       </SettingRow>
+
+      <div className="border-t border-border py-4">
+        <h3 className="text-sm font-medium">{tr("appearance.fontStyle")}</h3>
+        <p className="mt-0.5 text-xs text-muted-foreground">
+          {tr("appearance.fontStyleHint")}
+        </p>
+
+        <div
+          role="radiogroup"
+          aria-label={tr("appearance.fontStyle")}
+          className={`mt-3 grid grid-cols-1 gap-1.5 sm:grid-cols-2 ${CONTROL_TRACK}`}
+        >
+          {FONT_STYLES.map((preset) => {
+            const active = activeFontStyle === preset.id;
+            const description =
+              preset.id === "custom" && hasCustomFont
+                ? preference.customFontName
+                : tr(preset.descriptionKey);
+            return (
+              <Button
+                key={preset.id}
+                variant="choice"
+                selected={active}
+                role="radio"
+                aria-checked={active}
+                disabled={fontBusy}
+                onClick={() => void handleSelectFontStyle(preset.id)}
+                className={`h-auto w-full justify-start gap-3 p-2.5 ${preset.hero ? "sm:col-span-2" : ""}`}
+              >
+                <span
+                  aria-hidden="true"
+                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-border/60 bg-background/70 text-base text-foreground"
+                  style={{ fontFamily: resolveSampleFontFamily(preset.id, customFontReady) }}
+                >
+                  {tr("appearance.fontSample")}
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-xs font-medium text-foreground">
+                    {tr(preset.nameKey)}
+                  </span>
+                  <span className="mt-0.5 block truncate text-2xs text-muted-foreground">
+                    {description}
+                  </span>
+                </span>
+              </Button>
+            );
+          })}
+        </div>
+
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-2.5">
+            <input
+              ref={fontInputRef}
+              type="file"
+              accept=".ttf,.otf,.woff2,.woff"
+              aria-label={tr("appearance.fontImport")}
+              onChange={(event) => void handleCustomFontFile(event)}
+              className="hidden"
+            />
+            <Button
+              variant="secondary"
+              size="sm"
+              loading={fontBusy}
+              onClick={() => fontInputRef.current?.click()}
+            >
+              {fontBusy
+                ? tr("appearance.fontLoading")
+                : hasCustomFont
+                  ? tr("appearance.fontReplace")
+                  : tr("appearance.fontImport")}
+            </Button>
+            <span className="truncate text-xs text-muted-foreground">
+              {hasCustomFont
+                ? tr("appearance.fontImported", { name: preference.customFontName })
+                : tr("appearance.fontFormats")}
+            </span>
+          </div>
+          {hasCustomFont && (
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={fontBusy}
+              onClick={() => void handleRemoveCustomFont()}
+              className="enabled:hover:text-destructive"
+            >
+              {tr("appearance.fontRemove")}
+            </Button>
+          )}
+        </div>
+
+        {fontError !== null && (
+          <p role="alert" className="mt-2 text-xs text-destructive">
+            {fontError}
+          </p>
+        )}
+      </div>
 
       <SettingRow title={tr("appearance.reduceMotion")} description={tr("appearance.reduceMotionHint")}>
         <Switch

@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { getAppearance, setAppearance } from "@/services/ipc";
+import { normalizeFontStyle } from "@/lib/fonts";
 import { DEFAULT_APPEARANCE, type AppearancePreference } from "@/types";
 
 /**
@@ -44,6 +45,18 @@ function clearRetry(): void {
   }
 }
 
+function mergeAppearance(
+  base: Partial<AppearancePreference> | null | undefined,
+  patch?: Partial<AppearancePreference>,
+): AppearancePreference {
+  const merged = { ...DEFAULT_APPEARANCE, ...base, ...patch };
+  return {
+    ...merged,
+    fontStyle: normalizeFontStyle(merged.fontStyle),
+    customFontName: typeof merged.customFontName === "string" ? merged.customFontName : "",
+  };
+}
+
 export const useAppearanceStore = create<AppearanceStore>()((set, get) => ({
   preference: DEFAULT_APPEARANCE,
   loaded: false,
@@ -53,7 +66,7 @@ export const useAppearanceStore = create<AppearanceStore>()((set, get) => ({
     try {
       const saved = await getAppearance();
       // 字段级合并：旧版本存档缺新字段时回落默认值
-      set({ preference: { ...DEFAULT_APPEARANCE, ...saved }, loaded: true, loadOk: true });
+      set({ preference: mergeAppearance(saved), loaded: true, loadOk: true });
     } catch {
       // IPC 失败（如库未就绪）：保持默认值，但**标记未读到**，
       // 于是 update 不会拿默认值去覆盖库里的真实值（P2-8）。
@@ -67,14 +80,14 @@ export const useAppearanceStore = create<AppearanceStore>()((set, get) => ({
    * 自动重试 —— 以前是「界面显示已生效、重启却回滚」，用户无从察觉（P2-8）。
    */
   update: async (patch) => {
-    const next = { ...get().preference, ...patch };
+    const next = mergeAppearance(get().preference, patch);
     set({ preference: next });
 
     // 从没成功读到过库里的值：先把真实值读回来再写，否则会用默认值覆盖用户设置。
     if (!get().loadOk) {
       try {
         const saved = await getAppearance();
-        const merged = { ...DEFAULT_APPEARANCE, ...saved, ...patch };
+        const merged = mergeAppearance(saved, patch);
         set({ preference: merged, loadOk: true });
         pendingSave = merged;
       } catch {

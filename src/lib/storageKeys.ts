@@ -119,3 +119,6 @@ export const SOURCE_AUTH_USE_META_KEY = "sourceAuth.useMeta";
 
 /** 同上（play 面旧全局键） */
 export const SOURCE_AUTH_USE_PLAY_KEY = "sourceAuth.usePlay";
+
+/** 自定义字体 Data URL（独立于 appearance JSON 存放，避免改缩放/换肤时反复序列化大体积字体数据） */
+export const CUSTOM_FONT_DATA_KEY = "appearance.customFontData";
