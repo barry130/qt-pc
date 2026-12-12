@@ -38,6 +38,7 @@ import type {
 import { normText } from "@/lib/text";
 import { clamp01 } from "@/lib/utils";
 import type { Track } from "@/types";
+import { isValidSongStyleGroupId, songStyleGroupLabel } from "@/lib/song-style";
 
 /**
  * 主语种的最低占比。低于它就不下结论（`mainLang = "und"`）。
@@ -250,6 +251,21 @@ const STYLE_TAGS: { tag: string; aliases: string[] }[] = [
  * 排序：次数降序，同次数的按首次出现顺序，保证同输入必然同输出（画像要缓存）。
  */
 function extractTags(names: string[] | undefined): string[] {
+  return mergeStyleTags(names, null);
+}
+
+function resolveDetectedStyleTag(raw: string | undefined): string {
+  if (!raw) return "";
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  if (isValidSongStyleGroupId(trimmed)) return songStyleGroupLabel(trimmed);
+  return trimmed;
+}
+
+function mergeStyleTags(
+  names: string[] | undefined,
+  detectedWeights: Map<string, number> | null,
+): string[] {
   const counts = new Map<string, number>();
   const firstSeen = new Map<string, number>();
   let order = 0;
@@ -264,6 +280,14 @@ function extractTags(names: string[] | undefined): string[] {
     for (const tag of hit) {
       if (!firstSeen.has(tag)) firstSeen.set(tag, order);
       counts.set(tag, (counts.get(tag) ?? 0) + 1);
+      order += 1;
+    }
+  }
+  if (detectedWeights) {
+    for (const [tag, weight] of detectedWeights.entries()) {
+      if (!tag || weight <= 0) continue;
+      if (!firstSeen.has(tag)) firstSeen.set(tag, order);
+      counts.set(tag, (counts.get(tag) ?? 0) + weight);
       order += 1;
     }
   }
@@ -317,6 +341,7 @@ export function buildStyleProfile(input: StyleProfileInput): StyleProfile {
   const bands: Partial<Record<DurationBand, number>> = {};
   const singers: Record<string, number> = {};
   const albums: Record<string, number> = {};
+  const detectedTagWeights = new Map<string, number>();
 
   const seen = new Set<string>();
   let sampleSize = 0;
@@ -337,6 +362,10 @@ export function buildStyleProfile(input: StyleProfileInput): StyleProfile {
     // 空歌手键（缺元数据）会聚成一个假歌手，把「常听 N 位歌手」撑大，丢掉
     if (style.singerKey) singers[style.singerKey] = (singers[style.singerKey] ?? 0) + weight;
     if (style.albumKey) albums[style.albumKey] = (albums[style.albumKey] ?? 0) + weight;
+    const detectedTag = resolveDetectedStyleTag(input.detectedStyles?.[key]);
+    if (detectedTag) {
+      detectedTagWeights.set(detectedTag, (detectedTagWeights.get(detectedTag) ?? 0) + weight);
+    }
   }
 
   const langsTotal = sumValues(langs);
@@ -391,7 +420,10 @@ export function buildStyleProfile(input: StyleProfileInput): StyleProfile {
     mainBand,
     singers,
     albums,
-    tags: extractTags(input.playlistNames),
+    tags:
+      detectedTagWeights.size > 0
+        ? mergeStyleTags(input.playlistNames, detectedTagWeights)
+        : extractTags(input.playlistNames),
     sampleSize,
   };
 }

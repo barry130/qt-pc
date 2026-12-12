@@ -60,9 +60,13 @@ export type ProfilePatch = {
   password?: string;
 };
 
+export function sessionValidForMs(session: AuthSession | null): number {
+  return session ? Math.max(0, session.expiresAt - Date.now() - 60_000) : 0;
+}
+
 /** 会话是否有效（留 60s 余量，和 Rust 侧 AuthSession::is_valid 同口径） */
 export function isSessionValid(s: AuthSession | null): boolean {
-  return !!s && s.expiresAt > Date.now() + 60_000;
+  return sessionValidForMs(s) > 0;
 }
 
 /**

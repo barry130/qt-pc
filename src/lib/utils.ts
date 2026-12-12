@@ -43,3 +43,40 @@ export function errMsg(err: unknown): string {
   return stripErrorUrls(String(err));
 }
 
+export function scrollItemIntoDropdown(
+  container: HTMLElement | null,
+  item: HTMLElement | null,
+  mode: "center" | "nearest" = "center",
+): void {
+  if (!container || !item) return;
+  const containerRect = container.getBoundingClientRect();
+  const itemRect = item.getBoundingClientRect();
+  if (container.clientHeight <= 0 || itemRect.height <= 0) {
+    item.scrollIntoView?.({ block: mode });
+    return;
+  }
+  const itemTop = itemRect.top - containerRect.top + container.scrollTop;
+  const itemBottom = itemTop + itemRect.height;
+  const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight);
+  if (mode === "center") {
+    const targetTop = itemTop - (container.clientHeight - itemRect.height) / 2;
+    container.scrollTop = Math.max(0, Math.min(maxScroll, targetTop));
+    return;
+  }
+  if (itemTop < container.scrollTop) {
+    container.scrollTop = Math.max(0, itemTop);
+  } else if (itemBottom > container.scrollTop + container.clientHeight) {
+    container.scrollTop = Math.min(maxScroll, itemBottom - container.clientHeight);
+  }
+}
+
+export function scrollSelectedIntoDropdown(container: HTMLElement | null): void {
+  if (!container) return;
+  const selected = container.querySelector<HTMLElement>(
+    "[aria-selected='true'], [aria-checked='true'], [data-selected='true']",
+  );
+  if (selected) {
+    scrollItemIntoDropdown(container, selected, "center");
+  }
+}
+

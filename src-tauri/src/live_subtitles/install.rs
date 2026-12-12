@@ -262,6 +262,46 @@ pub(crate) fn effective_engine_path(
         .map(PathBuf::from)
         .unwrap_or_else(|| ffi::runtime_dir(data_root).join(ffi::c_api_lib_name())))
 }
+
+/// 共享给曲风识别（AudioTagging）：若实时字幕的固定版本 `sherpa-onnx-c-api` 运行库已就绪，
+/// 直接复用其路径，避免重复下载运行库。
+pub(crate) fn find_verified_live_runtime(
+    data_root: &Path,
+    db: Option<&Database>,
+    verify_hash: bool,
+) -> Option<PathBuf> {
+    let receipt = validated_receipt(data_root)?;
+    let engine = effective_engine_path(data_root, db).ok()?;
+    let selected = db
+        .and_then(|db| db.with(|c| store::get_setting(c, ENGINE_PATH_KEY)).ok())
+        .flatten()
+        .is_some();
+    if runtime_ready(data_root, &engine, &receipt, verify_hash || selected) {
+        Some(engine)
+    } else {
+        None
+    }
+}
+
+/// 暴露当前平台的固定版本 `sherpa-onnx-c-api` NuGet 清单，供曲风模型独立安装运行库时复用单一真相。
+pub(crate) fn sherpa_runtime_asset_info(
+) -> Result<(&'static str, u64, &'static str, &'static [&'static str]), String> {
+    let asset = runtime_asset()?;
+    Ok((asset.rid, asset.bytes, asset.hash, asset.libraries))
+}
+
+/// 构造当前平台 `sherpa-onnx` 运行库 NuGet 双镜像地址。
+pub(crate) fn sherpa_runtime_urls(rid: &str) -> Vec<String> {
+    let id = format!("org.k2fsa.sherpa.onnx.runtime.{rid}");
+    let package = format!(
+        "{id}/{version}/{id}.{version}.nupkg",
+        version = ffi::SHERPA_ONNX_VERSION
+    );
+    vec![
+        format!("https://api.nuget.org/v3-flatcontainer/{package}"),
+        format!("https://nuget.azure.cn/v3-flatcontainer/{package}"),
+    ]
+}
 pub(crate) fn status_with_db(data_root: &Path, db: Option<&Database>) -> Result<LiveModel, String> {
     let (model, tokens) = ffi::sense_voice_paths(data_root);
     let engine = effective_engine_path(data_root, db)?;

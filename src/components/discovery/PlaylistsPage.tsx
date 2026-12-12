@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ChevronDown } from "lucide-react";
 import { formatPlayCount } from "@/lib/format";
+import { scrollSelectedIntoDropdown } from "@/lib/utils";
 import { useNavigate } from "@tanstack/react-router";
 import type { Playlist, PlaylistCategory } from "@/types";
 import * as sourceApi from "@/source-scripts";
@@ -193,6 +194,7 @@ function CategoryFilter(props: {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
+  const panelRef = useRef<HTMLDivElement | null>(null);
   const [rowHeight, setRowHeight] = useState(0);
   const [fullHeight, setFullHeight] = useState(0);
   // 本页在 keep-alive 里可能处于 display:none（用户在看别的页面）。
@@ -252,6 +254,11 @@ function CategoryFilter(props: {
     };
     document.addEventListener("mousedown", onDown);
     return () => document.removeEventListener("mousedown", onDown);
+  }, [open]);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    scrollSelectedIntoDropdown(panelRef.current);
   }, [open]);
 
   // 只有一行时没有必要给「更多」。
@@ -316,7 +323,10 @@ function CategoryFilter(props: {
 
       {/* 下拉面板：全部分类（含行里已露出的），点选即生效并收起 */}
       {open && (
-        <div className="qt-popup-scroll absolute left-0 right-0 top-full z-20 mt-1.5 rounded-xl border border-border bg-popover/95 backdrop-blur-xl p-3 shadow-raised">
+        <div
+          ref={panelRef}
+          className="qt-dropdown-scroll absolute left-0 right-0 top-full z-20 mt-1.5 rounded-xl border border-border bg-popover/95 backdrop-blur-xl p-3 shadow-raised"
+        >
           <div className="flex flex-wrap gap-1.5">{chips(true)}</div>
         </div>
       )}
@@ -333,6 +343,7 @@ function CategoryChip(props: {
     <Button
       variant="choice"
       selected={props.active}
+      data-selected={props.active ? "true" : undefined}
       onClick={props.onClick}
       className="h-7"
     >

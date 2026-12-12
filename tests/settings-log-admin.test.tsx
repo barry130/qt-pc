@@ -8,7 +8,7 @@
  * 是排障口径，不该被普通用户随手调成 error 把线索全丢掉。
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 const mocks = vi.hoisted(() => {
   const cfg = {
@@ -186,20 +186,19 @@ describe("设置页 · 通用 · 日志区", () => {
     expect(buttonByText(c, "警告").getAttribute("aria-checked")).toBe("false");
   });
 
-  it("听歌统计是「清理缓存」里的可选项：默认不勾，勾上后两次「清理」才真删", async () => {
+  it("听歌统计是「清理缓存」里的可选项：默认不勾，勾上后需在弹窗确认才真删", async () => {
     const c = await renderGeneral(PLAIN);
     const stats = checkboxByLabel(c, "听歌统计");
     expect(stats.checked).toBe(false);
 
     fireEvent.click(stats);
-    // 统计不可再生（累计时长、日榜、最近播放删了就没了），第一击只武装，
-    // 连可再生缓存都不该跟着清 —— 否则用户以为只是清缓存
     fireEvent.click(buttonByText(c, "清理"));
-    expect(c.textContent).toContain("再点一次确认清除");
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("确认清除听歌统计？")).toBeTruthy();
     expect(mocks.clearListenStats).not.toHaveBeenCalled();
     expect(mocks.clearAudioCache).not.toHaveBeenCalled();
 
-    fireEvent.click(buttonByText(c, "再点一次确认清除"));
+    fireEvent.click(within(dialog).getByRole("button", { name: "清理" }));
     await waitFor(() => expect(mocks.clearListenStats).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(mocks.clearAudioCache).toHaveBeenCalledTimes(1));
   });
@@ -212,17 +211,19 @@ describe("设置页 · 通用 · 日志区", () => {
     expect(mocks.clearListenStats).not.toHaveBeenCalled();
   });
 
-  it("取消勾选听歌统计会撤掉待确认状态", async () => {
+  it("取消确认弹窗不会清理任何统计", async () => {
     const c = await renderGeneral(PLAIN);
     const stats = checkboxByLabel(c, "听歌统计");
     fireEvent.click(stats);
     fireEvent.click(buttonByText(c, "清理"));
-    expect(c.textContent).toContain("再点一次确认清除");
-    fireEvent.click(stats);
-    expect(c.textContent).not.toContain("再点一次确认清除");
-    // 回到普通清理：一次点击就执行，且不再带统计
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "取消" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(mocks.clearListenStats).not.toHaveBeenCalled();
+    expect(mocks.clearAudioCache).not.toHaveBeenCalled();
+    // 重新打开仍会弹确认，而不是直接执行
     fireEvent.click(buttonByText(c, "清理"));
-    await waitFor(() => expect(mocks.clearAudioCache).toHaveBeenCalledTimes(1));
+    expect(await screen.findByRole("dialog")).toBeTruthy();
     expect(mocks.clearListenStats).not.toHaveBeenCalled();
   });
 });

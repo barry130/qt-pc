@@ -67,6 +67,9 @@ function matchesQueue(snapshot: QueueSnapshot, queue: Track[]): boolean {
 }
 
 const EMPTY_SELECTION = new Set<number>();
+const LOCATE_MAX_FRAMES = 16;
+const LOCATE_TOLERANCE_PX = 1;
+const LOCATE_MIN_PROGRESS_PX = 0.5;
 
 /**
  * 播放队列面板（DESIGN §5.5 QueueButton / §11.5 队列 2.0）。
@@ -123,6 +126,8 @@ export function QueuePanel(): React.JSX.Element | null {
         : null;
   const currentRef = useRef<HTMLDivElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
+  const autoLocatedRef = useRef(false);
+  const locateRafRef = useRef<number | null>(null);
   const bgImage = useAppearanceStore((s) => (s.preference.uiTheme === "codex" ? "" : s.preference.bgImage));
 
   // 拖动排序：dragIndex 为被拖的行，overIndex 为当前悬停的行
@@ -222,36 +227,98 @@ export function QueuePanel(): React.JSX.Element | null {
     };
   }, [open, cancelPointerDrag]);
 
-  const scrollToCurrent = useCallback((): void => {
-    const box = listRef.current;
-    const el = currentRef.current;
-    if (!box) return;
-    if (!el) {
-      box.scrollTop = 0;
-      return;
+  const cancelLocate = useCallback((): void => {
+    if (locateRafRef.current !== null) {
+      window.cancelAnimationFrame(locateRafRef.current);
+      locateRafRef.current = null;
     }
-    const boxRect = box.getBoundingClientRect();
-    const elRect = el.getBoundingClientRect();
-    box.scrollTop +=
-      elRect.top - boxRect.top - (box.clientHeight - el.clientHeight) / 2;
   }, []);
+
+  useEffect(() => cancelLocate, [cancelLocate]);
+
+  const scrollToCurrent = useCallback((): boolean => {
+    cancelLocate();
+    if (!listRef.current || !currentRef.current) return false;
+    const runLocateStep = (
+      attempt: number,
+      previousDelta: number | null,
+      previousScrollHeight: number | null,
+    ): void => {
+      const container = listRef.current;
+      const target = currentRef.current;
+      if (!container || !target) {
+        locateRafRef.current = null;
+        return;
+      }
+      const containerRect = container.getBoundingClientRect();
+      const targetRect = target.getBoundingClientRect();
+      const delta =
+        targetRect.top -
+        containerRect.top -
+        (container.clientHeight - target.clientHeight) / 2;
+      const scrollHeight = container.scrollHeight;
+      if (attempt > 0 && Math.abs(delta) <= LOCATE_TOLERANCE_PX) {
+        locateRafRef.current = null;
+        return;
+      }
+      if (
+        attempt > 0 &&
+        previousDelta !== null &&
+        previousScrollHeight === scrollHeight &&
+        Math.abs(delta - previousDelta) < LOCATE_MIN_PROGRESS_PX
+      ) {
+        locateRafRef.current = null;
+        return;
+      }
+      const maxScrollTop =
+        scrollHeight > container.clientHeight
+          ? scrollHeight - container.clientHeight
+          : null;
+      const rawNextScrollTop = container.scrollTop + delta;
+      const nextScrollTop =
+        maxScrollTop !== null
+          ? Math.min(maxScrollTop, Math.max(0, rawNextScrollTop))
+          : Math.max(0, rawNextScrollTop);
+      const moved = Math.abs(nextScrollTop - container.scrollTop) > LOCATE_MIN_PROGRESS_PX;
+      if (moved) {
+        container.scrollTop = nextScrollTop;
+      }
+      if (moved && attempt + 1 < LOCATE_MAX_FRAMES) {
+        locateRafRef.current = window.requestAnimationFrame(() => {
+          runLocateStep(attempt + 1, delta, scrollHeight);
+        });
+      } else {
+        locateRafRef.current = null;
+      }
+    };
+    runLocateStep(0, null, null);
+    return true;
+  }, [cancelLocate]);
 
   // 打开面板时把当前曲目滚到列表可视区中央（队列长的时候不定位就得手动翻找）。
   // 这里直接算 scrollTop，而不用 scrollIntoView —— 后者会连带滚动所有可滚动祖先，
   // 在这套嵌套布局里行为不好预期。
-  // 只在 open 变化时触发：面板已打开时用户可能在自己浏览，切歌就别抢滚动条了。
+  // 队列和播放快照可能在面板打开后才同步；等当前行真实挂载后定位一次，
+  // 随后不再追踪切歌，避免打断用户手动浏览队列。
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      autoLocatedRef.current = false;
+      cancelLocate();
+      return;
+    }
+    if (autoLocatedRef.current || activeIndex === null) return;
     // 两帧：第一帧等列表 DOM 插入并完成布局，第二帧等行高（封面占位）稳定
     let raf2 = 0;
     const raf1 = window.requestAnimationFrame(() => {
-      raf2 = window.requestAnimationFrame(scrollToCurrent);
+      raf2 = window.requestAnimationFrame(() => {
+        if (scrollToCurrent()) autoLocatedRef.current = true;
+      });
     });
     return () => {
       window.cancelAnimationFrame(raf1);
       window.cancelAnimationFrame(raf2);
     };
-  }, [open, scrollToCurrent]);
+  }, [open, activeIndex, scrollToCurrent, cancelLocate]);
 
   /**
    * 拖动排序的落点提交。
@@ -495,14 +562,14 @@ export function QueuePanel(): React.JSX.Element | null {
   };
 
   return (
-    // 默认主题：队列是外框里与内容画布并排的第二块圆角画布（左侧留 8px 外框间距）；
-    // Codex：贴在内容右侧的通栏，只留一条左分隔线。
+    // 悬浮窗模式：队列以浮层卡片形式叠在内容上方，自带高度上限、圆角和阴影。
+    // bgImage 时降低不透明度并加投影；否则用较实底 + 环境投影，均保持可读性。
     <aside
       className={cn(
-        "ml-2 flex h-full w-[320px] shrink-0 flex-col overflow-hidden rounded-xl border border-border/45 backdrop-blur-xl codex:ml-0 codex:rounded-none codex:border-y-0 codex:border-r-0 codex:border-border codex:bg-background codex:backdrop-blur-none codex:shadow-none",
+        "pointer-events-auto flex max-h-[min(70vh,560px)] w-[360px] shrink-0 flex-col overflow-hidden rounded-xl border border-border/45 backdrop-blur-xl shadow-lg shadow-black/20 dark:shadow-black/40",
         bgImage
           ? "bg-background/72 shadow-[inset_1px_1px_0_rgba(255,255,255,0.22)] dark:shadow-[inset_1px_1px_0_rgba(255,255,255,0.06)]"
-          : "bg-background/85",
+          : "bg-background/90",
       )}
     >
       <div className="flex h-11 shrink-0 items-center justify-between border-b border-border px-3">
@@ -644,7 +711,13 @@ export function QueuePanel(): React.JSX.Element | null {
           void ipc.queueDeduplicate().catch((err) => toastError(tr("tools.queue.dedupeFailed", { error: errMsg(err) })))}>{tr("queue.deduplicate")}</Button>}
       </div>}
       {saveSnapshot && <SaveQueueDialog tracks={saveSnapshot} onClose={() => setSaveSnapshot(null)} />}
-      <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto">
+      <div
+        ref={listRef}
+        className="min-h-0 flex-1 overflow-y-auto"
+        onWheel={cancelLocate}
+        onTouchStart={cancelLocate}
+        onPointerDown={cancelLocate}
+      >
         {queue.length === 0 ? (
           <EmptyState size="sm" icon={ListMusic} title={tr("queue.empty")} />
         ) : (

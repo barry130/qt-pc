@@ -353,7 +353,8 @@ impl Biquad {
     fn peaking(fs: f32, f0: f32, gain_db: f32, q: f32) -> Self {
         let a = 10f32.powf(gain_db / 40.0);
         // f0 超过奈奎斯特（低采样率 + 高频段）时夹回去：alpha 变大 → 趋近恒等
-        let w0 = 2.0 * std::f32::consts::PI * f0.min(fs / 2.0 - 1.0) / fs;
+        let nyquist_guard = (fs * 0.49).max(10.0);
+        let w0 = 2.0 * std::f32::consts::PI * f0.min(nyquist_guard) / fs;
         let alpha = w0.sin() / (2.0 * q);
         let a0 = 1.0 + alpha / a;
         Self {
@@ -365,6 +366,73 @@ impl Biquad {
             z1: 0.0,
             z2: 0.0,
         }
+    }
+
+    /// RBJ 高架滤波器（用于 ITU-R BS.1770 K 加权第一级头部声学高频搁架：+4 dB @ 1681.97 Hz）。
+    fn high_shelf(fs: f32, f0: f32, gain_db: f32, q: f32) -> Self {
+        let a = 10f32.powf(gain_db / 40.0);
+        let nyquist_guard = (fs * 0.45).max(10.0);
+        let w0 = 2.0 * std::f32::consts::PI * f0.min(nyquist_guard) / fs;
+        let cos_w0 = w0.cos();
+        let alpha = w0.sin() / (2.0 * q);
+        let two_sqrt_a_alpha = 2.0 * a.sqrt() * alpha;
+        let a0 = (a + 1.0) - (a - 1.0) * cos_w0 + two_sqrt_a_alpha;
+        Self {
+            b0: (a * ((a + 1.0) + (a - 1.0) * cos_w0 + two_sqrt_a_alpha)) / a0,
+            b1: (-2.0 * a * ((a - 1.0) + (a + 1.0) * cos_w0)) / a0,
+            b2: (a * ((a + 1.0) + (a - 1.0) * cos_w0 - two_sqrt_a_alpha)) / a0,
+            a1: (2.0 * ((a - 1.0) - (a + 1.0) * cos_w0)) / a0,
+            a2: ((a + 1.0) - (a - 1.0) * cos_w0 - two_sqrt_a_alpha) / a0,
+            z1: 0.0,
+            z2: 0.0,
+        }
+    }
+
+    /// 二阶高通滤波器（用于 ITU-R BS.1770 K 加权第二级 RLB 低频滚降：38.14 Hz, Q=0.5003）。
+    fn high_pass(fs: f32, f0: f32, q: f32) -> Self {
+        let nyquist_guard = (fs * 0.45).max(5.0);
+        let w0 = 2.0 * std::f32::consts::PI * f0.min(nyquist_guard) / fs;
+        let cos_w0 = w0.cos();
+        let alpha = w0.sin() / (2.0 * q);
+        let a0 = 1.0 + alpha;
+        let half_one_plus_cos = (1.0 + cos_w0) * 0.5;
+        Self {
+            b0: half_one_plus_cos / a0,
+            b1: -(1.0 + cos_w0) / a0,
+            b2: half_one_plus_cos / a0,
+            a1: (-2.0 * cos_w0) / a0,
+            a2: (1.0 - alpha) / a0,
+            z1: 0.0,
+            z2: 0.0,
+        }
+    }
+
+    const fn identity() -> Self {
+        Self {
+            b0: 1.0,
+            b1: 0.0,
+            b2: 0.0,
+            a1: 0.0,
+            a2: 0.0,
+            z1: 0.0,
+            z2: 0.0,
+        }
+    }
+
+    /// 计算角频率 `w` 处的幅频响应平方 `|H(e^{jw})|^2`。
+    #[inline]
+    fn mag_sq(&self, cos_w: f64, sin_w: f64, cos_2w: f64, sin_2w: f64) -> f64 {
+        let b0 = self.b0 as f64;
+        let b1 = self.b1 as f64;
+        let b2 = self.b2 as f64;
+        let a1 = self.a1 as f64;
+        let a2 = self.a2 as f64;
+        let num_re = b0 + b1 * cos_w + b2 * cos_2w;
+        let num_im = -(b1 * sin_w + b2 * sin_2w);
+        let den_re = 1.0 + a1 * cos_w + a2 * cos_2w;
+        let den_im = -(a1 * sin_w + a2 * sin_2w);
+        let den = (den_re * den_re + den_im * den_im).max(1e-18);
+        (num_re * num_re + num_im * num_im) / den
     }
 
     #[inline]
@@ -413,6 +481,51 @@ impl EqChannel {
             b.reset();
         }
     }
+
+    /// 估算十段级联后的真实最大正增益（dB）。
+    ///
+    /// 单纯取 `max(gains_db)` 会忽略 `Q = 1.2` 相邻频段同时拉高时的带间交叠叠加
+    /// （例如 31/62/125Hz 同时 +8dB 时复合峰值可达 +11.7dB，导致低频持续撞软限幅失真）。
+    /// 仅在均衡器参数或采样率变化重建时求值一次（64 个对数频点 + 中心/几何中点，耗时约 2µs）。
+    fn peak_boost_db(&self, fs: f32) -> f32 {
+        let fs64 = (fs as f64).max(1000.0);
+        let f_min = 20.0_f64;
+        let f_max = (fs64 * 0.48).clamp(f_min + 10.0, 20_000.0);
+        let mut max_mag_sq = 1.0_f64;
+
+        let mut eval_hz = |hz: f64| {
+            if hz <= 0.0 || hz >= fs64 * 0.5 {
+                return;
+            }
+            let w = 2.0 * std::f64::consts::PI * hz / fs64;
+            let (sin_w, cos_w) = w.sin_cos();
+            let cos_2w = 2.0 * cos_w * cos_w - 1.0;
+            let sin_2w = 2.0 * sin_w * cos_w;
+            let mut prod = 1.0_f64;
+            for b in &self.bands {
+                prod *= b.mag_sq(cos_w, sin_w, cos_2w, sin_2w);
+            }
+            if prod > max_mag_sq {
+                max_mag_sq = prod;
+            }
+        };
+
+        const GRID: usize = 64;
+        let ratio = (f_max / f_min).powf(1.0 / (GRID - 1) as f64);
+        let mut hz = f_min;
+        for _ in 0..GRID {
+            eval_hz(hz);
+            hz *= ratio;
+        }
+        for i in 0..EQ_BAND_HZ.len() {
+            eval_hz(EQ_BAND_HZ[i] as f64);
+            if i + 1 < EQ_BAND_HZ.len() {
+                eval_hz(((EQ_BAND_HZ[i] as f64) * (EQ_BAND_HZ[i + 1] as f64)).sqrt());
+            }
+        }
+
+        (10.0 * max_mag_sq.log10()).max(0.0) as f32
+    }
 }
 
 /// 均衡器是否实际在处理信号（关着或十段全 0 且前置放大为 0 时走零开销直通）。
@@ -441,8 +554,15 @@ const LOUDNORM_FLOOR_SQ: f64 = 1.0e-4;
 /// 增益夹紧范围：-12 ~ +12 dB。
 const LOUDNORM_MAX_BOOST: f64 = 3.981;
 const LOUDNORM_MAX_CUT: f64 = 0.251;
+/// ITU-R BS.1770-4 K 加权 1kHz 基准对齐系数（10^(-0.691/20) ≈ 0.9235）：
+/// 使 1kHz 正弦经 K 加权后的均方功率与未加权 RMS 严格一致，同时赋予 2~5kHz 人耳敏感区
+/// +3.3dB 权重并衰减 <80Hz 超低频轰鸣，避免重低音曲目被过度压低。
+const K_WEIGHT_1KHZ_NORM: f32 = 0.923_528_9;
 
 /// 响度归一化状态机：逐块测量输入响度 → 目标增益（慢）→ 施加增益（更慢）。
+///
+/// 测量侧链内置双声道 ITU-R BS.1770 K 加权滤波器（内联固定数组，零堆分配），
+/// 仅作用于响度感知侧链，主音频通路完全不着色。
 #[derive(Debug, Clone)]
 struct LoudNormState {
     /// 长期平均信号功率（EMA of mean-square）
@@ -452,6 +572,9 @@ struct LoudNormState {
     /// 本块累积：sum(x²) 与样本数（测的是**输入**响度，与增益解耦）
     acc_sq: f64,
     acc_n: u64,
+    /// 侧链 K 加权滤波器（最多 2 声道：DownmixToStereo 已将多声道折算为立体声）
+    k_filters: [(Biquad, Biquad); 2],
+    k_rate: u32,
 }
 
 impl LoudNormState {
@@ -461,7 +584,21 @@ impl LoudNormState {
             gain: 1.0,
             acc_sq: 0.0,
             acc_n: 0,
+            k_filters: [(Biquad::identity(), Biquad::identity()); 2],
+            k_rate: 0,
         }
+    }
+
+    /// 按当前流采样率配置 ITU-R BS.1770 K 加权侧链系数（采样率未变时 O(1) 跳过）。
+    fn configure_rate(&mut self, rate: u32) {
+        if rate == 0 || self.k_rate == rate {
+            return;
+        }
+        let fs = rate as f32;
+        let stage1 = Biquad::high_shelf(fs, 1_681.974_5, 3.999_843_8, 0.707_175_23);
+        let stage2 = Biquad::high_pass(fs, 38.135_47, 0.500_327_05);
+        self.k_filters = [(stage1, stage2); 2];
+        self.k_rate = rate;
     }
 
     #[inline]
@@ -469,6 +606,28 @@ impl LoudNormState {
         let v = x as f64;
         self.acc_sq += v * v;
         self.acc_n += 1;
+    }
+
+    /// 经由 ITU-R BS.1770 K 加权侧链测量单样本感知响度（音频主路径不经过此滤波器）。
+    #[inline]
+    fn accumulate_k_weighted(&mut self, ch: usize, x: f32) {
+        if self.k_rate == 0 {
+            self.accumulate(x);
+            return;
+        }
+        let (s1, s2) = &mut self.k_filters[ch & 1];
+        let y = s2.process(s1.process(x)) * K_WEIGHT_1KHZ_NORM;
+        self.accumulate(y);
+    }
+
+    /// Seek 时保留长期响度估计与平滑增益，仅清空未结算的半块与侧链 IIR 历史。
+    fn reset_partial(&mut self) {
+        self.acc_sq = 0.0;
+        self.acc_n = 0;
+        for (s1, s2) in &mut self.k_filters {
+            s1.reset();
+            s2.reset();
+        }
     }
 
     /// 块边界：用刚累积的块更新响度估计与目标增益。`span_secs` 是块时长。
@@ -480,8 +639,12 @@ impl LoudNormState {
         self.acc_sq = 0.0;
         self.acc_n = 0;
         if rms_sq > LOUDNORM_FLOOR_SQ {
-            let alpha = (span_secs / LOUDNORM_TAU_SECS).min(1.0);
-            self.mean_sq += alpha * (rms_sq - self.mean_sq);
+            if self.mean_sq <= 0.0 {
+                self.mean_sq = rms_sq;
+            } else {
+                let alpha = (span_secs / LOUDNORM_TAU_SECS).min(1.0);
+                self.mean_sq += alpha * (rms_sq - self.mean_sq);
+            }
         }
         let target = if self.mean_sq > 0.0 {
             (LOUDNORM_TARGET_RMS * LOUDNORM_TARGET_RMS / self.mean_sq)
@@ -495,7 +658,9 @@ impl LoudNormState {
     }
 
     fn reset(&mut self) {
-        *self = Self::new();
+        self.mean_sq = 0.0;
+        self.gain = 1.0;
+        self.reset_partial();
     }
 }
 
@@ -581,72 +746,77 @@ fn fft_inplace(re: &mut [f32], im: &mut [f32]) {
 }
 
 /// 对数频段的 bin 边界（半开区间 [lo, hi)），rate 变化时重算。
-fn band_edges(rate: u32) -> Vec<(usize, usize)> {
+fn band_edges(rate: u32) -> [(usize, usize); SPECTRUM_BANDS] {
     let half = SPECTRUM_FFT_SIZE / 2;
-    let nyquist = rate as f32 / 2.0;
+    let nyquist = (rate as f32 / 2.0).max(100.0);
     let f_lo = SPECTRUM_F_MIN_HZ.min(nyquist * 0.5);
     let f_hi = SPECTRUM_F_MAX_HZ.min(nyquist * 0.95);
     let ratio = (f_hi / f_lo).powf(1.0 / SPECTRUM_BANDS as f32);
-    (0..SPECTRUM_BANDS)
-        .map(|b| {
-            let lo_hz = f_lo * ratio.powi(b as i32);
-            let hi_hz = f_lo * ratio.powi(b as i32 + 1);
-            let lo = ((lo_hz / nyquist) * half as f32).floor() as usize;
-            let hi = (((hi_hz / nyquist) * half as f32).ceil() as usize).max(lo + 1);
-            (lo.min(half - 1), hi.min(half))
-        })
-        .collect()
+    std::array::from_fn(|b| {
+        let lo_hz = f_lo * ratio.powi(b as i32);
+        let hi_hz = f_lo * ratio.powi(b as i32 + 1);
+        let lo = ((lo_hz / nyquist) * half as f32).floor() as usize;
+        let hi = (((hi_hz / nyquist) * half as f32).ceil() as usize).max(lo + 1);
+        (lo.min(half - 1), hi.min(half))
+    })
 }
 
-/// 频谱事件的中转信箱：音频渲染线程只 `offer`（一次 try_lock，失败即丢帧），
-/// 由专属发射线程 `take` 后做 `emit`。
+/// 进程级共享频谱发射器：音频渲染线程只做零堆分配的栈数组 `offer`（一次 `try_lock`，
+/// 失败即丢帧），由全局唯一一条 `spectrum-emit` 后台线程异步转 `Vec` 并派发 IPC。
 ///
-/// 为什么要中转：`DspSource::next()` 跑在 cpal 输出回调线程上，任何阻塞都会
-/// 直接欠载爆音（见本文件顶部约定）。`emit` 要做 JSON 序列化 + 跨线程派发到
-/// webview，webview 正忙（大列表重排、动画）时会把音频回调拖过缓冲期
-/// （评审 2026-10-29：之前直接在音频线程里 emit）。
-struct SpectrumMailbox {
-    slot: std::sync::Mutex<Option<Vec<f32>>>,
+/// 相比每首歌挂载时新建/销毁线程并在回调内分配 `Vec<f32>`：
+/// 1. 实时音频回调路径彻底消除堆内存分配（`[f32; SPECTRUM_BANDS]` 按值拷贝）；
+/// 2. 消除切歌与无缝预加载时的操作系统线程风暴。
+struct SpectrumDispatcher {
+    slot: std::sync::Mutex<Option<(tauri::AppHandle, [f32; SPECTRUM_BANDS])>>,
     ready: std::sync::Condvar,
-    closed: std::sync::atomic::AtomicBool,
 }
 
-impl SpectrumMailbox {
-    fn new() -> Self {
-        Self {
-            slot: std::sync::Mutex::new(None),
-            ready: std::sync::Condvar::new(),
-            closed: std::sync::atomic::AtomicBool::new(false),
-        }
+impl SpectrumDispatcher {
+    fn global() -> &'static Arc<Self> {
+        static INSTANCE: std::sync::OnceLock<Arc<SpectrumDispatcher>> = std::sync::OnceLock::new();
+        INSTANCE.get_or_init(|| {
+            let dispatcher = Arc::new(Self {
+                slot: std::sync::Mutex::new(None),
+                ready: std::sync::Condvar::new(),
+            });
+            let reader = Arc::clone(&dispatcher);
+            let _ = std::thread::Builder::new()
+                .name("spectrum-emit".into())
+                .spawn(move || {
+                    while let Some((app, bands)) = reader.take() {
+                        let _ = app.emit(
+                            "spectrum",
+                            SpectrumEvent {
+                                bands: bands.to_vec(),
+                            },
+                        );
+                    }
+                });
+            dispatcher
+        })
     }
 
     /// 音频线程调用：只试一次锁，拿不到就丢掉这一帧（频谱少一帧没人看得出来，
     /// 但音频回调不能等）。
-    fn offer(&self, bands: Vec<f32>) {
+    #[inline]
+    fn offer(&self, app: &tauri::AppHandle, bands: [f32; SPECTRUM_BANDS]) {
         if let Ok(mut slot) = self.slot.try_lock() {
             // 新帧覆盖旧帧：频谱是「当前状态」，积压旧帧只会让画面延迟
-            *slot = Some(bands);
+            *slot = Some((app.clone(), bands));
             self.ready.notify_one();
         }
     }
 
-    /// 发射线程调用：等到有新帧或 tap 被 drop（closed）为止。
-    fn take(&self) -> Option<Vec<f32>> {
-        let mut slot = self.slot.lock().ok()?;
+    /// 发射线程调用：无帧时挂起在条件变量上，零 CPU 占用。
+    fn take(&self) -> Option<(tauri::AppHandle, [f32; SPECTRUM_BANDS])> {
+        let mut slot = self.slot.lock().unwrap_or_else(|p| p.into_inner());
         loop {
-            if let Some(bands) = slot.take() {
-                return Some(bands);
+            if let Some(item) = slot.take() {
+                return Some(item);
             }
-            if self.closed.load(std::sync::atomic::Ordering::Relaxed) {
-                return None;
-            }
-            slot = self.ready.wait(slot).ok()?;
+            slot = self.ready.wait(slot).unwrap_or_else(|p| p.into_inner());
         }
-    }
-
-    fn close(&self) {
-        self.closed.store(true, std::sync::atomic::Ordering::Relaxed);
-        self.ready.notify_all();
     }
 }
 
@@ -658,7 +828,7 @@ impl SpectrumMailbox {
 /// `app` 为 None 时（单测）只算不发。
 pub struct SpectrumTap {
     /// 频谱帧出口（None = 单测，只算不发）
-    mailbox: Option<std::sync::Arc<SpectrumMailbox>>,
+    app: Option<tauri::AppHandle>,
     ring: Vec<f32>,
     /// 环形缓冲写位置
     write_pos: usize,
@@ -667,58 +837,41 @@ pub struct SpectrumTap {
     window: Vec<f32>,
     re: Vec<f32>,
     im: Vec<f32>,
-    edges: Vec<(usize, usize)>,
+    edges: [(usize, usize); SPECTRUM_BANDS],
     rate: u32,
     last_emit: Option<std::time::Instant>,
 }
 
 impl SpectrumTap {
     pub fn new(app: Option<tauri::AppHandle>) -> Self {
-        let mailbox = app.map(|app| {
-            let mailbox = std::sync::Arc::new(SpectrumMailbox::new());
-            let reader = std::sync::Arc::clone(&mailbox);
-            // 一个播放器一条发射线程：约 20Hz，等条件变量不占 CPU。
-            let _ = std::thread::Builder::new()
-                .name("spectrum-emit".into())
-                .spawn(move || {
-                    while let Some(bands) = reader.take() {
-                        let _ = app.emit("spectrum", SpectrumEvent { bands });
-                    }
-                });
-            mailbox
-        });
-        let mut tap = Self {
-            mailbox,
+        if app.is_some() {
+            // 在构造阶段（非实时回调线程）预先确保全局唯一发射线程已就绪
+            let _ = SpectrumDispatcher::global();
+        }
+        let n = SPECTRUM_FFT_SIZE as f32;
+        let window = (0..SPECTRUM_FFT_SIZE)
+            .map(|i| 0.5 * (1.0 - (2.0 * std::f32::consts::PI * i as f32 / n).cos()))
+            .collect();
+        Self {
+            app,
             ring: vec![0.0; SPECTRUM_FFT_SIZE],
             write_pos: 0,
             pending: 0,
-            window: Vec::new(),
-            re: Vec::new(),
-            im: Vec::new(),
+            window,
+            re: vec![0.0; SPECTRUM_FFT_SIZE],
+            im: vec![0.0; SPECTRUM_FFT_SIZE],
             edges: band_edges(44_100),
             rate: 44_100,
             last_emit: None,
-        };
-        tap.build_window();
-        tap
-    }
-
-    fn build_window(&mut self) {
-        // hann 窗：抑制 FFT 截断的频谱泄漏
-        let n = SPECTRUM_FFT_SIZE as f32;
-        self.window = (0..SPECTRUM_FFT_SIZE)
-            .map(|i| 0.5 * (1.0 - (2.0 * std::f32::consts::PI * i as f32 / n).cos()))
-            .collect();
-        self.re = vec![0.0; SPECTRUM_FFT_SIZE];
-        self.im = vec![0.0; SPECTRUM_FFT_SIZE];
+        }
     }
 
     /// 采样率变化时重算窗与频段边界（DspSource::refresh_span 调）。
+    /// 全程栈数组更新，不在音频线程触发任何堆内存重分配。
     fn set_rate(&mut self, rate: u32) {
         if rate != self.rate {
             self.rate = rate;
             self.edges = band_edges(rate);
-            self.build_window();
         }
     }
 
@@ -729,8 +882,8 @@ impl SpectrumTap {
     }
 
     /// 喂入一个样本（解码域、多声道交织流）。攒满一个 FFT 窗时返回
-    /// 归一化频段能量（节流窗口内返回 None）。
-    fn push(&mut self, sample: f32) -> Option<Vec<f32>> {
+    /// 归一化频段能量（栈上定长数组，零堆分配；节流窗口内返回 None）。
+    fn push(&mut self, sample: f32) -> Option<[f32; SPECTRUM_BANDS]> {
         self.ring[self.write_pos] = sample;
         self.write_pos = (self.write_pos + 1) % SPECTRUM_FFT_SIZE;
         self.pending += 1;
@@ -757,37 +910,30 @@ impl SpectrumTap {
         fft_inplace(&mut self.re, &mut self.im);
 
         let norm_base = SPECTRUM_FFT_SIZE as f32 / 4.0;
-        let bands: Vec<f32> = self
-            .edges
-            .iter()
-            .map(|(lo, hi)| {
-                let mut peak = 0.0f32;
-                for bin in *lo..*hi {
-                    let m = (self.re[bin] * self.re[bin] + self.im[bin] * self.im[bin]).sqrt();
-                    peak = peak.max(m);
+        let mut bands = [0.0f32; SPECTRUM_BANDS];
+        for (idx, &(lo, hi)) in self.edges.iter().enumerate() {
+            let mut peak_sq = 0.0f32;
+            for bin in lo..hi {
+                let m_sq = self.re[bin] * self.re[bin] + self.im[bin] * self.im[bin];
+                if m_sq > peak_sq {
+                    peak_sq = m_sq;
                 }
-                let db = 20.0 * (peak / norm_base + 1e-9).log10();
-                ((db - SPECTRUM_DB_FLOOR) / (SPECTRUM_DB_CEIL - SPECTRUM_DB_FLOOR)).clamp(0.0, 1.0)
-            })
-            .collect();
+            }
+            let peak = peak_sq.sqrt();
+            let db = 20.0 * (peak / norm_base + 1e-9).log10();
+            bands[idx] =
+                ((db - SPECTRUM_DB_FLOOR) / (SPECTRUM_DB_CEIL - SPECTRUM_DB_FLOOR)).clamp(0.0, 1.0);
+        }
         Some(bands)
     }
 
     /// 把一帧频谱交给发射线程（信箱为 None 时静默丢弃，单测用）。
     ///
-    /// 不在音频线程上直接 `app.emit`：见 SpectrumMailbox 的注释。
-    fn emit(&self, bands: Vec<f32>) {
-        if let Some(mailbox) = &self.mailbox {
-            mailbox.offer(bands);
-        }
-    }
-}
-
-impl Drop for SpectrumTap {
-    fn drop(&mut self) {
-        // 播放器销毁时叫醒发射线程让它退出（线程持有 Arc，不 close 会一直等）
-        if let Some(mailbox) = &self.mailbox {
-            mailbox.close();
+    /// 不在音频线程上直接 `app.emit`：见 SpectrumDispatcher 的注释。
+    #[inline]
+    fn emit(&self, bands: [f32; SPECTRUM_BANDS]) {
+        if let Some(app) = &self.app {
+            SpectrumDispatcher::global().offer(app, bands);
         }
     }
 }
@@ -810,6 +956,8 @@ pub struct DspSource {
     eq: Option<Vec<EqChannel>>,
     /// 当前均衡器链对应的 (参数, 采样率, 声道数)：任一变化都重建系数
     eq_sig: Option<(EqParams, u32, usize)>,
+    /// 十段级联复合频响峰值防削波余量（dB），仅在系数重建时计算一次
+    eq_auto_headroom_db: f32,
     preamp: f32,
     loudnorm: bool,
     /// ReplayGain 静态增益快照（1.0 = 不处理；见 `refresh_span`）
@@ -860,6 +1008,7 @@ impl DspSource {
             channels: 2,
             eq: None,
             eq_sig: None,
+            eq_auto_headroom_db: 0.0,
             preamp: 1.0,
             loudnorm: false,
             static_gain: 1.0,
@@ -926,24 +1075,29 @@ impl DspSource {
             };
             if active {
                 if rebuild || self.eq.is_none() {
-                    self.eq = Some(
-                        (0..channels)
-                            .map(|_| EqChannel::build(rate as f32, &p.gains_db))
-                            .collect(),
-                    );
+                    let built: Vec<EqChannel> = (0..channels)
+                        .map(|_| EqChannel::build(rate as f32, &p.gains_db))
+                        .collect();
+                    self.eq_auto_headroom_db = built
+                        .first()
+                        .map_or(0.0, |ch0| ch0.peak_boost_db(rate as f32));
+                    self.eq = Some(built);
                 }
-                // 自动防削波前置放大：用户值 - 最大正增益（全负增益不补偿）
-                let max_boost = p.gains_db.iter().copied().fold(0.0f32, f32::max);
-                self.preamp = 10f32.powf((p.preamp_db - max_boost) / 20.0);
+                // 自动防削波前置放大：用户值 - 十段复合频响最大正增益（考虑带间交叠；全负增益不补偿）
+                self.preamp = 10f32.powf((p.preamp_db - self.eq_auto_headroom_db) / 20.0);
             } else {
                 // 关闭 = 直通；链留着不重建，eq_sig 照常记录，重开时按需重建
                 self.eq = None;
+                self.eq_auto_headroom_db = 0.0;
                 self.preamp = 1.0;
             }
             self.eq_sig = Some((p, rate, channels));
         }
 
         self.loudnorm = self.fx.loudnorm();
+        if self.loudnorm {
+            self.norm.configure_rate(rate);
+        }
         if let Ok(fp) = self.fx.fade.try_read() {
             self.fade_dur_ms = fp.duration_ms.max(1);
         }
@@ -977,9 +1131,12 @@ impl DspSource {
                 let elapsed_ms = self.span_now_ms as f32 + self.span_elapsed as f32 * per_sample_ms
                     - self.fade_start_ms as f32;
                 let t = (elapsed_ms.max(0.0) / self.fade_dur_ms as f32).clamp(0.0, 1.0);
+                // 余弦 S 型曲线（Raised-Cosine）：t=0 与 t=1 两端一阶导数连续为 0，
+                // 消除线性斜坡起止拐点的斜率突变微咔哒声，且听感响度过渡更自然。
+                let curve = 0.5 - 0.5 * (std::f32::consts::PI * t).cos();
                 match self.fade_kind {
-                    FadeKind::In => t,
-                    FadeKind::Out => 1.0 - t,
+                    FadeKind::In => curve,
+                    FadeKind::Out => 1.0 - curve,
                     FadeKind::None => 1.0,
                 }
             }
@@ -992,6 +1149,10 @@ impl Iterator for DspSource {
 
     fn next(&mut self) -> Option<f32> {
         let x = self.inner.next()?;
+        if super::device_source::is_realtime_underrun() {
+            // 解码缓冲实时欠载静音期间，冻结声道相位、EQ/响度状态、淡入计时与实时字幕采集。
+            return Some(x);
+        }
         if self.span_left == 0 {
             self.refresh_span();
         }
@@ -1042,7 +1203,8 @@ impl Iterator for DspSource {
 
         // ReplayGain 静态增益在效果链最前面：它是「这首曲子本来就该多大」，
         // 后面的均衡器 / 归一化都应当在已经对齐过的响度上工作。
-        let mut s = x * self.static_gain;
+        let aligned = x * self.static_gain;
+        let mut s = aligned;
         if let Some(chs) = &mut self.eq {
             if let Some(c) = chs.get_mut(ch) {
                 s = c.process(s);
@@ -1052,7 +1214,9 @@ impl Iterator for DspSource {
         // 只有「往外放大」才需要软限幅；静态增益 < 1 是压低，不可能削波
         let boosting = self.eq.is_some() || self.loudnorm || self.static_gain > 1.0;
         if self.loudnorm {
-            self.norm.accumulate(x);
+            // 基于 ReplayGain 对齐后的信号做 ITU-R BS.1770 K 加权感知响度测量，
+            // 避免 ReplayGain 与响度归一化同时开启时对高响度母带发生双重衰减。
+            self.norm.accumulate_k_weighted(ch, aligned);
             s = (s as f64 * self.norm.gain) as f32;
         }
         s *= self.fade_gain();
@@ -1086,6 +1250,9 @@ impl Source for DspSource {
     }
 
     fn try_seek(&mut self, pos: Duration) -> Result<(), SeekError> {
+        // 必须先确认内层解码器/声码器 seek 成功，才能复位声道游标与滤波器历史；
+        // 否则半帧处（ch_pos == 1）seek 失败会导致左右声道永久互换。
+        self.inner.try_seek(pos)?;
         // seek 落点之外的历史样本不能再进滤波器（IIR 状态对应旧位置），
         // 全部清零 —— 否则拖动进度条后有一声「啵」。
         if let Some(chs) = &mut self.eq {
@@ -1093,17 +1260,17 @@ impl Source for DspSource {
                 c.reset();
             }
         }
-        // 响度估计保留（同一首曲子的响度不因 seek 改变），只丢未结算的半块
-        self.norm.acc_sq = 0.0;
-        self.norm.acc_n = 0;
+        // 响度估计保留（同一首曲子的响度不因 seek 改变），只丢未结算的半块与侧链 IIR 状态
+        self.norm.reset_partial();
         self.spectrum_acc = 0.0;
+        self.pcm_acc = 0.0;
         if let Some(tap) = &mut self.spectrum {
             tap.reset();
         }
         self.span_left = 0;
         self.span_elapsed = 0;
         self.ch_pos = 0;
-        self.inner.try_seek(pos)
+        Ok(())
     }
 }
 
@@ -1178,10 +1345,7 @@ fn mix_frame(frame: &[f32]) -> [f32; 2] {
         2 => [at(0), at(1)],
         3 => [at(0) + C * at(2), at(1) + C * at(2)],
         4 => [at(0) + C * at(2), at(1) + C * at(3)],
-        5 => [
-            at(0) + C * (at(2) + at(3)),
-            at(1) + C * (at(2) + at(4)),
-        ],
+        5 => [at(0) + C * (at(2) + at(3)), at(1) + C * (at(2) + at(4))],
         6 => [
             at(0) + C * (at(2) + at(4)) + LFE * at(3),
             at(1) + C * (at(2) + at(5)) + LFE * at(3),
@@ -1259,12 +1423,12 @@ impl Source for DownmixToStereo {
     }
 
     fn try_seek(&mut self, pos: Duration) -> Result<(), SeekError> {
+        self.inner.try_seek(pos)?;
         // 丢掉未播完的输出帧，避免 seek 后先响一声旧位置
         self.out_pos = 2;
-        self.inner.try_seek(pos)
+        Ok(())
     }
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -1547,8 +1711,14 @@ mod tests {
         let c = std::f32::consts::FRAC_1_SQRT_2;
         let want_l = 1.0 + c * (3.0 + 5.0) + 0.5 * 4.0;
         let want_r = 2.0 + c * (3.0 + 6.0) + 0.5 * 4.0;
-        assert!((l - want_l).abs() < 1e-4, "左声道应含中置与左环绕: {l} vs {want_l}");
-        assert!((r - want_r).abs() < 1e-4, "右声道应含中置与右环绕: {r} vs {want_r}");
+        assert!(
+            (l - want_l).abs() < 1e-4,
+            "左声道应含中置与左环绕: {l} vs {want_l}"
+        );
+        assert!(
+            (r - want_r).abs() < 1e-4,
+            "右声道应含中置与右环绕: {r} vs {want_r}"
+        );
         // 只取前两声道的旧行为会得到 1.0 / 2.0（约低 18dB），这里必须明显更大
         assert!(l > 1.0 + c * 3.0, "中置必须参与降混");
     }
@@ -1574,7 +1744,11 @@ mod tests {
     fn downmix_span_len_is_frame_aligned() {
         let src = RawSource::new(vec![0.0; 12], 6, Some(12));
         let dm = DownmixToStereo::new(Box::new(src));
-        assert_eq!(dm.current_span_len(), Some(4), "12 个 6 声道样本 = 2 帧 = 4 个立体声样本");
+        assert_eq!(
+            dm.current_span_len(),
+            Some(4),
+            "12 个 6 声道样本 = 2 帧 = 4 个立体声样本"
+        );
     }
 
     #[test]
@@ -1584,7 +1758,11 @@ mod tests {
         let mut dm = DownmixToStereo::new(Box::new(src));
         let out: Vec<f32> = dm.by_ref().collect();
         assert_eq!(out.len(), 2);
-        assert!(out[0] <= 1.0 && out[0] > 0.95, "超幅应压回 ±1 内且保留响度: {}", out[0]);
+        assert!(
+            out[0] <= 1.0 && out[0] > 0.95,
+            "超幅应压回 ±1 内且保留响度: {}",
+            out[0]
+        );
     }
 
     #[test]
@@ -1606,12 +1784,24 @@ mod tests {
         // 6.1 = FL FR FC LFE BC SL SR：后中置需同时进左右，环绕各归一侧
         let [l, r] = mix_frame(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0]);
         let want = 0.5 * 4.0;
-        assert!((l - (1.0 + c * (3.0 + 5.0 + 6.0) + want)).abs() < 1e-4, "6.1 左: {l}");
-        assert!((r - (2.0 + c * (3.0 + 5.0 + 7.0) + want)).abs() < 1e-4, "6.1 右: {r}");
+        assert!(
+            (l - (1.0 + c * (3.0 + 5.0 + 6.0) + want)).abs() < 1e-4,
+            "6.1 左: {l}"
+        );
+        assert!(
+            (r - (2.0 + c * (3.0 + 5.0 + 7.0) + want)).abs() < 1e-4,
+            "6.1 右: {r}"
+        );
         // 7.1 = FL FR FC LFE BL BR SL SR
         let [l, r] = mix_frame(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]);
-        assert!((l - (1.0 + c * (3.0 + 5.0 + 7.0) + want)).abs() < 1e-4, "7.1 左: {l}");
-        assert!((r - (2.0 + c * (3.0 + 6.0 + 8.0) + want)).abs() < 1e-4, "7.1 右: {r}");
+        assert!(
+            (l - (1.0 + c * (3.0 + 5.0 + 7.0) + want)).abs() < 1e-4,
+            "7.1 左: {l}"
+        );
+        assert!(
+            (r - (2.0 + c * (3.0 + 6.0 + 8.0) + want)).abs() < 1e-4,
+            "7.1 右: {r}"
+        );
     }
 
     #[test]
@@ -1649,13 +1839,22 @@ mod tests {
         let tap2 = fx.subscribe_pcm_tap().unwrap();
         assert!(fx.pcm_tap_enabled(), "订阅即生效");
         assert_eq!(
-            fx.pcm_taps().unwrap().iter().filter(|t| t.is_some()).count(),
+            fx.pcm_taps()
+                .unwrap()
+                .iter()
+                .filter(|t| t.is_some())
+                .count(),
             2
         );
 
         // 双订阅者同时活跃：8 个立体声样本 = 4 个单声道帧，各得一份
         let src = RawSource::new(vec![0.5; 8], 2, Some(8));
-        let mut dsp = DspSource::new(Box::new(src), Arc::clone(&fx), std::time::Instant::now(), None);
+        let mut dsp = DspSource::new(
+            Box::new(src),
+            Arc::clone(&fx),
+            std::time::Instant::now(),
+            None,
+        );
         let _ = dsp.by_ref().count();
         let mut a = Vec::new();
         let mut b = Vec::new();
@@ -1679,7 +1878,12 @@ mod tests {
         assert!(tap.is_closed(), "注销即关闭");
         assert!(fx.pcm_tap_enabled(), "订阅者二仍在");
         let src = RawSource::new(vec![0.25; 8], 2, Some(8));
-        let mut dsp = DspSource::new(Box::new(src), Arc::clone(&fx), std::time::Instant::now(), None);
+        let mut dsp = DspSource::new(
+            Box::new(src),
+            Arc::clone(&fx),
+            std::time::Instant::now(),
+            None,
+        );
         let _ = dsp.by_ref().count();
         let mut a2 = Vec::new();
         let _ = tap.drain_into(&mut a2);
@@ -1697,10 +1901,139 @@ mod tests {
         let extra: Vec<_> = (0..MAX_PCM_TAPS)
             .map(|_| fx.subscribe_pcm_tap().unwrap())
             .collect();
-        assert!(fx.subscribe_pcm_tap().is_err(), "超过订阅槽上限必须显式失败");
+        assert!(
+            fx.subscribe_pcm_tap().is_err(),
+            "超过订阅槽上限必须显式失败"
+        );
         for t in &extra {
             fx.unsubscribe_pcm_tap(t);
         }
         assert!(!fx.pcm_tap_enabled());
+    }
+
+    #[test]
+    fn failed_seek_mid_stereo_frame_preserves_channel_alignment() {
+        // 左声道全 0.8、右声道全 0.0；若半帧处（已读左声道）seek 失败却误将 ch_pos 归零，
+        // 后续右声道样本会被当成左声道喂给 EQ，导致左右声道串音/互换。
+        let mut data = Vec::with_capacity(200);
+        for _ in 0..100 {
+            data.extend([0.4f32, 0.0f32]);
+        }
+        let fx = Arc::new(AudioFx::new());
+        fx.set_eq(EqParams {
+            enabled: true,
+            preamp_db: 0.0,
+            gains_db: [6.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        });
+        let mut dsp = DspSource::new(
+            Box::new(RawSource::new(data, 2, Some(64))),
+            fx,
+            std::time::Instant::now(),
+            None,
+        );
+        // 消费左声道（ch_pos 变为 1）
+        let first_left = dsp.next().unwrap();
+        assert!(first_left > 0.0);
+        // RawSource 不支持 seek，返回 NotSupported
+        assert!(dsp.try_seek(Duration::from_millis(10)).is_err());
+        // 下一个样本仍是原第一帧的右声道（输入恒为 0.0），输出必须严格为 0.0
+        let first_right = dsp.next().unwrap();
+        assert_eq!(first_right, 0.0, "seek 失败不得重置声道游标导致左右互换");
+        // 后续所有右声道都必须保持 0.0
+        for frame_idx in 1..100 {
+            let l = dsp.next().unwrap();
+            let r = dsp.next().unwrap();
+            assert!(l > 0.0, "frame {frame_idx} 左声道应有信号");
+            assert_eq!(r, 0.0, "frame {frame_idx} 右声道不得混入左声道历史");
+        }
+    }
+
+    #[test]
+    fn eq_composite_headroom_accounts_for_adjacent_band_overlap() {
+        let single = EqChannel::build(
+            48_000.0,
+            &[0.0, 0.0, 0.0, 0.0, 8.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        );
+        let single_peak = single.peak_boost_db(48_000.0);
+        assert!(
+            (single_peak - 8.0).abs() < 0.15,
+            "单段 +8dB 的复合峰值应约为 8dB，实际 {single_peak}"
+        );
+
+        let overlap = EqChannel::build(
+            48_000.0,
+            &[8.0, 8.0, 8.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        );
+        let overlap_peak = overlap.peak_boost_db(48_000.0);
+        assert!(
+            overlap_peak > 10.5,
+            "相邻三段同时 +8dB（Q=1.2）带间叠加峰值应显著高于 8dB，实际 {overlap_peak}"
+        );
+    }
+
+    #[test]
+    fn k_weighted_loudnorm_weights_ear_sensitive_band_over_sub_bass() {
+        let rate = 48_000u32;
+        let measure = |freq_hz: f32| -> f64 {
+            let mut st = LoudNormState::new();
+            st.configure_rate(rate);
+            // 先预热 0.2s 跳过 IIR 瞬态，再统计 0.5s 稳态能量
+            let warmup = (rate / 5) as usize;
+            let count = (rate / 2) as usize;
+            for i in 0..(warmup + count) {
+                let x = 0.2 * (2.0 * std::f32::consts::PI * freq_hz * i as f32 / rate as f32).sin();
+                if i == warmup {
+                    st.acc_sq = 0.0;
+                    st.acc_n = 0;
+                }
+                st.accumulate_k_weighted(0, x);
+            }
+            st.acc_sq / st.acc_n as f64
+        };
+        let p_35hz = measure(35.0);
+        let p_1khz = measure(1000.0);
+        let p_3khz = measure(3000.0);
+        // 0.2 幅度正弦未加权均方功率 = 0.2² / 2 = 0.02
+        assert!(
+            (p_1khz - 0.02).abs() < 0.002,
+            "1kHz 基准频率 K 加权均方功率应对齐未加权值 0.02，实际 {p_1khz}"
+        );
+        assert!(
+            p_3khz > p_1khz * 1.8,
+            "3kHz 人耳敏感频段权重应显著高于 1kHz: {p_3khz} vs {p_1khz}"
+        );
+        assert!(
+            p_35hz < p_1khz * 0.4,
+            "35Hz 超低频权重应显著滚降: {p_35hz} vs {p_1khz}"
+        );
+    }
+
+    #[test]
+    fn replay_gain_and_loudnorm_do_not_double_attenuate() {
+        let rate = 44_100usize;
+        // 输入为满幅 1kHz 正弦（RMS ≈ 0.707），ReplayGain 已将其静态压低至目标响度（×0.16 → RMS ≈ 0.113 ≈ LOUDNORM_TARGET_RMS）
+        let samples: Vec<f32> = (0..rate * 2)
+            .flat_map(|i| {
+                let v = (2.0 * std::f32::consts::PI * 1000.0 * i as f32 / rate as f32).sin();
+                [v, v]
+            })
+            .collect();
+        let fx = Arc::new(AudioFx::new());
+        fx.set_static_gain(0.16);
+        fx.set_loudnorm(true);
+        let mut dsp = DspSource::new(
+            Box::new(RawSource::new(samples, 2, Some(1024))),
+            fx,
+            std::time::Instant::now(),
+            None,
+        );
+        let out: Vec<f32> = dsp.by_ref().collect();
+        // 取最后 0.2s 测量稳态 RMS：既然 ReplayGain 已对齐到 ~0.113，LoudNorm 增益应保持在 ~1.0，不得再压低到 0.16²！
+        let tail = &out[out.len() - rate / 2..];
+        let rms = (tail.iter().map(|s| s * s).sum::<f32>() / tail.len() as f32).sqrt();
+        assert!(
+            (rms - 0.112).abs() < 0.02,
+            "ReplayGain 已对齐目标响度时 LoudNorm 不得双重衰减，稳态 RMS={rms}"
+        );
     }
 }

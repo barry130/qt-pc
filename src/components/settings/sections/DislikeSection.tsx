@@ -4,7 +4,7 @@ import { errMsg } from "@/lib/utils";
 import { useDislikesStore } from "@/stores/dislikes";
 import { SettingRow } from "../controls";
 import { Ban, X } from "lucide-react";
-import { Button, IconButton } from "@/components/ui";
+import { Button, ConfirmDialog, IconButton } from "@/components/ui";
 
 export function DislikeSection(): React.JSX.Element {
   const tr = useT();
@@ -14,8 +14,8 @@ export function DislikeSection(): React.JSX.Element {
   const unbanById = useDislikesStore((s) => s.unbanById);
   const clearAll = useDislikesStore((s) => s.clearAll);
   const [busy, setBusy] = useState(false);
-  // 「清空全部」不可恢复，沿用全项目唯一的二次确认手法：原地换文案再点第二下
-  const [confirming, setConfirming] = useState(false);
+  // 「清空全部」不可恢复，统一走共用确认弹窗
+  const [confirmOpen, setConfirmOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -39,9 +39,10 @@ export function DislikeSection(): React.JSX.Element {
     setError(null);
     try {
       await clearAll();
-      setConfirming(false);
+      setConfirmOpen(false);
     } catch (err) {
       setError(errMsg(err));
+      setConfirmOpen(false);
     } finally {
       setBusy(false);
     }
@@ -61,17 +62,11 @@ export function DislikeSection(): React.JSX.Element {
           </span>
           {rules.length > 0 && (
             <Button
-              variant={confirming ? "danger" : "outline"}
+              variant="outline"
               disabled={busy}
-              onClick={() => {
-                if (confirming) {
-                  void removeAll();
-                } else {
-                  setConfirming(true);
-                }
-              }}
+              onClick={() => setConfirmOpen(true)}
             >
-              {confirming ? tr("settings.dislike.clearConfirm") : tr("settings.dislike.clear")}
+              {tr("settings.dislike.clear")}
             </Button>
           )}
         </div>
@@ -113,12 +108,19 @@ export function DislikeSection(): React.JSX.Element {
             ))}
           </ul>
       )}
-      {confirming && (
-        <p className="pb-2 text-xs text-muted-foreground">
-          {tr("settings.dislike.clearHint")}
-        </p>
-      )}
       {error && <p className="py-2 text-xs text-destructive">{error}</p>}
+      <ConfirmDialog
+        open={confirmOpen}
+        title={tr("settings.dislike.clearConfirm")}
+        description={tr("settings.dislike.clearHint")}
+        tone="danger"
+        confirmText={tr("settings.dislike.clear")}
+        busy={busy}
+        onConfirm={() => void removeAll()}
+        onCancel={() => {
+          if (!busy) setConfirmOpen(false);
+        }}
+      />
     </div>
   );
 }

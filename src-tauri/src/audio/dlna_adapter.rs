@@ -28,20 +28,35 @@ struct RendererStartup {
 
 impl RendererStartup {
     fn new(previous_uri: String, autoplay: bool, now: Instant) -> Self {
-        Self { previous_uri, deadline: now + Duration::from_secs(8), awaiting_play: autoplay }
+        Self {
+            previous_uri,
+            deadline: now + Duration::from_secs(8),
+            awaiting_play: autoplay,
+        }
     }
 
     /// false means wait without committing the previous song's position or EOF.
-    fn accept(&mut self, poll: &Poll, expected: &str, desired_play: bool, now: Instant) -> Result<bool, String> {
+    fn accept(
+        &mut self,
+        poll: &Poll,
+        expected: &str,
+        desired_play: bool,
+        now: Instant,
+    ) -> Result<bool, String> {
         let same_uri = !expected.is_empty() && poll.uri == expected;
         if !same_uri && !self.previous_uri.is_empty() && poll.uri == self.previous_uri {
-            return if now < self.deadline { Ok(false) }
-                else { Err("接收设备未切换到新曲，请重试".into()) };
+            return if now < self.deadline {
+                Ok(false)
+            } else {
+                Err("接收设备未切换到新曲，请重试".into())
+            };
         }
         if !poll.uri.is_empty() && !same_uri {
             return Err("电视已切换到其他内容，轻听投屏已停止".into());
         }
-        if same_uri { self.previous_uri.clear(); }
+        if same_uri {
+            self.previous_uri.clear();
+        }
         // An empty identity still cannot supply NaturalEndTracker's owned evidence.
         if !desired_play || matches!(poll.phase.as_str(), "PLAYING" | "PAUSED_PLAYBACK") {
             self.awaiting_play = false;
@@ -149,6 +164,7 @@ fn clear_local(inner: &mut EngineInner) {
         .cache_file
         .lock()
         .unwrap_or_else(|error| error.into_inner()) = None;
+    inner.release_exclusive_to_shared();
 }
 
 fn queue_resume(inner: &mut EngineInner, position_ms: u64, autoplay: bool) {
@@ -206,7 +222,9 @@ fn remote_error(inner: &mut EngineInner, message: String) {
         remote.invalidate_playback_sample();
         remote.loaded = false;
         remote.poll_pending = false;
-        if let Some(request) = remote.pending_seek.take() { request.external_complete(false); }
+        if let Some(request) = remote.pending_seek.take() {
+            request.external_complete(false);
+        }
     }
     inner.auto_next = false;
     inner.settle_listen(false, false);
@@ -284,7 +302,9 @@ pub(super) fn route(inner: &mut EngineInner, cmd: AudioCmd) -> Option<AudioCmd> 
             let remote = inner.remote.as_mut().expect("selected remote");
             remote.connection.begin_load(inner.load_gen, false);
             remote.loaded = false;
-            if let Some(request) = remote.pending_seek.take() { request.external_complete(false); }
+            if let Some(request) = remote.pending_seek.take() {
+                request.external_complete(false);
+            }
             inner.auto_next = false;
             let connection = remote.connection.clone();
             let session_id = connection.id;
@@ -412,11 +432,16 @@ pub(super) fn route(inner: &mut EngineInner, cmd: AudioCmd) -> Option<AudioCmd> 
                         remote.failures = 0;
                         remote.last_poll = Instant::now() - Duration::from_secs(2);
                     }
-                    let pending_seek = inner.remote.as_mut().and_then(|remote| remote.pending_seek.take());
+                    let pending_seek = inner
+                        .remote
+                        .as_mut()
+                        .and_then(|remote| remote.pending_seek.take());
                     if let Some(request) = pending_seek {
                         if request.external_ready() {
                             action(inner, Action::Seek(request.position_ms()), Some(request));
-                        } else { request.external_complete(false); }
+                        } else {
+                            request.external_complete(false);
+                        }
                     }
                     let desired = inner
                         .remote
@@ -512,8 +537,7 @@ pub(super) fn route(inner: &mut EngineInner, cmd: AudioCmd) -> Option<AudioCmd> 
                     let unconfirmed_stop = !ended
                         && matches!(poll.phase.as_str(), "STOPPED" | "NO_MEDIA_PRESENT")
                         && remote.connection.desired_play.load(Ordering::Acquire)
-                        && (remote.was_playing
-                            || Instant::now() >= remote.startup.deadline);
+                        && (remote.was_playing || Instant::now() >= remote.startup.deadline);
                     let position_ms = if ended {
                         duration_ms
                     } else if matches!(poll.phase.as_str(), "STOPPED" | "NO_MEDIA_PRESENT")
@@ -668,9 +692,19 @@ pub(super) fn route(inner: &mut EngineInner, cmd: AudioCmd) -> Option<AudioCmd> 
             }
             None
         }
-        AudioCmd::DlnaBoundPause { target, original, session_id, generation, paused } => {
-            if current(inner, session_id, generation) && inner.play_target.as_ref() == Some(&target)
-                && inner.owner.source_mount(&target).is_some_and(|port| Arc::ptr_eq(&port, &original))
+        AudioCmd::DlnaBoundPause {
+            target,
+            original,
+            session_id,
+            generation,
+            paused,
+        } => {
+            if current(inner, session_id, generation)
+                && inner.play_target.as_ref() == Some(&target)
+                && inner
+                    .owner
+                    .source_mount(&target)
+                    .is_some_and(|port| Arc::ptr_eq(&port, &original))
             {
                 let operation = if paused {
                     AudioCmd::Pause
@@ -681,7 +715,11 @@ pub(super) fn route(inner: &mut EngineInner, cmd: AudioCmd) -> Option<AudioCmd> 
             }
             None
         }
-        AudioCmd::DlnaBoundSeek { request, session_id, generation } => {
+        AudioCmd::DlnaBoundSeek {
+            request,
+            session_id,
+            generation,
+        } => {
             if current(inner, session_id, generation)
                 && inner.play_target.as_ref() == Some(request.original_target())
             {
@@ -690,12 +728,20 @@ pub(super) fn route(inner: &mut EngineInner, cmd: AudioCmd) -> Option<AudioCmd> 
                     remote.connection.change_seek();
                 }
                 if inner.remote.as_ref().is_some_and(|remote| !remote.loaded) {
-                    if let Some(old) = inner.remote.as_mut().expect("selected remote").pending_seek.replace(request) {
+                    if let Some(old) = inner
+                        .remote
+                        .as_mut()
+                        .expect("selected remote")
+                        .pending_seek
+                        .replace(request)
+                    {
                         old.external_complete(false);
                     }
                 } else if request.external_ready() {
                     action(inner, Action::Seek(position_ms), Some(request));
-                } else { request.external_complete(false); }
+                } else {
+                    request.external_complete(false);
+                }
             } else {
                 request.external_complete(false);
             }
@@ -731,7 +777,9 @@ pub(super) fn route(inner: &mut EngineInner, cmd: AudioCmd) -> Option<AudioCmd> 
             let remote = inner.remote.as_mut().expect("remote");
             remote.connection.begin_load(inner.load_gen, false);
             remote.loaded = false;
-            if let Some(request) = remote.pending_seek.take() { request.external_complete(false); }
+            if let Some(request) = remote.pending_seek.take() {
+                request.external_complete(false);
+            }
             inner.auto_next = false;
             action(inner, Action::Stop, None);
             inner.mutate(|state| {
@@ -839,8 +887,14 @@ mod tests {
     use crate::provider::types::SourceId;
 
     fn startup_poll(phase: &str, uri: &str, now: Instant) -> Poll {
-        Poll { phase: phase.into(), uri: uri.into(), position_ms: Some(59_000),
-            position_at: now, duration_ms: Some(60_000), revision: 1 }
+        Poll {
+            phase: phase.into(),
+            uri: uri.into(),
+            position_ms: Some(59_000),
+            position_at: now,
+            duration_ms: Some(60_000),
+            revision: 1,
+        }
     }
 
     #[test]
@@ -849,10 +903,23 @@ mod tests {
         for autoplay in [true, false] {
             let mut guard = RendererStartup::new("previous".into(), autoplay, now);
             let old = startup_poll("PLAYING", "previous", now);
-            assert!(!guard.accept(&old, "new", autoplay, now + Duration::from_secs(1)).unwrap());
-            assert!(guard.accept(&old, "new", autoplay, now + Duration::from_secs(8)).is_err());
-            assert!(guard.accept(&startup_poll("PLAYING", "foreign", now), "new", autoplay, now).is_err());
-            assert!(guard.accept(&startup_poll("PLAYING", "new", now), "new", autoplay, now).unwrap());
+            assert!(!guard
+                .accept(&old, "new", autoplay, now + Duration::from_secs(1))
+                .unwrap());
+            assert!(guard
+                .accept(&old, "new", autoplay, now + Duration::from_secs(8))
+                .is_err());
+            assert!(guard
+                .accept(
+                    &startup_poll("PLAYING", "foreign", now),
+                    "new",
+                    autoplay,
+                    now
+                )
+                .is_err());
+            assert!(guard
+                .accept(&startup_poll("PLAYING", "new", now), "new", autoplay, now)
+                .unwrap());
             assert!(guard.accept(&old, "new", autoplay, now).is_err());
         }
     }
@@ -863,17 +930,31 @@ mod tests {
         for phase in ["STOPPED", "NO_MEDIA_PRESENT", "TRANSITIONING", "UNKNOWN"] {
             let mut guard = RendererStartup::new(String::new(), true, now);
             let poll = startup_poll(phase, "new", now);
-            let accepted = guard.accept(&poll, "new", true, now + Duration::from_secs(1)).unwrap();
+            let accepted = guard
+                .accept(&poll, "new", true, now + Duration::from_secs(1))
+                .unwrap();
             assert_eq!(accepted, matches!(phase, "TRANSITIONING" | "UNKNOWN"));
-            assert!(guard.accept(&poll, "new", true, now + Duration::from_secs(8)).is_err());
+            assert!(guard
+                .accept(&poll, "new", true, now + Duration::from_secs(8))
+                .is_err());
         }
         let mut guard = RendererStartup::new(String::new(), true, now);
-        assert!(guard.accept(&startup_poll("PLAYING", "", now), "new", true, now).unwrap());
+        assert!(guard
+            .accept(&startup_poll("PLAYING", "", now), "new", true, now)
+            .unwrap());
         // Missing identity cannot qualify EOF, but the device did leave startup.
-        assert!(guard.accept(&startup_poll("STOPPED", "", now), "new", true, now).unwrap());
+        assert!(guard
+            .accept(&startup_poll("STOPPED", "", now), "new", true, now)
+            .unwrap());
         let mut paused = RendererStartup::new(String::new(), true, now);
-        assert!(paused.accept(&startup_poll("STOPPED", "new", now), "new", false,
-            now + Duration::from_secs(10)).unwrap());
+        assert!(paused
+            .accept(
+                &startup_poll("STOPPED", "new", now),
+                "new",
+                false,
+                now + Duration::from_secs(10)
+            )
+            .unwrap());
     }
 
     #[test]
@@ -884,11 +965,17 @@ mod tests {
         );
         connection.begin_load(1, true);
         let revision = connection.effect_revision(Action::Pause);
-        assert!(request_pause(&connection).unwrap_err().contains("不支持暂停"));
+        assert!(request_pause(&connection)
+            .unwrap_err()
+            .contains("不支持暂停"));
         assert_eq!(connection.effect_revision(Action::Pause), revision);
         assert!(dlna::natural_end(
-            true, "STOPPED", 29_000, 30_000,
-            connection.desired_play.load(Ordering::Acquire), true,
+            true,
+            "STOPPED",
+            29_000,
+            30_000,
+            connection.desired_play.load(Ordering::Acquire),
+            true,
         ));
     }
 
@@ -897,14 +984,21 @@ mod tests {
         use std::io::{BufRead, BufReader, Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
-        let url = tauri::Url::parse(&format!("http://{}/control", listener.local_addr().unwrap())).unwrap();
+        let url = tauri::Url::parse(&format!(
+            "http://{}/control",
+            listener.local_addr().unwrap()
+        ))
+        .unwrap();
         let renderer = std::thread::spawn(move || {
             let started = Instant::now();
             let mut socket = loop {
                 match listener.accept() {
                     Ok((socket, _)) => break socket,
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                        assert!(started.elapsed() < Duration::from_secs(5), "Pause was not sent");
+                        assert!(
+                            started.elapsed() < Duration::from_secs(5),
+                            "Pause was not sent"
+                        );
                         std::thread::sleep(Duration::from_millis(5));
                     }
                     Err(error) => panic!("accept Pause: {error}"),
@@ -913,15 +1007,21 @@ mod tests {
             // Winsock may inherit FIONBIO from the nonblocking listener. Only accept
             // is polled; the bounded request/response exchange must use blocking IO.
             socket.set_nonblocking(false).unwrap();
-            socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
-            socket.set_write_timeout(Some(Duration::from_secs(3))).unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            socket
+                .set_write_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
             let mut reader = BufReader::new(&socket);
             let mut headers = String::new();
             let mut content_length = 0;
             loop {
                 let mut line = String::new();
                 assert!(reader.read_line(&mut line).unwrap() > 0);
-                if line == "\r\n" { break; }
+                if line == "\r\n" {
+                    break;
+                }
                 if let Some((name, value)) = line.split_once(':') {
                     if name.eq_ignore_ascii_case("content-length") {
                         content_length = value.trim().parse::<usize>().unwrap();
@@ -942,14 +1042,33 @@ mod tests {
         let revision = connection.effect_revision(Action::Pause);
         let error = connection.action(1, revision, Action::Pause).unwrap_err();
         renderer.join().unwrap();
-        assert!(error.contains("701"), "expected renderer SOAP rejection: {error}");
-        assert!(restore_failed_transport_intent(&connection, 1, revision, Action::Pause, Some(true)));
+        assert!(
+            error.contains("701"),
+            "expected renderer SOAP rejection: {error}"
+        );
+        assert!(restore_failed_transport_intent(
+            &connection,
+            1,
+            revision,
+            Action::Pause,
+            Some(true)
+        ));
         assert!(dlna::natural_end(
-            true, "STOPPED", 29_000, 30_000,
-            connection.desired_play.load(Ordering::Acquire), true,
+            true,
+            "STOPPED",
+            29_000,
+            30_000,
+            connection.desired_play.load(Ordering::Acquire),
+            true,
         ));
         // A repeated delivery cannot restore a second time or invalidate newer polls.
-        assert!(!restore_failed_transport_intent(&connection, 1, revision, Action::Pause, Some(true)));
+        assert!(!restore_failed_transport_intent(
+            &connection,
+            1,
+            revision,
+            Action::Pause,
+            Some(true)
+        ));
     }
 
     #[test]
@@ -962,15 +1081,33 @@ mod tests {
         request_pause(&connection).unwrap();
         let old_pause = connection.effect_revision(Action::Pause);
         request_pause(&connection).unwrap();
-        assert!(!restore_failed_transport_intent(&connection, 1, old_pause, Action::Pause, Some(true)));
+        assert!(!restore_failed_transport_intent(
+            &connection,
+            1,
+            old_pause,
+            Action::Pause,
+            Some(true)
+        ));
         assert!(!connection.desired_play.load(Ordering::Acquire));
         let paused = connection.effect_revision(Action::Pause);
         connection.change_intent(true);
-        assert!(!restore_failed_transport_intent(&connection, 1, paused, Action::Pause, Some(false)));
+        assert!(!restore_failed_transport_intent(
+            &connection,
+            1,
+            paused,
+            Action::Pause,
+            Some(false)
+        ));
         assert!(connection.desired_play.load(Ordering::Acquire));
         let play = connection.effect_revision(Action::Play);
         connection.begin_load(2, false);
-        assert!(!restore_failed_transport_intent(&connection, 1, play, Action::Play, Some(true)));
+        assert!(!restore_failed_transport_intent(
+            &connection,
+            1,
+            play,
+            Action::Play,
+            Some(true)
+        ));
         assert!(!connection.desired_play.load(Ordering::Acquire));
     }
 
@@ -984,7 +1121,13 @@ mod tests {
         connection.change_intent(true);
         let revision = connection.effect_revision(Action::Play);
         connection.change_volume();
-        assert!(restore_failed_transport_intent(&connection, 1, revision, Action::Play, Some(false)));
+        assert!(restore_failed_transport_intent(
+            &connection,
+            1,
+            revision,
+            Action::Play,
+            Some(false)
+        ));
         assert!(!connection.desired_play.load(Ordering::Acquire));
     }
 
@@ -997,7 +1140,8 @@ mod tests {
             album: String::new(),
             pic_url: String::new(),
             duration: 1.0,
-            recording: Default::default(), music_id: None,
+            recording: Default::default(),
+            music_id: None,
             start_ms: None,
             end_ms: None,
         }
@@ -1010,7 +1154,9 @@ mod tests {
     ) {
         mounted_queue(vec![track("first"), track("second")])
     }
-    fn mounted_queue(tracks: Vec<Track>) -> (
+    fn mounted_queue(
+        tracks: Vec<Track>,
+    ) -> (
         AudioEngine,
         AudioCommandInbox,
         Arc<super::super::super::render_control::SourceSeekPort>,
@@ -1066,23 +1212,36 @@ mod tests {
         let uri = "http://127.0.0.1/media/current";
         let now = Instant::now();
         let playing = Poll {
-            phase: "PLAYING".into(), position_ms: Some(58_000),
-            position_at: now, duration_ms: Some(60_000), uri: uri.into(), revision: 1,
+            phase: "PLAYING".into(),
+            position_ms: Some(58_000),
+            position_at: now,
+            duration_ms: Some(60_000),
+            uri: uri.into(),
+            revision: 1,
         };
         assert!(!tracker.observe(&playing, uri, 60_000, true, 1, now));
         let stopped = Poll {
-            phase: "STOPPED".into(), position_ms: Some(0),
-            position_at: now, duration_ms: Some(0), uri: uri.into(), revision: 1,
+            phase: "STOPPED".into(),
+            position_ms: Some(0),
+            position_at: now,
+            duration_ms: Some(0),
+            uri: uri.into(),
+            revision: 1,
         };
         let ended_at = now + Duration::from_millis(1500);
-        assert!(tracker.observe(&stopped, uri, 60_000, true, 1, ended_at),
-            "delayed terminal poll must compensate the last device position");
+        assert!(
+            tracker.observe(&stopped, uri, 60_000, true, 1, ended_at),
+            "delayed terminal poll must compensate the last device position"
+        );
         port.external_position(60_000);
         assert!(port.external_finished());
         engine.source_finished(port);
         let AudioDelivery::AutomaticPlayback { advance, .. } = inbox
-            .recv_timeout(Duration::from_secs(1), &mut generation).unwrap()
-        else { panic!("automatic queue commit after terminal poll"); };
+            .recv_timeout(Duration::from_secs(1), &mut generation)
+            .unwrap()
+        else {
+            panic!("automatic queue commit after terminal poll");
+        };
         assert_eq!(advance.track.unwrap().id, "second");
         assert_eq!(engine.queue_snapshot().index, Some(1));
         assert!(!tracker.observe(&stopped, uri, 60_000, true, 1, ended_at));
@@ -1099,10 +1258,15 @@ mod tests {
     }
 
     fn transport_state(phase: &str) -> SoapStep {
-        soap_ok("GetTransportInfo", &format!("<CurrentTransportState>{phase}</CurrentTransportState>"))
+        soap_ok(
+            "GetTransportInfo",
+            &format!("<CurrentTransportState>{phase}</CurrentTransportState>"),
+        )
     }
 
-    fn scripted_renderer(steps: Vec<SoapStep>) -> (tauri::Url, std::thread::JoinHandle<Vec<String>>) {
+    fn scripted_renderer(
+        steps: Vec<SoapStep>,
+    ) -> (tauri::Url, std::thread::JoinHandle<Vec<String>>) {
         scripted_renderer_with_shutdown(steps, None)
     }
 
@@ -1113,7 +1277,11 @@ mod tests {
         use std::io::{BufRead, BufReader, Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
-        let url = tauri::Url::parse(&format!("http://{}/control", listener.local_addr().unwrap())).unwrap();
+        let url = tauri::Url::parse(&format!(
+            "http://{}/control",
+            listener.local_addr().unwrap()
+        ))
+        .unwrap();
         let renderer = std::thread::spawn(move || {
             let mut requests = Vec::new();
             let mut current_uri = String::new();
@@ -1125,27 +1293,39 @@ mod tests {
                     match listener.accept() {
                         Ok((socket, _)) => break socket,
                         Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                            if shutdown.as_ref().is_some_and(|signal| !matches!(
-                                signal.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)
-                            )) {
+                            if shutdown.as_ref().is_some_and(|signal| {
+                                !matches!(
+                                    signal.try_recv(),
+                                    Err(std::sync::mpsc::TryRecvError::Empty)
+                                )
+                            }) {
                                 return requests;
                             }
-                            assert!(started.elapsed() < Duration::from_secs(5), "missing {action}");
+                            assert!(
+                                started.elapsed() < Duration::from_secs(5),
+                                "missing {action}"
+                            );
                             std::thread::sleep(Duration::from_millis(5));
                         }
                         Err(error) => panic!("accept: {error}"),
                     }
                 };
                 socket.set_nonblocking(false).unwrap();
-                socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
-                socket.set_write_timeout(Some(Duration::from_secs(3))).unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(3)))
+                    .unwrap();
+                socket
+                    .set_write_timeout(Some(Duration::from_secs(3)))
+                    .unwrap();
                 let mut reader = BufReader::new(&socket);
                 let mut length = 0;
                 let mut soap_action = String::new();
                 loop {
                     let mut line = String::new();
                     assert!(reader.read_line(&mut line).unwrap() > 0);
-                    if line == "\r\n" { break; }
+                    if line == "\r\n" {
+                        break;
+                    }
                     if let Some((name, value)) = line.split_once(':') {
                         if name.eq_ignore_ascii_case("content-length") {
                             length = value.trim().parse::<usize>().unwrap();
@@ -1154,13 +1334,22 @@ mod tests {
                         }
                     }
                 }
-                assert!(soap_action.ends_with(&format!("#{action}\"")), "expected {action}, got {soap_action}");
+                assert!(
+                    soap_action.ends_with(&format!("#{action}\"")),
+                    "expected {action}, got {soap_action}"
+                );
                 let mut request = vec![0; length];
                 reader.read_exact(&mut request).unwrap();
                 let request = String::from_utf8(request).unwrap();
                 if action == "SetAVTransportURI" {
-                    current_uri = request.split("<CurrentURI>").nth(1).unwrap()
-                        .split("</CurrentURI>").next().unwrap().to_owned();
+                    current_uri = request
+                        .split("<CurrentURI>")
+                        .nth(1)
+                        .unwrap()
+                        .split("</CurrentURI>")
+                        .next()
+                        .unwrap()
+                        .to_owned();
                 }
                 requests.push(request);
                 let payload = payload.replace("__CURRENT_URI__", &current_uri);
@@ -1176,42 +1365,110 @@ mod tests {
     fn dlna_automatic_queue_request_loads_and_plays_the_next_resource() {
         let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
         let first = track(fixtures.join("self-authored-silence.wav").to_str().unwrap());
-        let second = track(fixtures.join("self-authored-silence.flac").to_str().unwrap());
-        let (engine, inbox, port, mut generation) = mounted_queue(vec![first.clone(), second.clone()]);
+        let second = track(
+            fixtures
+                .join("self-authored-silence.flac")
+                .to_str()
+                .unwrap(),
+        );
+        let (engine, inbox, port, mut generation) =
+            mounted_queue(vec![first.clone(), second.clone()]);
         let (url, renderer) = scripted_renderer(vec![
-            soap_ok("Stop", ""), transport_state("STOPPED"), soap_ok("SetAVTransportURI", ""), soap_ok("Play", ""),
-            soap_ok("GetPositionInfo", "<RelTime>00:00:59</RelTime><TrackURI>__CURRENT_URI__</TrackURI>"),
+            soap_ok("Stop", ""),
+            transport_state("STOPPED"),
+            soap_ok("SetAVTransportURI", ""),
+            soap_ok("Play", ""),
+            soap_ok(
+                "GetPositionInfo",
+                "<RelTime>00:00:59</RelTime><TrackURI>__CURRENT_URI__</TrackURI>",
+            ),
             transport_state("PLAYING"),
-            soap_fault("GetPositionInfo", 702), transport_state("NO_MEDIA_PRESENT"),
-            soap_ok("Stop", ""), transport_state("TRANSITIONING"), transport_state("STOPPED"), soap_ok("SetAVTransportURI", ""), soap_ok("Play", ""),
-            soap_ok("GetPositionInfo", "<RelTime>00:00:01</RelTime><TrackURI>__CURRENT_URI__</TrackURI>"),
+            soap_fault("GetPositionInfo", 702),
+            transport_state("NO_MEDIA_PRESENT"),
+            soap_ok("Stop", ""),
+            transport_state("TRANSITIONING"),
+            transport_state("STOPPED"),
+            soap_ok("SetAVTransportURI", ""),
+            soap_ok("Play", ""),
+            soap_ok(
+                "GetPositionInfo",
+                "<RelTime>00:00:01</RelTime><TrackURI>__CURRENT_URI__</TrackURI>",
+            ),
             transport_state("PLAYING"),
         ]);
         let (connection, _run) = dlna::loopback_test_connection(true, url);
         connection.begin_load(generation, true);
-        let initial = connection.load(generation, PlaySource::Local { path: first.id.clone() }, &first, 0).unwrap();
+        let initial = connection
+            .load(
+                generation,
+                PlaySource::Local {
+                    path: first.id.clone(),
+                },
+                &first,
+                0,
+            )
+            .unwrap();
         let playing = connection.poll(generation, 60_000).unwrap();
         let terminal = connection.poll(generation, 60_000).unwrap();
         let mut tracker = dlna::NaturalEndTracker::default();
         let revision = connection.revision.load(Ordering::Acquire);
-        assert!(!tracker.observe(&playing, &initial.uri, 60_000, true, revision, playing.position_at));
-        assert!(tracker.observe(&terminal, &initial.uri, 60_000, true, revision, terminal.position_at));
+        assert!(!tracker.observe(
+            &playing,
+            &initial.uri,
+            60_000,
+            true,
+            revision,
+            playing.position_at
+        ));
+        assert!(tracker.observe(
+            &terminal,
+            &initial.uri,
+            60_000,
+            true,
+            revision,
+            terminal.position_at
+        ));
         port.external_position(60_000);
         assert!(port.external_finished());
         engine.source_finished(port);
-        let AudioDelivery::AutomaticPlayback { request: Some(request), .. } = inbox
-            .recv_timeout(Duration::from_secs(1), &mut generation).unwrap()
-        else { panic!("missing next source load request"); };
+        let AudioDelivery::AutomaticPlayback {
+            request: Some(request),
+            ..
+        } = inbox
+            .recv_timeout(Duration::from_secs(1), &mut generation)
+            .unwrap()
+        else {
+            panic!("missing next source load request");
+        };
         assert_eq!(request.track.id, second.id);
         assert_eq!(request.gen, generation);
         assert!(request.autoplay);
         connection.begin_load(request.gen, request.autoplay);
-        let next = connection.load(request.gen, PlaySource::Local { path: request.track.id.clone() },
-            &request.track, request.start_ms).unwrap();
+        let next = connection
+            .load(
+                request.gen,
+                PlaySource::Local {
+                    path: request.track.id.clone(),
+                },
+                &request.track,
+                request.start_ms,
+            )
+            .unwrap();
         assert!(next.playing);
         assert_ne!(next.uri, initial.uri);
-        let received = connection.client.get(&next.uri).send().unwrap().error_for_status().unwrap().bytes().unwrap();
-        assert_eq!(received.as_ref(), std::fs::read(&second.id).unwrap().as_slice());
+        let received = connection
+            .client
+            .get(&next.uri)
+            .send()
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .bytes()
+            .unwrap();
+        assert_eq!(
+            received.as_ref(),
+            std::fs::read(&second.id).unwrap().as_slice()
+        );
         let next_poll = connection.poll(request.gen, 60_000).unwrap();
         assert_eq!(next_poll.phase, "PLAYING");
         assert_eq!(next_poll.uri, next.uri);
@@ -1223,7 +1480,13 @@ mod tests {
         assert_eq!(engine.snapshot().track.unwrap().id, second.id);
         assert_eq!(engine.queue_snapshot().index, Some(1));
         let requests = renderer.join().unwrap();
-        assert_eq!(requests.iter().filter(|body| body.contains("<u:Play ")).count(), 2);
+        assert_eq!(
+            requests
+                .iter()
+                .filter(|body| body.contains("<u:Play "))
+                .count(),
+            2
+        );
     }
 
     #[test]
@@ -1238,15 +1501,36 @@ mod tests {
         );
         let (connection, _run) = dlna::loopback_test_connection(true, url);
         connection.begin_load(1, true);
-        let result = connection.load(1, PlaySource::Local { path: song.id.clone() }, &song, 0);
+        let result = connection.load(
+            1,
+            PlaySource::Local {
+                path: song.id.clone(),
+            },
+            &song,
+            0,
+        );
         drop(shutdown);
         let requests = renderer.join().unwrap();
-        assert!(matches!(&result, Err(message) if message.contains("尚未停止旧曲")),
-            "unexpected load error: {:?}", result.as_ref().err());
-        assert_eq!(requests.iter().filter(|body| body.contains("<u:Stop ")).count(), 1);
-        let polls = requests.iter().filter(|body| body.contains("<u:GetTransportInfo ")).count();
+        assert!(
+            matches!(&result, Err(message) if message.contains("尚未停止旧曲")),
+            "unexpected load error: {:?}",
+            result.as_ref().err()
+        );
+        assert_eq!(
+            requests
+                .iter()
+                .filter(|body| body.contains("<u:Stop "))
+                .count(),
+            1
+        );
+        let polls = requests
+            .iter()
+            .filter(|body| body.contains("<u:GetTransportInfo "))
+            .count();
         assert!((1..=12).contains(&polls));
-        assert!(!requests.iter().any(|body| body.contains("<u:SetAVTransportURI ")));
+        assert!(!requests
+            .iter()
+            .any(|body| body.contains("<u:SetAVTransportURI ")));
         assert!(!requests.iter().any(|body| body.contains("<u:Play ")));
     }
 
@@ -1256,11 +1540,25 @@ mod tests {
             .join("tests/fixtures/self-authored-silence.wav");
         let song = track(fixture.to_str().unwrap());
         let (url, renderer) = scripted_renderer(vec![
-            soap_fault("Stop", 701), soap_ok("SetAVTransportURI", ""), soap_ok("Play", ""),
+            soap_fault("Stop", 701),
+            soap_ok("SetAVTransportURI", ""),
+            soap_ok("Play", ""),
         ]);
         let (connection, _run) = dlna::loopback_test_connection(true, url);
         connection.begin_load(1, true);
-        assert!(connection.load(1, PlaySource::Local { path: song.id.clone() }, &song, 0).unwrap().playing);
+        assert!(
+            connection
+                .load(
+                    1,
+                    PlaySource::Local {
+                        path: song.id.clone()
+                    },
+                    &song,
+                    0
+                )
+                .unwrap()
+                .playing
+        );
         assert_eq!(renderer.join().unwrap().len(), 3);
     }
 
@@ -1332,8 +1630,14 @@ mod tests {
     fn dlna_only_tolerates_position_faults_701_702_with_confirmed_terminal_state() {
         for phase in ["PLAYING", "PAUSED_PLAYBACK", "TRANSITIONING", ""] {
             for code in [701, 702] {
-                let result = poll_script(vec![soap_fault("GetPositionInfo", code), transport_state(phase)]);
-                assert!(result.err().unwrap().contains(&code.to_string()), "{phase}/{code}");
+                let result = poll_script(vec![
+                    soap_fault("GetPositionInfo", code),
+                    transport_state(phase),
+                ]);
+                assert!(
+                    result.err().unwrap().contains(&code.to_string()),
+                    "{phase}/{code}"
+                );
             }
         }
         let mut unauthorized = soap_fault("GetPositionInfo", 701);
@@ -1346,17 +1650,31 @@ mod tests {
         ] {
             assert!(poll_script(vec![rejected]).is_err());
         }
-        assert!(poll_script(vec![soap_fault("GetPositionInfo", 701), soap_fault("GetTransportInfo", 702)]).is_err());
+        assert!(poll_script(vec![
+            soap_fault("GetPositionInfo", 701),
+            soap_fault("GetTransportInfo", 702)
+        ])
+        .is_err());
     }
 
     #[test]
     fn dlna_poll_preserves_relative_zero_and_rejects_unusable_absolute_time() {
         for (fields, expected) in [
-            ("<RelTime>00:00:00</RelTime><AbsTime>00:00:59</AbsTime>", Some(0)),
+            (
+                "<RelTime>00:00:00</RelTime><AbsTime>00:00:59</AbsTime>",
+                Some(0),
+            ),
             ("<AbsTime>18:00:00</AbsTime>", None),
-            ("<RelTime>invalid</RelTime><AbsTime>00:00:59</AbsTime>", None),
+            (
+                "<RelTime>invalid</RelTime><AbsTime>00:00:59</AbsTime>",
+                None,
+            ),
         ] {
-            let poll = poll_script(vec![soap_ok("GetPositionInfo", fields), transport_state("PLAYING")]).unwrap();
+            let poll = poll_script(vec![
+                soap_ok("GetPositionInfo", fields),
+                transport_state("PLAYING"),
+            ])
+            .unwrap();
             assert_eq!(poll.position_ms, expected);
             assert!(poll.uri.is_empty());
         }
@@ -1367,19 +1685,41 @@ mod tests {
         let uri = "http://127.0.0.1/media/current";
         let foreign = "http://127.0.0.1/media/other";
         for (media, expected) in [
-            (soap_ok("GetMediaInfo", &format!("<CurrentURI>{foreign}</CurrentURI>")), foreign),
-            (soap_ok("GetMediaInfo", "<CurrentURI>NOT_IMPLEMENTED</CurrentURI>"), ""),
+            (
+                soap_ok(
+                    "GetMediaInfo",
+                    &format!("<CurrentURI>{foreign}</CurrentURI>"),
+                ),
+                foreign,
+            ),
+            (
+                soap_ok("GetMediaInfo", "<CurrentURI>NOT_IMPLEMENTED</CurrentURI>"),
+                "",
+            ),
             (soap_fault("GetMediaInfo", 401), ""),
         ] {
             let poll = poll_script(vec![
                 soap_ok("GetPositionInfo", "<AbsTime>00:00:59</AbsTime>"),
-                media, transport_state("PLAYING"),
-            ]).unwrap();
+                media,
+                transport_state("PLAYING"),
+            ])
+            .unwrap();
             assert_eq!(poll.uri, expected);
             let mut tracker = dlna::NaturalEndTracker::default();
             assert!(!tracker.observe(&poll, uri, 60_000, true, poll.revision, poll.position_at));
-            let terminal = Poll { phase: "STOPPED".into(), uri: String::new(), ..poll };
-            assert!(!tracker.observe(&terminal, uri, 60_000, true, terminal.revision, terminal.position_at));
+            let terminal = Poll {
+                phase: "STOPPED".into(),
+                uri: String::new(),
+                ..poll
+            };
+            assert!(!tracker.observe(
+                &terminal,
+                uri,
+                60_000,
+                true,
+                terminal.revision,
+                terminal.position_at
+            ));
         }
     }
 

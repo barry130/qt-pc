@@ -31,6 +31,13 @@ vi.mock("@tauri-apps/api/core", () => ({
   invoke: async (command: string, args: Record<string, unknown> = {}) => {
     boundary.commands.push({ command, args });
     if (command === "get_setting") return boundary.settings.get(String(args.key)) ?? null;
+    if (command === "astral_recommend_daily") return {
+      recommendationId: "server-daily", mode: "daily", taste: "heart", ruleVersion: 1,
+      date: new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Shanghai" }).format(new Date()),
+      coldStart: false, status: "ready", expiresAt: Date.now() + 600_000,
+      items: [{ songId: "99", platform: "wyy", trackId: "99", title: "Private daily song",
+        artists: ["Fixture"], durationMs: 180_000, score: 0.9, reason: "favorite" }],
+    };
     if (command === "set_setting") { boundary.settings.set(String(args.key), String(args.value)); return; }
     if (command === "clear_play_url_cache" || command === "play_url_cache_epoch") return 0;
     if (command === "begin_play_intent") return ++boundary.ticket;
@@ -123,7 +130,26 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); });
 
-describe("real daily page account-provider integration", () => {
+describe("real daily page account-provider integration", { timeout: 15_000 }, () => {
+  it.each(["logout", "switch-account", "disable-style"])("clears hidden server rows on %s without forgetting the selection", async (change) => {
+    const { useAuthStore } = await import("@/stores/auth");
+    const { useSongStyleStore } = await import("@/stores/song-style");
+    const { useRecommendationSourceStore } = await import("@/stores/recommendation-source");
+    useAuthStore.setState({ session: { expiresAt: Date.now() + 600_000, persistence: "memory-only" }, profile: { id: "first" } });
+    useSongStyleStore.setState({ styleAnalysisEnabled: true });
+    useRecommendationSourceStore.setState({ loaded: true, daily: { origin: "server", sourceId: "" } });
+    await renderDaily();
+    await screen.findByText("Private daily song");
+    fireEvent.click(screen.getByRole("button", { name: "Hide daily" }));
+    act(() => {
+      if (change === "logout") useAuthStore.setState({ session: null, profile: null });
+      else if (change === "switch-account") useAuthStore.setState({ profile: { id: "second" } });
+      else useSongStyleStore.setState({ styleAnalysisEnabled: false });
+    });
+    expect(screen.queryByText("Private daily song")).toBeNull();
+    expect(useRecommendationSourceStore.getState().daily.origin).toBe("server");
+  });
+
   it("retains acknowledged META daily rows and cache on an unrelated playback-auth change while inactive", async () => {
     boundary.pages.push(dailyPage(["3"])); await renderDaily(); await screen.findByText("Owned 3");
     const cache = boundary.settings.get(ACCOUNT_DAILY_CACHE_KEY);

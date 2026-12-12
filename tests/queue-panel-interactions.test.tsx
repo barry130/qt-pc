@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import type { PlaybackState, Track } from "@/types";
 
@@ -43,6 +43,11 @@ beforeEach(() => {
     state: null,
     playAt: vi.fn(async () => {}),
   });
+});
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
 });
 
 describe("播放队列：选择快照", () => {
@@ -151,6 +156,51 @@ describe("播放队列：键盘范围与按钮语义", () => {
 });
 
 describe("播放队列：当前播放定位", () => {
+  it("打开时当前曲目尚未同步：同步后定位一次，不打断后续手动浏览", () => {
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+      frames.push(callback);
+      return frames.length;
+    });
+    vi.stubGlobal("cancelAnimationFrame", () => {});
+    usePlayerStore.setState({ queueIndex: null, state: null });
+    const { container } = render(<QueuePanel />);
+    const list = container.querySelector(".overflow-y-auto") as HTMLElement;
+    list.scrollTop = 25;
+
+    act(() => usePlayerStore.setState({
+      queueIndex: null,
+      state: {
+        ...initialPlaybackState,
+        trackId: "c",
+        sourceId: "wy",
+        track: QUEUE[2],
+      },
+    }));
+
+    const currentRow = row("C");
+    vi.spyOn(list, "getBoundingClientRect").mockReturnValue({ top: 100 } as DOMRect);
+    vi.spyOn(currentRow, "getBoundingClientRect").mockReturnValue({ top: 300 } as DOMRect);
+    Object.defineProperty(list, "clientHeight", { configurable: true, value: 100 });
+    Object.defineProperty(currentRow, "clientHeight", { configurable: true, value: 20 });
+    act(() => {
+      while (frames.length > 0) frames.shift()?.(0);
+    });
+    expect(list.scrollTop).toBe(185);
+
+    list.scrollTop = 215;
+    act(() => usePlayerStore.setState({
+      queueIndex: null,
+      state: {
+        ...initialPlaybackState,
+        trackId: "a",
+        sourceId: "wy",
+        track: QUEUE[0],
+      },
+    }));
+    expect(list.scrollTop).toBe(215);
+  });
+
   it.each([null, -1, 100, 1.5])("下标 %s 无效时按 platform + id 定位并滚动当前行", (queueIndex) => {
     const first = { ...QUEUE[0], id: "same", title: "Wrong platform", platform: "wy" };
     const current = { ...QUEUE[1], id: "same", title: "Current", platform: "qq" };
@@ -283,5 +333,81 @@ describe("播放队列：全选图标反映当前状态", () => {
     fireEvent.click(row("A"));
     expect(screen.getByRole("button", { name: "全选" })).toBeTruthy();
     expect(selectAllButton().querySelector(".lucide-square-minus")).toBeTruthy();
+  });
+});
+
+describe("queue panel converging locate", () => {
+  it("re-centers across frames when layout shifts after jumping in a large list", () => {
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+      frames.push(callback);
+      return frames.length;
+    });
+    vi.stubGlobal("cancelAnimationFrame", () => {});
+
+    usePlayerStore.setState({ queueIndex: 2 });
+    const { container } = render(<QueuePanel />);
+    const list = container.querySelector(".overflow-y-auto") as HTMLElement;
+    const currentRow = row("C");
+
+    let targetContentTop = 12000;
+    let currentScrollHeight = 20000;
+    Object.defineProperty(list, "clientHeight", { configurable: true, value: 400 });
+    Object.defineProperty(list, "scrollHeight", {
+      configurable: true,
+      get: () => currentScrollHeight,
+    });
+    Object.defineProperty(currentRow, "clientHeight", { configurable: true, value: 52 });
+    vi.spyOn(list, "getBoundingClientRect").mockReturnValue({ top: 100 } as DOMRect);
+    vi.spyOn(currentRow, "getBoundingClientRect").mockImplementation(() => {
+      if (list.scrollTop > 10000 && targetContentTop === 12000) {
+        targetContentTop = 13600;
+        currentScrollHeight = 21600;
+      } else if (list.scrollTop > 13000 && targetContentTop === 13600) {
+        targetContentTop = 13920;
+        currentScrollHeight = 21920;
+      }
+      return { top: 100 + (targetContentTop - list.scrollTop) } as DOMRect;
+    });
+
+    list.scrollTop = 0;
+    act(() => {
+      while (frames.length > 0) frames.shift()?.(0);
+    });
+    expect(list.scrollTop).toBe(13920 - (400 - 52) / 2);
+  });
+
+  it("cancels in-flight locate when the user scrolls the queue list", () => {
+    const frames = new Map<number, FrameRequestCallback>();
+    let nextFrameId = 1;
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+      const frameId = nextFrameId++;
+      frames.set(frameId, callback);
+      return frameId;
+    });
+    vi.stubGlobal("cancelAnimationFrame", (frameId: number) => {
+      frames.delete(frameId);
+    });
+
+    usePlayerStore.setState({ queueIndex: 2 });
+    const { container } = render(<QueuePanel />);
+    const list = container.querySelector(".overflow-y-auto") as HTMLElement;
+    const currentRow = row("C");
+    frames.clear();
+
+    Object.defineProperty(list, "clientHeight", { configurable: true, value: 400 });
+    Object.defineProperty(list, "scrollHeight", { configurable: true, value: 30000 });
+    Object.defineProperty(currentRow, "clientHeight", { configurable: true, value: 52 });
+    vi.spyOn(list, "getBoundingClientRect").mockReturnValue({ top: 100 } as DOMRect);
+    vi.spyOn(currentRow, "getBoundingClientRect").mockImplementation(
+      () => ({ top: 100 + (15000 - list.scrollTop) }) as DOMRect,
+    );
+
+    list.scrollTop = 0;
+    fireEvent.click(screen.getByRole("button", { name: "定位当前播放" }));
+    expect(frames.size).toBe(1);
+
+    fireEvent.wheel(list, { deltaY: 120 });
+    expect(frames.size).toBe(0);
   });
 });

@@ -9,8 +9,10 @@
  * 4. `Spinner` / `Badge` / `FormRow` 的基本输出。
  */
 import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 
+import { Popover } from "@/components/common/Popover";
+import { scrollSelectedIntoDropdown } from "@/lib/utils";
 import {
   Badge,
   Button,
@@ -111,6 +113,127 @@ describe("表单原语", () => {
     </Select>);
     const select = screen.getByRole("listbox", { name: "地区" }) as HTMLSelectElement;
     expect(Array.from(select.selectedOptions, option => option.value)).toEqual(["national", "anhui"]);
+  });
+
+  it("Select 点击展开固定最大高度的可滚动自绘下拉框，点选项触发 onChange 并收起", () => {
+    const onChange = vi.fn();
+    render(
+      <Select aria-label="省份" defaultValue="0" onChange={onChange}>
+        <option value="0">全国</option>
+        <optgroup label="华东">
+          <option value="310000">上海</option>
+          <option value="330000">浙江</option>
+        </optgroup>
+      </Select>,
+    );
+    const select = screen.getByRole("combobox", { name: "省份" }) as HTMLSelectElement;
+    expect(screen.queryByRole("listbox", { name: "省份" })).toBeNull();
+
+    fireEvent.mouseDown(select, { button: 0 });
+    const menu = screen.getByRole("listbox", { name: "省份" });
+    expect(menu.className).toContain("qt-dropdown-scroll");
+    expect(menu.className).toContain("flex-col");
+    expect(menu.textContent).toContain("华东");
+
+    fireEvent.click(within(menu).getByRole("option", { name: "浙江" }));
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(select.value).toBe("330000");
+    expect(screen.queryByRole("listbox", { name: "省份" })).toBeNull();
+  });
+
+  it("Select 支持键盘展开、上下切换、回车确认与 Esc 收起", () => {
+    const onChange = vi.fn();
+    render(
+      <Select aria-label="音质" defaultValue="128" onChange={onChange}>
+        <option value="128">标准</option>
+        <option value="320">高品</option>
+        <option value="flac">无损</option>
+      </Select>,
+    );
+    const select = screen.getByRole("combobox", { name: "音质" }) as HTMLSelectElement;
+
+    fireEvent.keyDown(select, { key: "ArrowDown" });
+    expect(screen.getByRole("listbox", { name: "音质" })).toBeTruthy();
+    fireEvent.keyDown(select, { key: "ArrowDown" });
+    fireEvent.keyDown(select, { key: "Enter" });
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(select.value).toBe("320");
+    expect(screen.queryByRole("listbox", { name: "音质" })).toBeNull();
+
+    fireEvent.keyDown(select, { key: "Enter" });
+    expect(screen.getByRole("listbox", { name: "音质" })).toBeTruthy();
+    fireEvent.keyDown(select, { key: "Escape" });
+    expect(screen.queryByRole("listbox", { name: "音质" })).toBeNull();
+  });
+
+  it("scrollSelectedIntoDropdown 将当前选中项滚动居中到可视区", () => {
+    const container = document.createElement("div");
+    const first = document.createElement("button");
+    const selected = document.createElement("button");
+    selected.setAttribute("aria-selected", "true");
+    container.append(first, selected);
+
+    Object.defineProperty(container, "clientHeight", { configurable: true, value: 200 });
+    Object.defineProperty(container, "scrollHeight", { configurable: true, value: 600 });
+    container.scrollTop = 0;
+    container.getBoundingClientRect = () =>
+      ({ top: 100, bottom: 300, left: 0, right: 160, width: 160, height: 200, x: 0, y: 100, toJSON: () => ({}) }) as DOMRect;
+    selected.getBoundingClientRect = () =>
+      ({ top: 480, bottom: 512, left: 0, right: 160, width: 160, height: 32, x: 0, y: 480, toJSON: () => ({}) }) as DOMRect;
+
+    scrollSelectedIntoDropdown(container);
+    expect(container.scrollTop).toBe(296);
+  });
+
+  it("Select 打开时自动将当前选中项滚动定位到视野中央", () => {
+    const spy = vi.fn();
+    const originalScrollIntoView = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = spy;
+    try {
+      render(
+        <Select aria-label="来源" defaultValue="bili" onChange={() => {}}>
+          <option value="wyy">网易云</option>
+          <option value="qq">QQ音乐</option>
+          <option value="bili">哔哩哔哩</option>
+        </Select>,
+      );
+      const select = screen.getByRole("combobox", { name: "来源" });
+      fireEvent.mouseDown(select, { button: 0 });
+      const menu = screen.getByRole("listbox", { name: "来源" });
+      const selectedOpt = within(menu).getByRole("option", { name: "哔哩哔哩" });
+      expect(selectedOpt.getAttribute("aria-selected")).toBe("true");
+      expect(spy).toHaveBeenCalledWith({ block: "center" });
+    } finally {
+      HTMLElement.prototype.scrollIntoView = originalScrollIntoView;
+    }
+  });
+
+  it("Popover 打开时自动将 qt-dropdown-scroll 内的当前选中项滚动定位", () => {
+    const spy = vi.fn();
+    const originalScrollIntoView = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = spy;
+    try {
+      render(
+        <Popover
+          trigger={(state) => (
+            <Button aria-expanded={state.open} onClick={state.toggle}>
+              展开列表
+            </Button>
+          )}
+        >
+          {() => (
+            <ul role="listbox" className="qt-dropdown-scroll">
+              <li><button type="button" role="option" aria-selected={false}>第一项</button></li>
+              <li><button type="button" role="option" aria-selected={true}>已选项</button></li>
+            </ul>
+          )}
+        </Popover>,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "展开列表" }));
+      expect(spy).toHaveBeenCalledWith({ block: "center" });
+    } finally {
+      HTMLElement.prototype.scrollIntoView = originalScrollIntoView;
+    }
   });
 
   it("Field 自动把 label 关联到子控件", () => {

@@ -9,7 +9,7 @@
  *   1. 队列关闭：按钮不铺底色（走 hover 浅底那一套）；
  *   2. 队列打开：按钮铺主色填充，与桌面歌词开启态完全同款；
  *   3. 播放条根节点底色不随队列开关变化（恒为 bg-card）；
- *   4. 播放页（m04913）：队列按钮禁用 —— 播放页不渲染 QueuePanel，点了没用。
+ *   4. 播放页：队列按钮可用 —— QueuePanel 以悬浮窗显示，不因路由禁用。
  * 回归测试文件：tests/playerbar.queue-button.test.tsx。
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -114,30 +114,16 @@ describe("播放队列按钮：开启态点亮（与桌面歌词同款）", () =
     expect(root.style.background).toContain("linear-gradient");
   });
 
-  // 用户 m04913：「增加在播放页时不允许点击播放列表按钮」
-  // QueuePanel 是 AppShell 主区里的布局级面板，播放页走 isPlayingPage 分支不渲染它，
-  // 所以那儿的队列按钮点了只会亮一下、面板永远不出现 —— 等同于坏按钮，必须置灰。
-  it("播放页：队列按钮禁用且不铺底色", () => {
-    pathname = "/playing";
-    usePlayerStore.setState({ queueOpen: true });
-    renderBar();
-
-    const queue = button("播放队列（播放页不可用）");
-    // 项目没装 jest-dom，直接断言原生 disabled 属性（<button disabled>）
-    expect((queue as HTMLButtonElement).disabled).toBe(true);
-    // 禁用态不保留开启态填充：铺主色会读成「队列正开着」，而播放页根本没有队列可开
-    expect(queue.className).not.toContain("bg-primary/60");
-    expect(queue.className).toContain("opacity-40");
-    expect(queue.className).toContain("cursor-not-allowed");
-  });
-
-  it("播放页：点击禁用按钮不会切换 queueOpen", () => {
+  it("播放页：队列按钮可用并保持当前开启态样式", () => {
     pathname = "/playing";
     usePlayerStore.setState({ queueOpen: false });
     renderBar();
 
-    fireEvent.click(button("播放队列（播放页不可用）"));
-    expect(usePlayerStore.getState().queueOpen).toBe(false);
+    const queue = button("播放队列");
+    expect((queue as HTMLButtonElement).disabled).toBe(false);
+    expect(queue.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(queue);
+    expect(usePlayerStore.getState().queueOpen).toBe(true);
   });
 
   it("非播放页：队列按钮可点，点击即切换", () => {

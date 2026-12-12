@@ -624,6 +624,21 @@ export async function setOutputDevice(name?: string): Promise<void> {
   return invoke("set_output_device", { name: name ?? null });
 }
 
+/** 音频输出模式：shared（共享混音） / adaptive（自适应采样率） / exclusive（WASAPI 独占直通） */
+export type OutputMode = "shared" | "adaptive" | "exclusive";
+
+/** 读取当前音频输出模式 */
+export async function getOutputMode(): Promise<OutputMode> {
+  const raw = await invoke<string>("get_output_mode");
+  if (raw === "adaptive" || raw === "exclusive") return raw;
+  return "shared";
+}
+
+/** 切换音频输出模式（写入设置并按需无感重建输出流） */
+export async function setOutputMode(mode: OutputMode): Promise<void> {
+  return invoke("set_output_mode", { mode });
+}
+
 // ---------- 全局快捷键（可改键 / 可禁用） ----------
 
 /** 单条全局快捷键（对齐 Rust `ShortcutEntry`） */
@@ -2900,5 +2915,335 @@ export function broadcastRefreshLines(
     categoryId,
     provinceCode,
   });
+}
+
+/* ==================== 本地曲风识别与推荐上报持久化队列 ==================== */
+
+export interface EmbeddedStyleTag {
+  genre: string | null;
+  bpm: number | null;
+}
+
+export interface StyleModelStatus {
+  installed: boolean;
+  runtimeReady: boolean;
+  modelLoaded?: boolean;
+  downloading: boolean;
+  progressBytes: number;
+  totalBytes: number;
+  modelDir: string;
+  modelId: string;
+  modelVersion: string;
+  error: string | null;
+}
+
+export interface StyleAudioTagLabelPayload {
+  id?: string;
+  name: string;
+  prob: number;
+}
+
+export type StyleAnalysisMode = "playback-tap" | "playback-cache" | "offline-manual";
+
+export interface StyleAnalysisResultPayload {
+  sessionId: number;
+  trackKey: string;
+  offsetMs: number;
+  engine: string;
+  windowRms: number;
+  modelId: string | null;
+  modelVersion: string | null;
+  modelAttemptedVersion?: string | null;
+  modelAttemptStatus?: string | null;
+  fullTrack?: boolean;
+  mode?: StyleAnalysisMode;
+  labels?: StyleAudioTagLabelPayload[];
+}
+
+export interface StyleAnalysisErrorPayload {
+  sessionId: number;
+  trackKey: string;
+  reason: string;
+  mode?: StyleAnalysisMode;
+}
+
+export interface TrackStyleRow {
+  trackKey: string;
+  platform: string;
+  trackId: string;
+  style: string;
+  styleLabel: string;
+  candidatesJson?: string | null;
+  bpm: number;
+  bpmSource?: string | null;
+  bpmScore?: number | null;
+  confidence: number;
+  source: string;
+  vocal: string;
+  vocalSource?: string | null;
+  vocalScore?: number | null;
+  language?: string | null;
+  languageSource?: string | null;
+  featureVersion?: string | null;
+  modelId?: string | null;
+  modelVersion?: string | null;
+  modelAttemptedVersion?: string | null;
+  modelAttemptStatus?: string | null;
+  sampleJson?: string | null;
+  acousticJson?: string | null;
+  rawTagsJson?: string | null;
+  reportId?: string | null;
+  updatedAt: number;
+}
+
+export interface RecommendQueueItem {
+  itemId: string;
+  kind: string;
+  accountId: string;
+  platform: string;
+  trackId: string;
+  payloadJson: string;
+  createdAt: number;
+}
+
+export function styleAnalysisStart(trackKey: string, offsetMs?: number): Promise<number> {
+  return invoke<number>("style_analysis_start", {
+    trackKey,
+    offsetMs: offsetMs ?? 0,
+  });
+}
+
+export function styleAnalysisStop(): Promise<void> {
+  return invoke<void>("style_analysis_stop");
+}
+
+export function styleAnalysisStartCached(track: Track): Promise<number> {
+  return invoke<number>("style_analysis_start_cached", { track });
+}
+
+export function styleAnalysisAnalyzeOffline(
+  track: Track,
+  options?: { url?: string | null; referer?: string | null },
+): Promise<number> {
+  return invoke<number>("style_analysis_analyze_offline", {
+    track,
+    url: options?.url ?? null,
+    referer: options?.referer ?? null,
+  });
+}
+
+export function styleAnalysisStopManual(): Promise<void> {
+  return invoke<void>("style_analysis_stop_manual");
+}
+
+export function styleReadEmbeddedTag(path: string): Promise<EmbeddedStyleTag> {
+  return invoke<EmbeddedStyleTag>("style_read_embedded_tag", { path });
+}
+
+export function styleModelStatus(): Promise<StyleModelStatus> {
+  return invoke<StyleModelStatus>("style_model_status");
+}
+
+export function styleModelInstall(): Promise<StyleModelStatus> {
+  return invoke<StyleModelStatus>("style_model_install");
+}
+
+export function styleModelVerify(): Promise<StyleModelStatus> {
+  return invoke<StyleModelStatus>("style_model_verify");
+}
+
+export function styleModelUnload(): Promise<void> {
+  return invoke<void>("style_model_unload");
+}
+
+export function styleModelCancel(): Promise<void> {
+  return invoke<void>("style_model_cancel");
+}
+
+export function styleModelDelete(): Promise<StyleModelStatus> {
+  return invoke<StyleModelStatus>("style_model_delete");
+}
+
+export function styleGet(trackKey: string): Promise<TrackStyleRow | null> {
+  return invoke<TrackStyleRow | null>("style_get", { trackKey });
+}
+
+export function styleGetAll(): Promise<TrackStyleRow[]> {
+  return invoke<TrackStyleRow[]>("style_get_all");
+}
+
+export function styleSave(record: TrackStyleRow): Promise<void> {
+  return invoke<void>("style_save", { record });
+}
+
+export function styleClearAll(): Promise<number> {
+  return invoke<number>("style_clear_all");
+}
+
+export function recommendQueueList(
+  accountId: string,
+  limit?: number,
+): Promise<RecommendQueueItem[]> {
+  return invoke<RecommendQueueItem[]>("recommend_queue_list", {
+    accountId,
+    limit: limit ?? 50,
+  });
+}
+
+export function recommendQueueAck(itemIds: string[]): Promise<number> {
+  return invoke<number>("recommend_queue_ack", { itemIds });
+}
+
+export function recommendQueueEnqueueFeature(args: {
+  reportId: string;
+  accountId: string;
+  platform: string;
+  trackId: string;
+  payloadJson: string;
+}): Promise<void> {
+  return invoke<void>("recommend_queue_enqueue_feature", args);
+}
+
+export function recommendCacheTrackFeature(args: {
+  reportId: string;
+  platform: string;
+  trackId: string;
+  payloadJson: string;
+}): Promise<void> {
+  return invoke<void>("recommend_cache_track_feature", {
+    reportId: args.reportId,
+    platform: args.platform,
+    trackId: args.trackId,
+    payloadJson: args.payloadJson,
+  });
+}
+
+export function recommendSetPlayContext(args: {
+  playSource: string;
+  recommendationId?: string | null;
+  accountId: string;
+}): Promise<void> {
+  return invoke<void>("recommend_set_play_context", {
+    playSource: args.playSource,
+    recommendationId: args.recommendationId ?? null,
+    accountId: args.accountId,
+  });
+}
+
+export interface AstralRecommendAckItem {
+  index: number;
+  id: string;
+  status: "accepted" | "duplicate" | "retryable" | "rejected" | string;
+  code?: string | null;
+  message?: string | null;
+}
+
+export interface AstralRecommendBatchAck {
+  batchId: string;
+  plays: AstralRecommendAckItem[];
+  featureReports: AstralRecommendAckItem[];
+  tracks?: AstralRecommendAckItem[];
+}
+
+export interface RecommendFeatureRef {
+  platform: string;
+  trackId: string;
+  reportId: string;
+}
+
+export interface RecommendFeatureStatus extends RecommendFeatureRef {
+  qualified: boolean;
+  received: boolean;
+}
+
+export function astralRecommendFeatureStatus(items: RecommendFeatureRef[]): Promise<RecommendFeatureStatus[]> {
+  return invoke<RecommendFeatureStatus[]>("astral_recommend_feature_status", { body: { items } });
+}
+
+export interface AstralRecommendedSong {
+  songId: string;
+  platform: string;
+  trackId: string;
+  title: string;
+  artists: string[];
+  album?: string | null;
+  picUrl?: string | null;
+  durationMs?: number | null;
+  recordingVersion?: string | null;
+  isrc?: string | null;
+  score: number;
+  reason?: string | null;
+}
+
+export interface AstralRecommendationResponse {
+  recommendationId: string;
+  mode: string;
+  taste: string;
+  date: string;
+  ruleVersion: number;
+  coldStart: boolean;
+  status: "ready" | "insufficient_candidates" | string;
+  items: AstralRecommendedSong[];
+  expiresAt: number;
+}
+
+export function astralRecommendListensBatch(
+  batch: Record<string, unknown>,
+): Promise<AstralRecommendBatchAck> {
+  return invoke<AstralRecommendBatchAck>("astral_recommend_listens_batch", { batch });
+}
+
+export function astralRecommendAnonymousListensBatch(
+  batch: Record<string, unknown>,
+): Promise<AstralRecommendBatchAck> {
+  return invoke<AstralRecommendBatchAck>("astral_recommend_anonymous_listens_batch", { batch });
+}
+
+export function astralRecommendDaily(args: {
+  platforms?: string[];
+  limit?: number;
+  taste?: string;
+}): Promise<AstralRecommendationResponse> {
+  return invoke<AstralRecommendationResponse>("astral_recommend_daily", {
+    platforms: args.platforms && args.platforms.length > 0 ? args.platforms : null,
+    limit: args.limit ?? null,
+    taste: args.taste ?? null,
+  });
+}
+
+export function astralRecommendFm(body: {
+  requestId: string;
+  platforms?: string[];
+  limit?: number;
+  excludeSongIds?: string[];
+  taste?: string;
+}): Promise<AstralRecommendationResponse> {
+  return invoke<AstralRecommendationResponse>("astral_recommend_fm", { body });
+}
+
+export function astralRecommendPreference(args: {
+  platform: string;
+  trackId: string;
+  value: "like" | "block" | "neutral";
+}): Promise<void> {
+  return invoke<void>("astral_recommend_preference", args);
+}
+
+export function onStyleAnalysisResult(
+  cb: (payload: StyleAnalysisResultPayload) => void,
+): Promise<() => void> {
+  return listen<StyleAnalysisResultPayload>("style-analysis-result", (ev) => cb(ev.payload));
+}
+
+export function onStyleAnalysisError(
+  cb: (payload: StyleAnalysisErrorPayload) => void,
+): Promise<() => void> {
+  return listen<StyleAnalysisErrorPayload>("style-analysis-error", (ev) => cb(ev.payload));
+}
+
+export function onStyleModelProgress(
+  cb: (status: StyleModelStatus) => void,
+): Promise<() => void> {
+  return listen<StyleModelStatus>("style-model-progress", (ev) => cb(ev.payload));
 }
 

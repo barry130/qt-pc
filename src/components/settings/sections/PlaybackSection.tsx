@@ -11,6 +11,7 @@ export function PlaybackSection(): React.JSX.Element {
   const tr = useT();
   const [devices, setDevices] = useState<string[]>([]);
   const [current, setCurrent] = useState<string>("");
+  const [outputMode, setOutputModeState] = useState<ipc.OutputMode>("shared");
   const [speed, setSpeedState] = useState(1);
   const [gapless, setGaplessState] = useState(false);
   const [startupAutoplay, setStartupAutoplay] = useState(false);
@@ -20,18 +21,23 @@ export function PlaybackSection(): React.JSX.Element {
 
   const load = useCallback(async (): Promise<void> => {
     try {
-      const [list, snap, savedGapless, savedLocalFirst, savedStartupAutoplay] = await Promise.all([
-        ipc.listOutputDevices(),
-        ipc.getPlaybackState(),
-        ipc.getSetting(GAPLESS_KEY),
-        ipc.getLocalFirst().catch(() => true),
-        ipc.getSetting(STARTUP_AUTOPLAY_KEY),
-      ]);
+      const [list, snap, savedOutputMode, savedGapless, savedLocalFirst, savedStartupAutoplay] =
+        await Promise.all([
+          ipc.listOutputDevices(),
+          ipc.getPlaybackState(),
+          typeof ipc.getOutputMode === "function"
+            ? ipc.getOutputMode().catch(() => "shared" as const)
+            : Promise.resolve("shared" as const),
+          ipc.getSetting(GAPLESS_KEY),
+          ipc.getLocalFirst().catch(() => true),
+          ipc.getSetting(STARTUP_AUTOPLAY_KEY),
+        ]);
       setStartupAutoplay(savedStartupAutoplay === "true");
       setGaplessState(savedGapless === "true");
       setLocalFirstState(savedLocalFirst);
       setDevices(list);
       setCurrent(snap?.outputDevice ?? "");
+      setOutputModeState(savedOutputMode);
       if (snap?.speed) setSpeedState(snap.speed);
     } catch (err) {
       setError(errMsg(err));
@@ -51,6 +57,19 @@ export function PlaybackSection(): React.JSX.Element {
       // 空串 = 跟随系统默认
       await ipc.setOutputDevice(name || undefined);
       await load();
+    } catch (err) {
+      setError(errMsg(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const chooseOutputMode = async (mode: ipc.OutputMode): Promise<void> => {
+    setBusy(true);
+    setError(null);
+    try {
+      await ipc.setOutputMode(mode);
+      setOutputModeState(mode);
     } catch (err) {
       setError(errMsg(err));
     } finally {
@@ -135,6 +154,22 @@ export function PlaybackSection(): React.JSX.Element {
               {d}
             </option>
           ))}
+        </Select>
+      </SettingRow>
+      <SettingRow
+        title={tr("settings.playback.outputMode.title")}
+        description={tr("settings.playback.outputMode.desc")}
+      >
+        <Select
+          value={outputMode}
+          disabled={busy}
+          onChange={(e) => void chooseOutputMode(e.target.value as ipc.OutputMode)}
+          wrapperClassName="w-52 max-w-full"
+          aria-label={tr("settings.playback.outputMode.title")}
+        >
+          <option value="shared">{tr("settings.playback.outputMode.shared")}</option>
+          <option value="adaptive">{tr("settings.playback.outputMode.adaptive")}</option>
+          <option value="exclusive">{tr("settings.playback.outputMode.exclusive")}</option>
         </Select>
       </SettingRow>
       {/* 默认播放音质已改为按平台独立设置（音源平台管理页），此处不再有全局入口 */}

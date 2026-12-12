@@ -5,7 +5,7 @@
 // pendingSeekMs 被清 → 展示退回插值值。若插值 hook 在锚点突变时没有立刻更新
 // state（只重置了 rAF 的记账基准），退回的就是旧位置 1:00，几十毫秒后才跳回 2:00。
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { act, renderHook } from "@testing-library/react";
+import { act, render, renderHook } from "@testing-library/react";
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(async () => ({})),
@@ -71,6 +71,21 @@ beforeEach(() => {
 });
 
 describe("useInterpolatedPosition", () => {
+  it("首次 render 直接返回当前播放位置", () => {
+    act(() => {
+      usePlayerStore.getState().applySnapshot(playingSnapshot(60_000));
+    });
+    const renderedPositions: number[] = [];
+    function PositionProbe() {
+      renderedPositions.push(useInterpolatedPosition());
+      return null;
+    }
+
+    render(<PositionProbe />);
+
+    expect(renderedPositions[0]).toBe(60_000);
+  });
+
   it("锚点突变（seek 落点）在同一提交内就反映，不会先退回旧位置", () => {
     act(() => {
       usePlayerStore.getState().applySnapshot(playingSnapshot(60_000));

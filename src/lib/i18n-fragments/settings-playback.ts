@@ -12,6 +12,12 @@ export const messages = defineFragment({
     "settings.playback.outputDevice.title": "音频输出设备",
     "settings.playback.outputDevice.desc": "跟随系统可随设备切换；固定设备适合多路输出",
     "settings.playback.outputDevice.followSystem": "跟随系统默认",
+    "settings.playback.outputMode.title": "音频输出模式",
+    "settings.playback.outputMode.desc":
+      "共享模式兼容多应用；独占模式绕过系统混音直通 DAC（不可用时自动回退共享）",
+    "settings.playback.outputMode.shared": "共享模式（推荐）",
+    "settings.playback.outputMode.adaptive": "自适应采样率",
+    "settings.playback.outputMode.exclusive": "WASAPI 独占直通",
     "settings.playback.gapless.title": "无缝播放",
     "settings.playback.gapless.desc": "提前加载下一首，缩短间隔",
     "settings.playback.localFirst.title": "本地优先播放",
@@ -26,6 +32,12 @@ export const messages = defineFragment({
     "settings.playback.outputDevice.desc":
       "Following the system switches devices automatically; pinning one suits multi-output setups",
     "settings.playback.outputDevice.followSystem": "Follow system default",
+    "settings.playback.outputMode.title": "Audio output mode",
+    "settings.playback.outputMode.desc":
+      "Shared mixes with other apps; Exclusive bypasses the OS mixer for direct DAC output (auto-fallback if unavailable)",
+    "settings.playback.outputMode.shared": "Shared (Recommended)",
+    "settings.playback.outputMode.adaptive": "Adaptive sample rate",
+    "settings.playback.outputMode.exclusive": "WASAPI Exclusive",
     "settings.playback.gapless.title": "Gapless playback",
     "settings.playback.gapless.desc": "Preloads the next track to shorten the gap",
     "settings.playback.localFirst.title": "Prefer local files",

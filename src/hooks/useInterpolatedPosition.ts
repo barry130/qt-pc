@@ -18,7 +18,7 @@ export function useInterpolatedPosition(enabled = true): number {
   const status = usePlayerStore((s) => enabled ? s.state?.status : undefined);
   // 锚点：seek / 切歌 / 每次 tick 都会改写它
   const anchorValue = usePlayerStore((s) => enabled ? s.positionAnchorValue : 0);
-  const [value, setValue] = useState(0);
+  const [value, setValue] = useState(() => enabled ? quantizePosition(interpolated()) : 0);
   // 上一次真正进 state 的量化值。用 ref 而不是 effect 局部变量：定时循环与
   // 锚点同步是两处写入，必须共享同一个「已提交值」，否则会各自记账。
   const lastRef = useRef(0);

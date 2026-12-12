@@ -159,6 +159,9 @@ pub struct RangeShared {
     total_len: Mutex<Option<u64>>,
     complete: AtomicBool,
     failed: AtomicBool,
+    /// 读端（HttpRangeReader）已销毁：通知后台下载线程立即收尾退出，
+    /// 避免切歌后遗留孤儿下载抢占带宽，以及前向 seek 空洞在 EOF 后永久空转泄漏句柄。
+    cancelled: AtomicBool,
 }
 
 impl RangeShared {
@@ -185,6 +188,18 @@ impl RangeShared {
 
     pub fn failed(&self) -> bool {
         self.failed.load(Ordering::SeqCst)
+    }
+
+    pub fn cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
+
+    /// 标记流已取消并唤醒所有等待在 `ready_cv` 上的读端/下载端。
+    pub fn cancel(&self) {
+        if !self.cancelled.swap(true, Ordering::SeqCst) {
+            let _guard = self.ready.lock().unwrap_or_else(|p| p.into_inner());
+            self.ready_cv.notify_all();
+        }
     }
 
     /// 已就绪字节总数（供 bufferedMs 估算）
@@ -227,6 +242,20 @@ impl RangeShared {
     fn wake_all(&self) {
         self.ready_cv.notify_all();
     }
+
+    /// 可被 `cancel()` 立即打断的退避等待；若已取消返回 `true`。
+    fn wait_backoff_or_cancelled(&self, duration: Duration) -> bool {
+        let guard = self.ready.lock().unwrap_or_else(|p| p.into_inner());
+        if self.cancelled() {
+            return true;
+        }
+        let (_g, _) = self
+            .ready_cv
+            .wait_timeout(guard, duration)
+            .unwrap_or_else(|p| p.into_inner());
+        self.cancelled()
+    }
+
 }
 
 struct DownloaderGuard {
@@ -250,6 +279,7 @@ pub fn open(
     referer: &str,
     client: &reqwest::blocking::Client,
     cache_dir: &Path,
+    on_complete: impl FnOnce(Arc<RangeShared>) + Send + 'static,
 ) -> io::Result<(HttpRangeReader, Arc<RangeShared>)> {
     std::fs::create_dir_all(cache_dir)?;
 
@@ -291,11 +321,15 @@ pub fn open(
             .get("accept-ranges")
             .and_then(|v| v.to_str().ok())
             .is_some_and(|v| v.eq_ignore_ascii_case("bytes"));
-    let total_from_header = resp
+    let content_length = resp
         .headers()
         .get("content-length")
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.parse::<u64>().ok());
+    let total_from_header = resp.headers().get("content-range")
+        .and_then(|header| header.to_str().ok())
+        .and_then(content_range_total)
+        .or(content_length);
 
     let (file_path, file, cache_guard) = create_buffer_file(cache_dir, url)?;
 
@@ -311,6 +345,7 @@ pub fn open(
         total_len: Mutex::new(total_from_header),
         complete: AtomicBool::new(false),
         failed: AtomicBool::new(false),
+        cancelled: AtomicBool::new(false),
     });
 
     if let Some(len) = total_from_header {
@@ -340,7 +375,10 @@ pub fn open(
             let _guard = DownloaderGuard {
                 shared: Arc::clone(&dl_shared),
             };
-            run_downloader(dl_shared, dl_url, dl_client, resp);
+            run_downloader(Arc::clone(&dl_shared), dl_url, dl_client, resp);
+            if dl_shared.complete() {
+                on_complete(dl_shared);
+            }
         })?;
 
     Ok((reader, shared))
@@ -420,36 +458,64 @@ impl BodyReader {
 
     /// 带空闲超时的读：只有真 EOF 才返回 `BodyRead::Eof`
     pub fn read_with_timeout(&mut self, out: &mut [u8], idle: Duration) -> BodyRead {
+        static NEVER_CANCELLED: AtomicBool = AtomicBool::new(false);
+        self.read_until_or_cancel(out, idle, &NEVER_CANCELLED)
+            .unwrap_or(BodyRead::Eof)
+    }
+
+    /// 带空闲超时与取消感知的读：当 `cancelled` 置位时返回 `None`，
+    /// 使切歌丢弃读端后下载线程能在百毫秒内退出，而不必傻等 20s 空闲超时。
+    fn read_until_or_cancel(
+        &mut self,
+        out: &mut [u8],
+        idle: Duration,
+        cancelled: &AtomicBool,
+    ) -> Option<BodyRead> {
+        if cancelled.load(Ordering::SeqCst) {
+            return None;
+        }
         if self.off >= self.pending.len() {
             if self.done {
-                return BodyRead::Eof;
+                return Some(BodyRead::Eof);
             }
-            match self.rx.recv_timeout(idle) {
-                Ok(Ok(data)) => {
-                    if data.is_empty() {
-                        self.done = true;
-                        return BodyRead::Eof;
+            let deadline = Instant::now() + idle;
+            loop {
+                if cancelled.load(Ordering::SeqCst) {
+                    return None;
+                }
+                let now = Instant::now();
+                if now >= deadline {
+                    return Some(BodyRead::TimedOut);
+                }
+                let slice = (deadline - now).min(Duration::from_millis(100));
+                match self.rx.recv_timeout(slice) {
+                    Ok(Ok(data)) => {
+                        if data.is_empty() {
+                            self.done = true;
+                            return Some(BodyRead::Eof);
+                        }
+                        self.pending = data;
+                        self.off = 0;
+                        break;
                     }
-                    self.pending = data;
-                    self.off = 0;
-                }
-                Ok(Err(e)) => {
-                    // 读错误与「连接假死」在上层同路（都走重连），这里留一行日志区分
-                    log::warn!("[audio] 响应体读取失败: {e}");
-                    self.done = true;
-                    return BodyRead::TimedOut;
-                }
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => return BodyRead::TimedOut,
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                    self.done = true;
-                    return BodyRead::Eof;
+                    Ok(Err(e)) => {
+                        // 读错误与「连接假死」在上层同路（都走重连），这里留一行日志区分
+                        log::warn!("[audio] 响应体读取失败: {e}");
+                        self.done = true;
+                        return Some(BodyRead::TimedOut);
+                    }
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                        self.done = true;
+                        return Some(BodyRead::Eof);
+                    }
                 }
             }
         }
         let n = (self.pending.len() - self.off).min(out.len());
         out[..n].copy_from_slice(&self.pending[self.off..self.off + n]);
         self.off += n;
-        BodyRead::Data(n)
+        Some(BodyRead::Data(n))
     }
 }
 
@@ -459,6 +525,19 @@ fn run_downloader(
     client: reqwest::blocking::Client,
     initial_resp: reqwest::blocking::Response,
 ) {
+    run_downloader_with(
+        shared,
+        BodyReader::new(Box::new(initial_resp)),
+        move |want, referer| {
+            issue_range(&client, &url, referer, want).map(|resp| BodyReader::new(Box::new(resp)))
+        },
+    );
+}
+
+fn run_downloader_with<F>(shared: Arc<RangeShared>, initial_body: BodyReader, mut issue: F)
+where
+    F: FnMut(u64, &str) -> Result<BodyReader, ()>,
+{
     let file = match OpenOptions::new().write(true).open(&shared.file_path) {
         Ok(f) => f,
         Err(_) => {
@@ -470,14 +549,17 @@ fn run_downloader(
     let mut writer = file;
     let mut pos: u64 = 0;
     // 初始响应体就是从 0 开始的流（206 bytes=0- 或 200 全量）
-    let mut body = BodyReader::new(Box::new(initial_resp));
+    let mut body = initial_body;
     let mut retries: u32 = 0;
     let mut buf = vec![0u8; 64 * 1024];
     // 流已读到 EOF 但文件尚未完整（存在空洞或被提前掐断）
     let mut eof: bool = false;
 
     loop {
-        if shared.complete.load(Ordering::SeqCst) || shared.failed.load(Ordering::SeqCst) {
+        if shared.cancelled()
+            || shared.complete.load(Ordering::SeqCst)
+            || shared.failed.load(Ordering::SeqCst)
+        {
             return;
         }
 
@@ -485,10 +567,15 @@ fn run_downloader(
         // （§6.12：落在未就绪区间且服务端支持 Range → 发起新 Range 请求并重定位下载点）
         // 流已 EOF 时即使 want == pos 也要重发：连接可能被提前掐断，重连补数据
         let want = shared.desired.load(Ordering::SeqCst);
-        if shared.supports_ranges && !shared.is_ready_at(want) && (want != pos || eof) {
-            match issue_range(&client, &url, &shared.referer, want) {
-                Ok(resp) => {
-                    body = BodyReader::new(Box::new(resp));
+        let want_in_bounds = shared.total_len().is_none_or(|t| want < t);
+        if shared.supports_ranges
+            && want_in_bounds
+            && !shared.is_ready_at(want)
+            && (want != pos || eof)
+        {
+            match issue(want, &shared.referer) {
+                Ok(next_body) => {
+                    body = next_body;
                     pos = want;
                     eof = false;
                     retries = 0;
@@ -500,19 +587,40 @@ fn run_downloader(
                         shared.wake_all();
                         return;
                     }
-                    std::thread::sleep(Duration::from_millis(500));
+                    if shared.wait_backoff_or_cancelled(Duration::from_millis(500)) {
+                        return;
+                    }
                     continue;
                 }
             }
         }
 
         if eof {
-            // 空洞待回填且无读取方请求：空闲等待 desired 变化
-            std::thread::sleep(IDLE_POLL);
+            // 空洞待回填且无读取方请求：在条件变量上等待 seek 重定位或读端 Drop 取消。
+            // 读端一旦销毁，cancel() 会立即唤醒此处并退出线程，释放文件句柄与缓存保护锁。
+            let guard = shared.ready.lock().unwrap_or_else(|p| p.into_inner());
+            if shared.cancelled() {
+                return;
+            }
+            let want_now = shared.desired.load(Ordering::SeqCst);
+            let want_now_in_bounds = shared.total_len().is_none_or(|t| want_now < t);
+            if shared.supports_ranges && want_now_in_bounds && !guard.is_ready_at(want_now) {
+                drop(guard);
+                continue;
+            }
+            let (_g, _) = shared
+                .ready_cv
+                .wait_timeout(guard, IDLE_POLL)
+                .unwrap_or_else(|p| p.into_inner());
             continue;
         }
 
-        match body.read_with_timeout(&mut buf, READ_IDLE_TIMEOUT) {
+        let Some(read_res) =
+            body.read_until_or_cancel(&mut buf, READ_IDLE_TIMEOUT, &shared.cancelled)
+        else {
+            return;
+        };
+        match read_res {
             BodyRead::Eof => {
                 // EOF：流到达文件尾。仅当就绪区间连续覆盖到总长才算完成；
                 // 存在空洞（前向 seek 跳过的区间）时转入空闲，等读取方触发回填。
@@ -567,10 +675,12 @@ fn run_downloader(
                     shared.wake_all();
                     return;
                 }
-                std::thread::sleep(Duration::from_millis(500 * retries as u64));
+                if shared.wait_backoff_or_cancelled(Duration::from_millis(500 * retries as u64)) {
+                    return;
+                }
                 // Range 模式从当前断点重连
-                match issue_range(&client, &url, &shared.referer, pos) {
-                    Ok(resp) => body = BodyReader::new(Box::new(resp)),
+                match issue(pos, &shared.referer) {
+                    Ok(next_body) => body = next_body,
                     Err(_) => continue,
                 }
             }
@@ -634,6 +744,13 @@ fn content_range_start(resp: &reqwest::blocking::Response) -> Option<u64> {
     parse_content_range_start(resp.headers().get("content-range")?.to_str().ok()?)
 }
 
+fn content_range_total(raw: &str) -> Option<u64> {
+    let (range, total) = raw.trim().strip_prefix("bytes ")?.split_once('/')?;
+    let (_, end) = range.split_once('-')?;
+    let total = total.parse::<u64>().ok()?;
+    (end.parse::<u64>().ok()? < total).then_some(total)
+}
+
 /// `content_range_start` 的纯解析部分（单测直接打它）。
 fn parse_content_range_start(raw: &str) -> Option<u64> {
     let rest = raw.trim().strip_prefix("bytes")?;
@@ -658,12 +775,26 @@ impl HttpRangeReader {
     }
 }
 
+impl Drop for HttpRangeReader {
+    fn drop(&mut self) {
+        // 解码器销毁（切歌 / 播完 / 预加载作废）时立即通知后台下载线程收尾退出，
+        // 释放 .part 写句柄与 ActiveCacheFile 保护，停止无效的后台带宽消耗。
+        self.shared.cancel();
+    }
+}
+
 impl Read for HttpRangeReader {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if buf.is_empty() {
             return Ok(0);
         }
         let shared = &self.shared;
+        let total = shared.total_len();
+        if let Some(t) = total {
+            if self.pos >= t {
+                return Ok(0);
+            }
+        }
         self.ensure_ready(self.pos)?;
 
         let total = shared.total_len();
@@ -716,7 +847,12 @@ impl Seek for HttpRangeReader {
         self.pos = new_pos as u64;
         // seek 到未就绪区间 → 通知下载线程重定位（字节精确）
         let shared = &self.shared;
-        if !shared.complete() && shared.supports_ranges && !shared.is_ready_at(self.pos) {
+        let in_bounds = shared.total_len().is_none_or(|t| self.pos < t);
+        if !shared.complete()
+            && shared.supports_ranges
+            && in_bounds
+            && !shared.is_ready_at(self.pos)
+        {
             shared.desired.store(self.pos, Ordering::SeqCst);
             shared.wake_all();
         }
@@ -727,8 +863,16 @@ impl Seek for HttpRangeReader {
 impl HttpRangeReader {
     fn ensure_ready(&self, pos: u64) -> io::Result<()> {
         let shared = &self.shared;
+        if shared.cancelled() {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "音频下载已取消"));
+        }
         if shared.failed() {
             return Err(io::Error::other("音频下载失败"));
+        }
+        if let Some(t) = shared.total_len() {
+            if pos >= t {
+                return Ok(());
+            }
         }
         if shared.complete() {
             return Ok(());
@@ -741,6 +885,9 @@ impl HttpRangeReader {
         loop {
             if shared.is_ready_at(pos) {
                 return Ok(());
+            }
+            if shared.cancelled() {
+                return Err(io::Error::new(io::ErrorKind::Interrupted, "音频下载已取消"));
             }
             if shared.failed.load(Ordering::SeqCst) {
                 return Err(io::Error::other("音频下载失败"));
@@ -773,7 +920,10 @@ impl HttpRangeReader {
 
 /// Each decoder needs its own bytes and readiness map. Gapless OneLoop can
 /// prepare the same URL while the current decoder is still reading it.
-fn create_buffer_file(cache_dir: &Path, url: &str) -> io::Result<(PathBuf, File, crate::cache::ActiveCacheFile)> {
+fn create_buffer_file(
+    cache_dir: &Path,
+    url: &str,
+) -> io::Result<(PathBuf, File, crate::cache::ActiveCacheFile)> {
     let hash = sha1_hex(url);
     loop {
         let path = cache_dir.join(format!("{hash}-{:016x}.part", fastrand::u64(..)));
@@ -975,6 +1125,13 @@ mod tests {
     /// Content-Range 起点解析：断流重连靠它判定「body 到底从哪开始」，
     /// 判错就会把错位数据写进缓冲（2026-10-03 FLAC panic 事故的源头）。
     #[test]
+    fn partial_response_length_is_not_the_full_cache_length() {
+        assert_eq!(content_range_total("bytes 0-1023/4096"), Some(4096));
+        assert_eq!(content_range_total("bytes 0-1023/*"), None);
+        assert_eq!(content_range_total("bytes 0-1023/512"), None);
+    }
+
+    #[test]
     fn parse_content_range_start_variants() {
         assert_eq!(parse_content_range_start("bytes 0-1023/4096"), Some(0));
         assert_eq!(
@@ -1116,5 +1273,135 @@ mod tests {
                 "「{other}」不该被判成文件过大"
             );
         }
+    }
+
+    /// 前向 seek 留下未下载空洞并在文件尾进入 EOF 待回填态后，一旦读端 Drop，
+    /// 下载线程必须立即退出并释放写句柄与缓存保护锁（回归修复：永久空转泄漏）。
+    #[test]
+    fn dropping_reader_after_forward_seek_eof_exits_downloader_and_releases_file() {
+        let dir = OwnedTestDir::new();
+        let total = 1024u64;
+        let full_data: Vec<u8> = (0..total).map(|i| (i % 251) as u8).collect();
+        let (file_path, file, cache_guard) =
+            create_buffer_file(&dir.0, "https://audio.test/hole-eof.flac").unwrap();
+        file.set_len(total).unwrap();
+
+        let shared = Arc::new(RangeShared {
+            url: "https://audio.test/hole-eof.flac".into(),
+            referer: String::new(),
+            file_path: file_path.clone(),
+            _cache_guard: cache_guard,
+            supports_ranges: true,
+            ready: Mutex::new(ReadySpans::default()),
+            ready_cv: Condvar::new(),
+            desired: AtomicU64::new(0),
+            total_len: Mutex::new(Some(total)),
+            complete: AtomicBool::new(false),
+            failed: AtomicBool::new(false),
+            cancelled: AtomicBool::new(false),
+        });
+
+        // 初始流只给前 128 字节便断开，模拟随后前向 seek 到 512..1024 读到文件尾
+        let initial = BodyReader::new(Box::new(std::io::Cursor::new(full_data[..128].to_vec())));
+        let dl_shared = Arc::clone(&shared);
+        let data_for_ranges = full_data.clone();
+        let handle = std::thread::spawn(move || {
+            let _guard = DownloaderGuard {
+                shared: Arc::clone(&dl_shared),
+            };
+            run_downloader_with(dl_shared, initial, move |want, _| {
+                let start = want as usize;
+                if start >= data_for_ranges.len() {
+                    return Err(());
+                }
+                Ok(BodyReader::new(Box::new(std::io::Cursor::new(
+                    data_for_ranges[start..].to_vec(),
+                ))))
+            });
+        });
+
+        let mut reader = HttpRangeReader {
+            file,
+            pos: 0,
+            shared: Arc::clone(&shared),
+        };
+        let mut head = [0u8; 64];
+        assert_eq!(reader.read(&mut head).unwrap(), 64);
+        assert_eq!(&head[..], &full_data[..64]);
+
+        // 前向跳过 128..512 制造空洞，直接读到 1024 文件尾
+        reader.seek(SeekFrom::Start(512)).unwrap();
+        let mut tail = Vec::new();
+        reader.read_to_end(&mut tail).unwrap();
+        assert_eq!(tail.len(), 512);
+        assert_eq!(&tail[..], &full_data[512..]);
+        assert!(!shared.complete(), "128..512 仍有空洞，complete 必为 false");
+
+        // 丢弃读端（模拟切歌或播完）：下载线程必须在极短时间内醒来并退出
+        let started = Instant::now();
+        drop(reader);
+        handle.join().expect("downloader thread must exit cleanly");
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "下载线程应在读端销毁后立即退出，实际耗时 {:?}",
+            started.elapsed()
+        );
+        assert!(shared.cancelled());
+
+        // 释放最后的测试引用后，缓冲文件与 ActiveCacheFile 句柄均已关闭，可正常清理
+        drop(shared);
+        std::fs::remove_file(&file_path).unwrap();
+        std::fs::remove_dir(dir.0.path()).unwrap();
+    }
+
+    /// 弱网/假死连接下用户切歌（Drop HttpRangeReader）：下载线程不得卡满 20s 空闲超时。
+    #[test]
+    fn dropping_reader_aborts_stalled_stream_promptly() {
+        let dir = OwnedTestDir::new();
+        let (file_path, file, cache_guard) =
+            create_buffer_file(&dir.0, "https://audio.test/stalled.flac").unwrap();
+        let shared = Arc::new(RangeShared {
+            url: "https://audio.test/stalled.flac".into(),
+            referer: String::new(),
+            file_path: file_path.clone(),
+            _cache_guard: cache_guard,
+            supports_ranges: true,
+            ready: Mutex::new(ReadySpans::default()),
+            ready_cv: Condvar::new(),
+            desired: AtomicU64::new(0),
+            total_len: Mutex::new(Some(4096)),
+            complete: AtomicBool::new(false),
+            failed: AtomicBool::new(false),
+            cancelled: AtomicBool::new(false),
+        });
+        let control = Arc::new(BodyControl::default());
+        let (stalled_body, body_worker) =
+            BodyReader::spawn(Box::new(ControlledRead(Arc::clone(&control))));
+        let dl_shared = Arc::clone(&shared);
+        let handle = std::thread::spawn(move || {
+            let _guard = DownloaderGuard {
+                shared: Arc::clone(&dl_shared),
+            };
+            run_downloader_with(dl_shared, stalled_body, |_, _| Err(()));
+        });
+
+        let reader = HttpRangeReader {
+            file,
+            pos: 0,
+            shared: Arc::clone(&shared),
+        };
+        let started = Instant::now();
+        drop(reader);
+        handle.join().expect("downloader must exit on reader drop");
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "假死流应在百毫秒级响应取消，实际 {:?}",
+            started.elapsed()
+        );
+        control.stop();
+        body_worker.unwrap().join().unwrap();
+        drop(shared);
+        std::fs::remove_file(&file_path).unwrap();
+        std::fs::remove_dir(dir.0.path()).unwrap();
     }
 }

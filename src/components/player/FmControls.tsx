@@ -59,7 +59,7 @@ export const FmControls = memo(function FmControls(props: { track: Track }): Rea
               </Button>
             </div>
             {upcoming.length > 0 ? (
-              <ol data-testid="fm-upcoming" className="flex flex-col">
+              <ol data-testid="fm-upcoming" className="qt-dropdown-scroll flex flex-col">
                 {upcoming.map((song, i) => (
                   <li key={`${song.platform}:${song.id}:${i}`} className="flex min-w-0 items-baseline gap-2 py-1 text-sm">
                     <span className="min-w-0 truncate" title={song.title}>{song.title}</span>

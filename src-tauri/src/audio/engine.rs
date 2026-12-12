@@ -29,18 +29,19 @@ use cpal::traits::{DeviceTrait, HostTrait};
 use serde::{Deserialize, Serialize};
 use tauri::Emitter;
 
+use super::device_source::{DeviceSource, RealtimeAudioSource};
 use super::fx::{AudioFx, DspSource, EqParams, FadeParams, FxState};
 use super::pitch_setting::{PitchSettingPending, PitchSettingRequest};
-use super::device_source::DeviceSource;
 use super::play_intent::{PlayTarget, QueueCommitReply};
 use super::playback_commit::{PlaybackCommitPlan, PlaybackCommitter};
-use super::speed_setting::SourceSpeedAuthority;
-pub use super::speed_setting::{NativeSpeedSetting, SourceSpeedSetting, SpeedSettingPending};
 use super::queue::Queue;
+use super::range_reader::{self, RangeShared};
 pub use super::source::SourceProgress;
 use super::source::{IntervalSource, TrackedSource};
-use super::range_reader::{self, RangeShared};
+use super::speed_setting::SourceSpeedAuthority;
+pub use super::speed_setting::{NativeSpeedSetting, SourceSpeedSetting, SpeedSettingPending};
 use super::state::{PlayMode, PlaybackStateSnapshot, PlaybackStatus, Quality};
+use super::wasapi_exclusive::OutputMode;
 use crate::provider::types::QueueAppendReply;
 #[path = "dlna_adapter.rs"]
 mod dlna_adapter;
@@ -61,11 +62,14 @@ pub enum PlaySource {
         #[serde(default)]
         referer: String,
     },
-    Local { path: String },
+    Local {
+        path: String,
+    },
 }
 
 /// 音频命令（DESIGN §7.4 AudioCmd 的 M2 子集）。
 pub enum AudioCmd {
+    StreamCacheComplete(Arc<RangeShared>),
     BroadcastPlayback {
         request: crate::broadcast::BroadcastPlayback,
         reply: tokio::sync::oneshot::Sender<Result<crate::broadcast::BroadcastStatus, String>>,
@@ -219,6 +223,10 @@ pub enum AudioCmd {
     SetOutputDevice {
         name: Option<String>,
     },
+    /// 切换音频输出模式（shared / adaptive / exclusive）：写入 settings 并按需重建输出流。
+    SetOutputMode {
+        mode: OutputMode,
+    },
     /// 改「默认播放音质」（设置页入口）：写进 settings，重启后保持；
     /// 当前曲目没被单独指定音质时，立即按新音质重新取址续播。
     SetDefaultQuality {
@@ -282,7 +290,8 @@ pub enum AudioCmd {
         gen: u64,
     },
     /// 装配 / 卸载系统媒体控制（SMTC）。启动时由 lib.rs 注入。
-    SetSmtc(Option<crate::smtc::SmtcHandle>),    /// 弱网原地重试：延迟到达后重试**同一首**（`schedule_stalled_retry` 投递）。
+    SetSmtc(Option<crate::smtc::SmtcHandle>),
+    /// 弱网原地重试：延迟到达后重试**同一首**（`schedule_stalled_retry` 投递）。
     /// 与 `LoadFailed` 不同，它不换歌、不动熔断计数。
     StalledRetry {
         track_id: String,
@@ -291,7 +300,9 @@ pub enum AudioCmd {
     },
     /// 恢复探测成功（`schedule_recovery_probe` 投递）：重开自动切歌并把
     /// 当前曲重新拉起来。gen == 0 表示不校验代次（探测针对队列当前曲）。
-    Recovered { gen: u64 },
+    Recovered {
+        gen: u64,
+    },
     /// 输出流/音频回调线程出事（cpal 流错误，或 panic 钩子捕获到 cpal 线程 panic）。
     ///
     /// 这两种情况下 `PlaybackStatus` 仍然是 Playing、位置却已经冻住，前端和
@@ -307,7 +318,9 @@ pub enum AudioCmd {
     /// 屏蔽规则一改就把自动切歌立刻对齐，不用等下一轮播完。
     ReloadDislikes,
     /// A failed speculative load must never change the current playback state.
-    PreloadFailed { gen: u64 },
+    PreloadFailed {
+        gen: u64,
+    },
     Shutdown,
 }
 
@@ -324,21 +337,39 @@ pub struct SourceLoadRequest {
 
 impl SourceLoadRequest {
     fn ready_command(
-        &self, preload: bool, built: BuiltDecoder, is_local: bool,
-        fetched_at: Option<u64>, play_url: Option<String>, size_bytes: Option<u64>,
+        &self,
+        preload: bool,
+        built: BuiltDecoder,
+        is_local: bool,
+        fetched_at: Option<u64>,
+        play_url: Option<String>,
+        size_bytes: Option<u64>,
     ) -> AudioCmd {
-        let BuiltDecoder { source: decoder, shared, duration_ms, physical_duration_ms } = built;
+        let BuiltDecoder {
+            source: decoder,
+            shared,
+            duration_ms,
+            physical_duration_ms,
+        } = built;
         // A CUE track covers part of the physical file. Scale its byte count as
         // well, so dividing by the interval duration preserves the file bitrate.
-        let size_bytes = size_bytes.or_else(|| shared.as_ref().and_then(|shared| shared.total_len()));
+        let size_bytes =
+            size_bytes.or_else(|| shared.as_ref().and_then(|shared| shared.total_len()));
         let size_bytes = if self.track.start_ms.is_some() || self.track.end_ms.is_some() {
-            size_bytes.and_then(|size| (physical_duration_ms > 0).then(|| {
-                (u128::from(size) * u128::from(duration_ms) / u128::from(physical_duration_ms)) as u64
-            }))
+            size_bytes.and_then(|size| {
+                (physical_duration_ms > 0).then(|| {
+                    (u128::from(size) * u128::from(duration_ms) / u128::from(physical_duration_ms))
+                        as u64
+                })
+            })
         } else {
             size_bytes
         };
-        let start_at = if duration_ms > 0 { self.start_ms.min(duration_ms) } else { self.start_ms };
+        let start_at = if duration_ms > 0 {
+            self.start_ms.min(duration_ms)
+        } else {
+            self.start_ms
+        };
         AudioCmd::LoadReady {
             target: self.target.clone(),
             port: self.port.clone(),
@@ -359,26 +390,38 @@ impl SourceLoadRequest {
 
     fn failure_command(&self, kind: &'static str, message: String, stalled: bool) -> AudioCmd {
         AudioCmd::LoadFailed {
-            original: self.port.clone(), kind, track_id: self.track.id.clone(),
-            message, autoplay: self.autoplay, stalled, gen: self.gen,
+            original: self.port.clone(),
+            kind,
+            track_id: self.track.id.clone(),
+            message,
+            autoplay: self.autoplay,
+            stalled,
+            gen: self.gen,
         }
     }
 
     /// Drive the same local decoder and failure packet without constructing a provider or device.
     pub fn decode_local_or_report(
-        &self, owner: &AudioEngine, path: &Path,
+        &self,
+        owner: &AudioEngine,
+        path: &Path,
     ) -> Result<Decoder<BufReader<std::fs::File>>, String> {
         decode_local_file(path).inspect_err(|detail| {
             let _ = owner.tx.send(self.failure_command(
-                "load", load_failure_message(detail, false), false,
+                "load",
+                load_failure_message(detail, false),
+                false,
             ));
         })
     }
 }
 
 fn load_failure_message(detail: &str, stalled: bool) -> String {
-    if stalled { format!("播放加载超时（{detail}）") }
-    else { format!("该歌曲暂时无法播放（{detail}）") }
+    if stalled {
+        format!("播放加载超时（{detail}）")
+    } else {
+        format!("该歌曲暂时无法播放（{detail}）")
+    }
 }
 
 /// Actual failed-loader inputs; the original reservation is not a current-source lookup.
@@ -402,8 +445,14 @@ pub struct SourceRecoveryContext {
 pub enum SourceFailureEffect {
     Error,
     Retry,
-    Circuit { notice: String },
-    Advance { track: Box<Track>, target: PlayTarget, request: Option<Box<SourceLoadRequest>> },
+    Circuit {
+        notice: String,
+    },
+    Advance {
+        track: Box<Track>,
+        target: PlayTarget,
+        request: Option<Box<SourceLoadRequest>>,
+    },
 }
 
 pub struct SourceFailureApplied {
@@ -434,7 +483,9 @@ pub enum AudioDelivery {
     /// Raw original-loader receipt; the shared failure body decides its effects.
     SourceFailure(Box<SourceFailureInput>),
     /// Queue/state were already atomically edited; only actual changes need emit/persist.
-    QueueEdit { changed: bool },
+    QueueEdit {
+        changed: bool,
+    },
     Rejected,
 }
 
@@ -445,8 +496,9 @@ impl AudioDelivery {
         match self {
             Self::SourceSpeedSetting(setting) => setting.persist(db),
             Self::NativeSpeedSetting(setting) => setting.persist(db),
-            Self::Command(AudioCmd::SetSpeed(_)) =>
-                Err(String::from("unstamped Native speed persistence rejected")),
+            Self::Command(AudioCmd::SetSpeed(_)) => {
+                Err(String::from("unstamped Native speed persistence rejected"))
+            }
             _ => Ok(false),
         }
     }
@@ -485,9 +537,15 @@ impl AudioCommandInbox {
         skip: impl Fn(&Track) -> bool,
     ) -> Result<AudioDelivery, mpsc::RecvTimeoutError> {
         let cmd = self.rx.recv_timeout(timeout)?;
-        if let AudioCmd::LoadReady { target: Some(target), gen, preload, .. } = &cmd {
-            let eligible = (*preload || *gen == *load_gen)
-                && self.core.with_target(target, |_| ()).is_some();
+        if let AudioCmd::LoadReady {
+            target: Some(target),
+            gen,
+            preload,
+            ..
+        } = &cmd
+        {
+            let eligible =
+                (*preload || *gen == *load_gen) && self.core.with_target(target, |_| ()).is_some();
             if !eligible {
                 // Decoder/resource destruction occurs only after the short Gate read ends.
                 return Ok(AudioDelivery::Rejected);
@@ -495,29 +553,70 @@ impl AudioCommandInbox {
         }
         match cmd {
             AudioCmd::Play => {
-                let request = self.owner.restored_source().and_then(|original|
-                    self.owner.take_restored_load(&original, *load_gen));
-                Ok(request.map_or(AudioDelivery::Command(AudioCmd::Play), |request|
-                    AudioDelivery::RestoredLoad(Box::new(request))))
+                let request = self
+                    .owner
+                    .restored_source()
+                    .and_then(|original| self.owner.take_restored_load(&original, *load_gen));
+                Ok(
+                    request.map_or(AudioDelivery::Command(AudioCmd::Play), |request| {
+                        AudioDelivery::RestoredLoad(Box::new(request))
+                    }),
+                )
             }
-            AudioCmd::ResumeRestored(original) => {
-                Ok(self.owner.take_restored_load(&original, *load_gen)
-                    .map_or(AudioDelivery::Rejected, |request| AudioDelivery::RestoredLoad(Box::new(request))))
-            }
+            AudioCmd::ResumeRestored(original) => Ok(self
+                .owner
+                .take_restored_load(&original, *load_gen)
+                .map_or(AudioDelivery::Rejected, |request| {
+                    AudioDelivery::RestoredLoad(Box::new(request))
+                })),
             AudioCmd::LoadFailed {
-                original: Some(original), kind, track_id, message, autoplay, stalled, gen,
+                original: Some(original),
+                kind,
+                track_id,
+                message,
+                autoplay,
+                stalled,
+                gen,
             } => Ok(AudioDelivery::SourceFailure(Box::new(SourceFailureInput {
-                original, kind, track_id, message, autoplay, stalled, gen,
+                original,
+                kind,
+                track_id,
+                message,
+                autoplay,
+                stalled,
+                gen,
             }))),
             AudioCmd::SourceFinished(original) => {
-                let Some((advance, port)) = self.owner.advance_finished_source(&original, load_gen, skip)
-                    else { return Ok(AudioDelivery::Rejected); };
-                let request = advance.track.clone().and_then(|track| self.owner.prepare_source_load(
-                    track, Some(advance.target.clone()), port, advance.load_gen, true, 0,
-                )).map(Box::new);
-                Ok(AudioDelivery::AutomaticPlayback { advance: Box::new(advance), request })
+                let Some((advance, port)) = self
+                    .owner
+                    .advance_finished_source(&original, load_gen, skip)
+                else {
+                    return Ok(AudioDelivery::Rejected);
+                };
+                let request = advance
+                    .track
+                    .clone()
+                    .and_then(|track| {
+                        self.owner.prepare_source_load(
+                            track,
+                            Some(advance.target.clone()),
+                            port,
+                            advance.load_gen,
+                            true,
+                            0,
+                        )
+                    })
+                    .map(Box::new);
+                Ok(AudioDelivery::AutomaticPlayback {
+                    advance: Box::new(advance),
+                    request,
+                })
             }
-            AudioCmd::AppendIfCurrent { tracks, expected_revision, reply } => {
+            AudioCmd::AppendIfCurrent {
+                tracks,
+                expected_revision,
+                reply,
+            } => {
                 let (receipt, changed) = {
                     let mut queue = self.owner.queue.lock().unwrap_or_else(|e| e.into_inner());
                     let previous_revision = queue.revision();
@@ -534,24 +633,51 @@ impl AudioCommandInbox {
                 let _ = reply.send(receipt);
                 Ok(AudioDelivery::QueueEdit { changed })
             }
-            AudioCmd::QueuedSetQueue { tracks, index, play_intent, expected_revision, paused_position_ms, reply } => {
+            AudioCmd::QueuedSetQueue {
+                tracks,
+                index,
+                play_intent,
+                expected_revision,
+                paused_position_ms,
+                reply,
+            } => {
                 // Original ticket and optional structural owner meet in the same Native commit.
                 let plan = if let Some(position_ms) = paused_position_ms {
-                    self.core.commit_paused_queue(play_intent, tracks, index, position_ms, expected_revision, load_gen)
+                    self.core.commit_paused_queue(
+                        play_intent,
+                        tracks,
+                        index,
+                        position_ms,
+                        expected_revision,
+                        load_gen,
+                    )
                 } else {
                     match expected_revision {
-                        Some(expected) => self.core.commit_queue_if_current(play_intent, tracks, index, expected, load_gen),
+                        Some(expected) => self.core.commit_queue_if_current(
+                            play_intent,
+                            tracks,
+                            index,
+                            expected,
+                            load_gen,
+                        ),
                         None => self.core.commit_queue(play_intent, tracks, index, load_gen),
                     }
                 };
                 let plan = self.reserve_plan(plan);
-                let receipt = plan.as_ref().map(|plan| plan.reply.clone())
+                let receipt = plan
+                    .as_ref()
+                    .map(|plan| plan.reply.clone())
                     .unwrap_or_else(QueueCommitReply::rejected);
                 let _ = reply.send(receipt);
-                Ok(plan.map(|plan| AudioDelivery::Playback(Box::new(plan)))
+                Ok(plan
+                    .map(|plan| AudioDelivery::Playback(Box::new(plan)))
                     .unwrap_or(AudioDelivery::Rejected))
             }
-            AudioCmd::QueuedPlayAt { index, play_intent, reply } => {
+            AudioCmd::QueuedPlayAt {
+                index,
+                play_intent,
+                reply,
+            } => {
                 let generation = play_intent;
                 let mut queue = self.core.queue_snapshot();
                 let plan = if index >= queue.len() {
@@ -559,31 +685,43 @@ impl AudioCommandInbox {
                 } else {
                     queue.commit_index(index);
                     let expected_revision = queue.revision();
-                    let prepared = self.core.prepare_existing(generation, queue, expected_revision);
+                    let prepared = self
+                        .core
+                        .prepare_existing(generation, queue, expected_revision);
                     self.core.commit_prepared(generation, prepared, load_gen)
                 };
                 let plan = self.reserve_plan(plan);
-                let receipt = plan.as_ref().map(|plan| plan.reply.clone())
+                let receipt = plan
+                    .as_ref()
+                    .map(|plan| plan.reply.clone())
                     .unwrap_or_else(QueueCommitReply::rejected);
                 let _ = reply.send(receipt);
-                Ok(plan.map(|plan| AudioDelivery::ManualPlayback(Box::new(plan)))
+                Ok(plan
+                    .map(|plan| AudioDelivery::ManualPlayback(Box::new(plan)))
                     .unwrap_or(AudioDelivery::Rejected))
             }
             AudioCmd::QueuedNext { play_intent, reply } => {
                 let generation = play_intent;
                 let mut queue = self.core.queue_snapshot();
                 let mode = self.core.snapshot().play_mode;
-                let plan = queue.next_index_skipping(mode, false, skip).and_then(|index| {
-                    queue.commit_index(index);
-                    let expected_revision = queue.revision();
-                    let prepared = self.core.prepare_existing(generation, queue, expected_revision);
-                    self.core.commit_prepared(generation, prepared, load_gen)
-                });
+                let plan = queue
+                    .next_index_skipping(mode, false, skip)
+                    .and_then(|index| {
+                        queue.commit_index(index);
+                        let expected_revision = queue.revision();
+                        let prepared =
+                            self.core
+                                .prepare_existing(generation, queue, expected_revision);
+                        self.core.commit_prepared(generation, prepared, load_gen)
+                    });
                 let plan = self.reserve_plan(plan);
-                let receipt = plan.as_ref().map(|plan| plan.reply.clone())
+                let receipt = plan
+                    .as_ref()
+                    .map(|plan| plan.reply.clone())
                     .unwrap_or_else(QueueCommitReply::rejected);
                 let _ = reply.send(receipt);
-                Ok(plan.map(|plan| AudioDelivery::NavigationPlayback(Box::new(plan)))
+                Ok(plan
+                    .map(|plan| AudioDelivery::NavigationPlayback(Box::new(plan)))
                     .unwrap_or(AudioDelivery::Rejected))
             }
             AudioCmd::QueuedPrevious { play_intent, reply } => {
@@ -593,41 +731,65 @@ impl AudioCommandInbox {
                 let plan = queue.previous_index(mode).and_then(|index| {
                     queue.commit_index(index);
                     let expected_revision = queue.revision();
-                    let prepared = self.core.prepare_existing(generation, queue, expected_revision);
+                    let prepared = self
+                        .core
+                        .prepare_existing(generation, queue, expected_revision);
                     self.core.commit_prepared(generation, prepared, load_gen)
                 });
                 let plan = self.reserve_plan(plan);
-                let receipt = plan.as_ref().map(|plan| plan.reply.clone())
+                let receipt = plan
+                    .as_ref()
+                    .map(|plan| plan.reply.clone())
                     .unwrap_or_else(QueueCommitReply::rejected);
                 let _ = reply.send(receipt);
-                Ok(plan.map(|plan| AudioDelivery::PreviousPlayback(Box::new(plan)))
+                Ok(plan
+                    .map(|plan| AudioDelivery::PreviousPlayback(Box::new(plan)))
                     .unwrap_or(AudioDelivery::Rejected))
             }
-            AudioCmd::QueuedPlayTrack { track, play_intent, reply } => {
+            AudioCmd::QueuedPlayTrack {
+                track,
+                play_intent,
+                reply,
+            } => {
                 let mut candidate = self.core.queue_snapshot();
                 let expected_revision = candidate.revision();
                 let plan = candidate.append_or_find(*track).and_then(|index| {
                     candidate.commit_index(index);
-                    let prepared = self.core.prepare_existing(play_intent, candidate, expected_revision);
+                    let prepared =
+                        self.core
+                            .prepare_existing(play_intent, candidate, expected_revision);
                     self.core.commit_prepared(play_intent, prepared, load_gen)
                 });
                 let plan = self.reserve_plan(plan);
-                let receipt = plan.as_ref().map(|plan| plan.reply.clone())
+                let receipt = plan
+                    .as_ref()
+                    .map(|plan| plan.reply.clone())
                     .unwrap_or_else(QueueCommitReply::rejected);
                 let _ = reply.send(receipt);
-                Ok(plan.map(|plan| AudioDelivery::ManualPlayback(Box::new(plan)))
+                Ok(plan
+                    .map(|plan| AudioDelivery::ManualPlayback(Box::new(plan)))
                     .unwrap_or(AudioDelivery::Rejected))
             }
-            AudioCmd::StampedRestore { stamp, session, autoplay, reply } => {
-                let plan = self.core.commit_restore_with_autoplay(stamp, session, autoplay, load_gen);
+            AudioCmd::StampedRestore {
+                stamp,
+                session,
+                autoplay,
+                reply,
+            } => {
+                let plan = self
+                    .core
+                    .commit_restore_with_autoplay(stamp, session, autoplay, load_gen);
                 let plan = self.reserve_plan(plan);
-                let receipt = plan.as_ref().and_then(|plan| plan.target.clone().map(|target| {
-                    let mut snapshot = plan.snapshot.clone();
-                    snapshot.restored_queue_revision = Some(plan.queue.revision());
-                    (target, snapshot)
-                }));
+                let receipt = plan.as_ref().and_then(|plan| {
+                    plan.target.clone().map(|target| {
+                        let mut snapshot = plan.snapshot.clone();
+                        snapshot.restored_queue_revision = Some(plan.queue.revision());
+                        (target, snapshot)
+                    })
+                });
                 let _ = reply.send(receipt);
-                Ok(plan.map(|plan| AudioDelivery::Playback(Box::new(plan)))
+                Ok(plan
+                    .map(|plan| AudioDelivery::Playback(Box::new(plan)))
                     .unwrap_or(AudioDelivery::Rejected))
             }
             AudioCmd::SourceSpeedSetting(setting) => Ok(AudioDelivery::SourceSpeedSetting(setting)),
@@ -663,34 +825,61 @@ pub(super) struct SourceControlOwner {
     mounts: std::sync::Weak<Mutex<SourceMounts>>,
 }
 impl SourceControlOwner {
-    fn with_original<T>(&self, original: &super::render_control::SourceSeekPort,
-        current_only: bool, apply: impl FnOnce(&mut PlaybackStateSnapshot) -> T) -> Option<T>
-    {
+    fn with_original<T>(
+        &self,
+        original: &super::render_control::SourceSeekPort,
+        current_only: bool,
+        apply: impl FnOnce(&mut PlaybackStateSnapshot) -> T,
+    ) -> Option<T> {
         let mounts = self.mounts.upgrade()?;
-        self.core.with_target(&original.stamp().target, |state| {
-            let mounts = mounts.lock().unwrap_or_else(|e| e.into_inner());
-            let current = mounts.current.as_ref()
-                .is_some_and(|port| std::ptr::eq(port.as_ref(), original));
-            let reserved = !current_only && mounts.reserved.as_ref()
-                .is_some_and(|port| std::ptr::eq(port.as_ref(), original));
-            if original.is_live() && (current || reserved) { Some(apply(state)) } else { None }
-        }).flatten()
+        self.core
+            .with_target(&original.stamp().target, |state| {
+                let mounts = mounts.lock().unwrap_or_else(|e| e.into_inner());
+                let current = mounts
+                    .current
+                    .as_ref()
+                    .is_some_and(|port| std::ptr::eq(port.as_ref(), original));
+                let reserved = !current_only
+                    && mounts
+                        .reserved
+                        .as_ref()
+                        .is_some_and(|port| std::ptr::eq(port.as_ref(), original));
+                if original.is_live() && (current || reserved) {
+                    Some(apply(state))
+                } else {
+                    None
+                }
+            })
+            .flatten()
     }
     pub(super) fn qualifies(&self, original: &super::render_control::SourceSeekPort) -> bool {
         self.with_original(original, false, |_| ()).is_some()
     }
-    pub(super) fn commit_seek(&self, original: &super::render_control::SourceSeekPort, position_ms: u64) -> bool {
-        self.with_original(original, true, |state| state.position_ms = position_ms).is_some()
+    pub(super) fn commit_seek(
+        &self,
+        original: &super::render_control::SourceSeekPort,
+        position_ms: u64,
+    ) -> bool {
+        self.with_original(original, true, |state| state.position_ms = position_ms)
+            .is_some()
     }
-    pub(super) fn qualifies_speed(&self, original: &super::render_control::SourceSeekPort,
-        clock: &AtomicU64, revision: u64) -> bool
-    {
-        self.with_original(original, false, |_| clock.load(Ordering::Acquire) == revision)
-            .unwrap_or(false)
+    pub(super) fn qualifies_speed(
+        &self,
+        original: &super::render_control::SourceSeekPort,
+        clock: &AtomicU64,
+        revision: u64,
+    ) -> bool {
+        self.with_original(original, false, |_| {
+            clock.load(Ordering::Acquire) == revision
+        })
+        .unwrap_or(false)
     }
-    fn commit_speed(&self, original: &super::render_control::SourceSeekPort, speed: f32,
-        clock: &AtomicU64) -> Option<u64>
-    {
+    fn commit_speed(
+        &self,
+        original: &super::render_control::SourceSeekPort,
+        speed: f32,
+        clock: &AtomicU64,
+    ) -> Option<u64> {
         self.with_original(original, false, |state| {
             // All clock mutations own State; exhaustion rejects without changing speed.
             let revision = clock.load(Ordering::Acquire).checked_add(1)?;
@@ -698,17 +887,28 @@ impl SourceControlOwner {
             state.speed = speed;
             clock.store(revision, Ordering::Release);
             Some(revision)
-        }).flatten()
+        })
+        .flatten()
     }
     fn commit_pause(&self, original: &super::render_control::SourceSeekPort, paused: bool) -> bool {
         self.with_original(original, false, |state| {
             original.set_paused(paused);
-            if original.is_ready() { state.position_ms = original.position_ms(); }
-            state.status = if paused { PlaybackStatus::Paused }
-                else if original.is_ready() { PlaybackStatus::Playing } else { PlaybackStatus::Loading };
-        }).is_some()
+            if original.is_ready() {
+                state.position_ms = original.position_ms();
+            }
+            state.status = if paused {
+                PlaybackStatus::Paused
+            } else if original.is_ready() {
+                PlaybackStatus::Playing
+            } else {
+                PlaybackStatus::Loading
+            };
+        })
+        .is_some()
     }
 }
+
+type ActiveStreamCache = Arc<Mutex<Option<(String, Arc<RangeShared>)>>>;
 
 /// 引擎句柄：clone 后供多个 Tauri 命令使用。
 #[derive(Clone)]
@@ -727,6 +927,7 @@ pub struct AudioEngine {
     /// 正在播放的流所对应的磁盘缓存文件（cmd_clear_audio_cache 跳过它，
     /// Windows 上删被占用的文件会失败）
     cache_file: Arc<Mutex<Option<PathBuf>>>,
+    stream_cache: ActiveStreamCache,
 }
 
 /// 音频回调线程（cpal 的 `cpal_wasapi_out` / `cpal_wasapi_in` 等）panic 的上报通道。
@@ -756,10 +957,12 @@ pub fn notify_audio_thread_panic(msg: &str) {
 
 impl AudioEngine {
     pub(crate) async fn broadcast_playback(
-        &self, request: crate::broadcast::BroadcastPlayback,
+        &self,
+        request: crate::broadcast::BroadcastPlayback,
     ) -> Result<crate::broadcast::BroadcastStatus, String> {
         let (reply, response) = tokio::sync::oneshot::channel();
-        self.tx.send(AudioCmd::BroadcastPlayback { request, reply })
+        self.tx
+            .send(AudioCmd::BroadcastPlayback { request, reply })
             .map_err(|_| "播放引擎已退出".to_string())?;
         response.await.map_err(|_| "播放引擎已退出".to_string())?
     }
@@ -770,18 +973,29 @@ impl AudioEngine {
         let state = Arc::new(RwLock::new(PlaybackStateSnapshot::default()));
         let queue = Arc::new(Mutex::new(Queue::default()));
         let core = PlaybackCommitter::new(
-            super::play_intent::PlayIntentGate::new(), Arc::clone(&queue), Arc::clone(&state),
+            super::play_intent::PlayIntentGate::new(),
+            Arc::clone(&queue),
+            Arc::clone(&state),
         );
         let engine = Self {
-            tx, core: core.clone(), state, queue, fx: Arc::new(AudioFx::new()),
+            tx,
+            core: core.clone(),
+            state,
+            queue,
+            fx: Arc::new(AudioFx::new()),
             dlna: crate::dlna::DlnaManager::default(),
             source_mounts: Arc::new(Mutex::new(SourceMounts::default())),
             mount_nonce: Arc::new(AtomicU64::new(0)),
             speed_revision: Arc::new(AtomicU64::new(0)),
             render_seek: Arc::new(Mutex::new(None)),
             cache_file: Arc::new(Mutex::new(None)),
+            stream_cache: Arc::new(Mutex::new(None)),
         };
-        let inbox = AudioCommandInbox { rx, core, owner: engine.clone() };
+        let inbox = AudioCommandInbox {
+            rx,
+            core,
+            owner: engine.clone(),
+        };
         (engine, inbox)
     }
 
@@ -806,16 +1020,23 @@ impl AudioEngine {
     /// Prepare the existing failure policy outside Gate, then admit its original reservation once.
     /// A failed loader may own reserved A while the physical current source is still Z.
     pub fn apply_source_failure(
-        &self, input: SourceFailureInput, context: &mut SourceRecoveryContext,
+        &self,
+        input: SourceFailureInput,
+        context: &mut SourceRecoveryContext,
         load_gen: &mut u64,
     ) -> Option<SourceFailureApplied> {
-        if input.gen != *load_gen { return None; }
+        if input.gen != *load_gen {
+            return None;
+        }
         let original = input.original.stamp().target.clone();
-        if input.track_id != original.id { return None; }
+        if input.track_id != original.id {
+            return None;
+        }
         let mut state = self.snapshot();
         let mut queue = self.queue_snapshot();
         let mut policy = SourceRecoveryContext {
-            auto_next: context.auto_next, fail_streak: context.fail_streak,
+            auto_next: context.auto_next,
+            fail_streak: context.fail_streak,
             failed_tracks: context.failed_tracks.clone(),
         };
         state.status = PlaybackStatus::Error;
@@ -840,32 +1061,60 @@ impl AudioEngine {
                     let len = queue.len();
                     if len > 1 {
                         if let Some(current) = queue.index {
-                            let selected = (1..=len).map(|offset| (current + offset) % len)
-                                .find(|index| queue.tracks.get(*index)
-                                    .is_some_and(|track| !policy.failed_tracks.contains(&track.id)));
+                            let selected =
+                                (1..=len)
+                                    .map(|offset| (current + offset) % len)
+                                    .find(|index| {
+                                        queue.tracks.get(*index).is_some_and(|track| {
+                                            !policy.failed_tracks.contains(&track.id)
+                                        })
+                                    });
                             if let Some(index) = selected {
                                 queue.commit_index(index);
                                 if let Some(track) = queue.current().cloned() {
-                                    let target = PlayTarget::new(original.generation.checked_add(1)?, &track);
+                                    let target = PlayTarget::new(
+                                        original.generation.checked_add(1)?,
+                                        &track,
+                                    );
                                     state.queue_index = queue.index;
                                     state.queue_len = queue.len();
-                                    super::playback_commit::set_loading_snapshot(&mut state, &track, 0);
+                                    super::playback_commit::set_loading_snapshot(
+                                        &mut state, &track, 0,
+                                    );
                                     updates.push(state.clone());
                                     let stamp = super::render_control::MountStamp {
                                         target: target.clone(),
-                                        mount_nonce: self.mount_nonce.fetch_add(1, Ordering::Relaxed).wrapping_add(1),
+                                        mount_nonce: self
+                                            .mount_nonce
+                                            .fetch_add(1, Ordering::Relaxed)
+                                            .wrapping_add(1),
                                     };
                                     let owner = SourceControlOwner {
-                                        core: self.core.clone(), mounts: Arc::downgrade(&self.source_mounts),
+                                        core: self.core.clone(),
+                                        mounts: Arc::downgrade(&self.source_mounts),
                                     };
                                     let candidate = super::render_control::SourceSeekPort::reserved(
-                                        stamp, self.core.gate().clone(), owner,
+                                        stamp,
+                                        self.core.gate().clone(),
+                                        owner,
                                     );
                                     // The same factory receives the exact candidate registered by the commit.
-                                    let request = self.prepare_source_load(track.clone(), Some(target.clone()),
-                                        Some(candidate.clone()), input.gen.wrapping_add(1), true, 0).map(Box::new);
+                                    let request = self
+                                        .prepare_source_load(
+                                            track.clone(),
+                                            Some(target.clone()),
+                                            Some(candidate.clone()),
+                                            input.gen.wrapping_add(1),
+                                            true,
+                                            0,
+                                        )
+                                        .map(Box::new);
                                     port = Some(candidate);
-                                    effect = SourceFailureEffect::Advance { track: Box::new(track), target, request };
+                                    effect = SourceFailureEffect::Advance {
+                                        track: Box::new(track),
+                                        target,
+                                        request,
+                                    };
                                 }
                             } else {
                                 state.error = Some(format!(
@@ -879,49 +1128,68 @@ impl AudioEngine {
             }
         }
         let has_next = port.is_some();
-        let target_generation = port.as_ref().map_or(original.generation, |port| port.stamp().target.generation);
+        let target_generation = port
+            .as_ref()
+            .map_or(original.generation, |port| port.stamp().target.generation);
         let mut registration = port.clone();
         let mut retired = None;
-        self.core.gate().with_automatic(original.generation, has_next, |generation| {
-            if generation != target_generation || *load_gen != input.gen { return None; }
-            // Lock order is Gate → Queue → State → Mounts. No IO or resource drops here.
-            let mut current_queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
-            let mut current_state = self.state.write().unwrap_or_else(|e| e.into_inner());
-            if !current_state.track.as_ref().is_some_and(|track| original.matches_track(track)) {
-                return None;
-            }
-            let mut mounts = self.source_mounts.lock().unwrap_or_else(|e| e.into_inner());
-            let same = |port: &Arc<super::render_control::SourceSeekPort>| {
-                Arc::ptr_eq(port, &input.original) && port.stamp() == input.original.stamp()
-            };
-            let owns_reservation = mounts.reserved.as_ref().is_some_and(same);
-            let owns_current = mounts.reserved.is_none() && mounts.current.as_ref().is_some_and(same);
-            if !owns_reservation && !owns_current { return None; }
-            for next in std::iter::once(&mut state).chain(updates.iter_mut()) {
-                next.volume = current_state.volume;
-                next.muted = current_state.muted;
-                next.speed = current_state.speed;
-                next.play_mode = current_state.play_mode;
-                next.sleep_timer_ms = current_state.sleep_timer_ms;
-                next.sleep_timer_end_at_ms = current_state.sleep_timer_end_at_ms;
-                next.sleep_after_track = current_state.sleep_after_track;
-            }
-            if let Some(port) = &port {
-                port.set_speed(current_state.speed);
-                retired = std::mem::replace(&mut mounts.reserved, registration.take());
-                std::mem::swap(&mut *current_queue, &mut queue);
-                std::mem::swap(&mut *current_state, &mut state);
-                *load_gen = input.gen.wrapping_add(1);
-            } else {
-                // An error-only/retry/circuit receipt does not replace unrelated transport metadata.
-                current_state.status = PlaybackStatus::Error;
-                std::mem::swap(&mut current_state.error, &mut state.error);
-            }
-            std::mem::swap(context, &mut policy);
-            Some(())
-        })?;
-        if let Some(retired) = retired { retired.retire(); }
-        Some(SourceFailureApplied { input, updates, effect })
+        self.core
+            .gate()
+            .with_automatic(original.generation, has_next, |generation| {
+                if generation != target_generation || *load_gen != input.gen {
+                    return None;
+                }
+                // Lock order is Gate → Queue → State → Mounts. No IO or resource drops here.
+                let mut current_queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+                let mut current_state = self.state.write().unwrap_or_else(|e| e.into_inner());
+                if !current_state
+                    .track
+                    .as_ref()
+                    .is_some_and(|track| original.matches_track(track))
+                {
+                    return None;
+                }
+                let mut mounts = self.source_mounts.lock().unwrap_or_else(|e| e.into_inner());
+                let same = |port: &Arc<super::render_control::SourceSeekPort>| {
+                    Arc::ptr_eq(port, &input.original) && port.stamp() == input.original.stamp()
+                };
+                let owns_reservation = mounts.reserved.as_ref().is_some_and(same);
+                let owns_current =
+                    mounts.reserved.is_none() && mounts.current.as_ref().is_some_and(same);
+                if !owns_reservation && !owns_current {
+                    return None;
+                }
+                for next in std::iter::once(&mut state).chain(updates.iter_mut()) {
+                    next.volume = current_state.volume;
+                    next.muted = current_state.muted;
+                    next.speed = current_state.speed;
+                    next.play_mode = current_state.play_mode;
+                    next.sleep_timer_ms = current_state.sleep_timer_ms;
+                    next.sleep_timer_end_at_ms = current_state.sleep_timer_end_at_ms;
+                    next.sleep_after_track = current_state.sleep_after_track;
+                }
+                if let Some(port) = &port {
+                    port.set_speed(current_state.speed);
+                    retired = std::mem::replace(&mut mounts.reserved, registration.take());
+                    std::mem::swap(&mut *current_queue, &mut queue);
+                    std::mem::swap(&mut *current_state, &mut state);
+                    *load_gen = input.gen.wrapping_add(1);
+                } else {
+                    // An error-only/retry/circuit receipt does not replace unrelated transport metadata.
+                    current_state.status = PlaybackStatus::Error;
+                    std::mem::swap(&mut current_state.error, &mut state.error);
+                }
+                std::mem::swap(context, &mut policy);
+                Some(())
+            })?;
+        if let Some(retired) = retired {
+            retired.retire();
+        }
+        Some(SourceFailureApplied {
+            input,
+            updates,
+            effect,
+        })
     }
 
     pub fn begin_play_intent(&self) -> u64 {
@@ -932,21 +1200,34 @@ impl AudioEngine {
     pub fn begin_play_intent_if_queue_current(&self, expected_revision: u64) -> Option<u64> {
         self.core.gate().begin_if_no_pending(|| {
             let queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
-            if queue.revision() == expected_revision { Some(queue) } else { None }
+            if queue.revision() == expected_revision {
+                Some(queue)
+            } else {
+                None
+            }
         })
     }
 
-    pub fn dlna_manager(&self) -> crate::dlna::DlnaManager { self.dlna.clone() }
+    pub fn dlna_manager(&self) -> crate::dlna::DlnaManager {
+        self.dlna.clone()
+    }
 
     pub async fn connect_dlna(&self, device_id: String) -> Result<crate::dlna::CastState, String> {
         let (reply, result) = tokio::sync::oneshot::channel();
-        self.tx.send(AudioCmd::DlnaConnect { device_id, reply }).map_err(|_| "播放引擎已退出")?;
+        self.tx
+            .send(AudioCmd::DlnaConnect { device_id, reply })
+            .map_err(|_| "播放引擎已退出")?;
         result.await.map_err(|_| "播放引擎已退出".to_string())?
     }
 
     pub async fn disconnect_dlna(&self, return_to_local: bool) -> Result<(), String> {
         let (reply, result) = tokio::sync::oneshot::channel();
-        self.tx.send(AudioCmd::DlnaDisconnect { return_to_local, reply }).map_err(|_| "播放引擎已退出")?;
+        self.tx
+            .send(AudioCmd::DlnaDisconnect {
+                return_to_local,
+                reply,
+            })
+            .map_err(|_| "播放引擎已退出")?;
         result.await.map_err(|_| "播放引擎已退出".to_string())?
     }
 
@@ -955,83 +1236,146 @@ impl AudioEngine {
     }
 
     /// A source adapter retains the same engine authority as its original target.
-    pub fn source_seek_port(&self, stamp: super::render_control::MountStamp)
-        -> Arc<super::render_control::SourceSeekPort>
-    {
+    pub fn source_seek_port(
+        &self,
+        stamp: super::render_control::MountStamp,
+    ) -> Arc<super::render_control::SourceSeekPort> {
         super::render_control::SourceSeekPort::with_gate(stamp, self.core.gate().clone())
     }
 
     /// Reserve one physical source incarnation, without running a decoder or Player.
-    pub fn reserve_source_mount(&self, target: PlayTarget)
-        -> Option<Arc<super::render_control::SourceSeekPort>>
-    {
+    pub fn reserve_source_mount(
+        &self,
+        target: PlayTarget,
+    ) -> Option<Arc<super::render_control::SourceSeekPort>> {
         let stamp = super::render_control::MountStamp {
             target,
-            mount_nonce: self.mount_nonce.fetch_add(1, Ordering::Relaxed).wrapping_add(1),
+            mount_nonce: self
+                .mount_nonce
+                .fetch_add(1, Ordering::Relaxed)
+                .wrapping_add(1),
         };
-        let owner = SourceControlOwner { core: self.core.clone(), mounts: Arc::downgrade(&self.source_mounts) };
-        let port = super::render_control::SourceSeekPort::reserved(stamp, self.core.gate().clone(), owner);
+        let owner = SourceControlOwner {
+            core: self.core.clone(),
+            mounts: Arc::downgrade(&self.source_mounts),
+        };
+        let port =
+            super::render_control::SourceSeekPort::reserved(stamp, self.core.gate().clone(), owner);
         let (retired, deferred) = self.core.with_target(&port.stamp().target, |state| {
             let mut mounts = self.source_mounts.lock().unwrap_or_else(|e| e.into_inner());
             port.set_speed(state.speed);
-            (mounts.reserved.replace(port.clone()), mounts.restored.take())
+            (
+                mounts.reserved.replace(port.clone()),
+                mounts.restored.take(),
+            )
         })?;
-        if let Some(retired) = retired { retired.retire(); }
+        if let Some(retired) = retired {
+            retired.retire();
+        }
         drop(deferred);
         Some(port)
     }
 
     /// Qualify the original EOF and register C in the same automatic Core commit.
     fn advance_finished_source(
-        &self, original: &Arc<super::render_control::SourceSeekPort>, load_gen: &mut u64,
+        &self,
+        original: &Arc<super::render_control::SourceSeekPort>,
+        load_gen: &mut u64,
         skip: impl Fn(&Track) -> bool,
-    ) -> Option<(super::playback_commit::AutomaticAdvance,
-        Option<Arc<super::render_control::SourceSeekPort>>)> {
-        let prepared = self.core.prepare_automatic(original.stamp().target.clone(), *load_gen, skip)?;
+    ) -> Option<(
+        super::playback_commit::AutomaticAdvance,
+        Option<Arc<super::render_control::SourceSeekPort>>,
+    )> {
+        let prepared =
+            self.core
+                .prepare_automatic(original.stamp().target.clone(), *load_gen, skip)?;
         let port = prepared.track.as_ref().map(|_| {
-            let stamp = super::render_control::MountStamp { target: prepared.target.clone(),
-                mount_nonce: self.mount_nonce.fetch_add(1, Ordering::Relaxed).wrapping_add(1) };
-            let owner = SourceControlOwner { core: self.core.clone(), mounts: Arc::downgrade(&self.source_mounts) };
+            let stamp = super::render_control::MountStamp {
+                target: prepared.target.clone(),
+                mount_nonce: self
+                    .mount_nonce
+                    .fetch_add(1, Ordering::Relaxed)
+                    .wrapping_add(1),
+            };
+            let owner = SourceControlOwner {
+                core: self.core.clone(),
+                mounts: Arc::downgrade(&self.source_mounts),
+            };
             super::render_control::SourceSeekPort::reserved(stamp, self.core.gate().clone(), owner)
         });
         let mut registration = port.clone();
         let mut retired = None;
-        let advance = self.core.commit_automatic(&original.stamp().target, prepared, load_gen, |state| {
-            let mut mounts = self.source_mounts.lock().unwrap_or_else(|e| e.into_inner());
-            // EOF may already have retired the source; is_live is deliberately not used.
-            if !original.has_drained_eof() || !mounts.current.as_ref().is_some_and(|current|
-                Arc::ptr_eq(current, original) && current.stamp() == original.stamp())
-                || mounts.reserved.as_ref().is_some_and(|reserved| !Arc::ptr_eq(reserved, original))
-            { return false; }
-            if let Some(port) = &port { port.set_speed(state.speed); }
-            retired = std::mem::replace(&mut mounts.reserved, registration.take());
-            true
-        });
-        if let Some(retired) = retired { retired.retire(); }
+        let advance =
+            self.core
+                .commit_automatic(&original.stamp().target, prepared, load_gen, |state| {
+                    let mut mounts = self.source_mounts.lock().unwrap_or_else(|e| e.into_inner());
+                    // EOF may already have retired the source; is_live is deliberately not used.
+                    if !original.has_drained_eof()
+                        || !mounts.current.as_ref().is_some_and(|current| {
+                            Arc::ptr_eq(current, original) && current.stamp() == original.stamp()
+                        })
+                        || mounts
+                            .reserved
+                            .as_ref()
+                            .is_some_and(|reserved| !Arc::ptr_eq(reserved, original))
+                    {
+                        return false;
+                    }
+                    if let Some(port) = &port {
+                        port.set_speed(state.speed);
+                    }
+                    retired = std::mem::replace(&mut mounts.reserved, registration.take());
+                    true
+                });
+        if let Some(retired) = retired {
+            retired.retire();
+        }
         advance.map(|advance| (advance, port))
     }
 
     /// The actor and public software boundary retain the same original loader inputs.
     /// This is the existing loader preparation, including its fail-closed reservation.
     pub fn prepare_source_load(
-        &self, track: Track, target: Option<PlayTarget>,
+        &self,
+        track: Track,
+        target: Option<PlayTarget>,
         original_port: Option<Arc<super::render_control::SourceSeekPort>>,
-        gen: u64, autoplay: bool, start_ms: u64,
+        gen: u64,
+        autoplay: bool,
+        start_ms: u64,
     ) -> Option<SourceLoadRequest> {
-        let port = original_port.or_else(|| target.as_ref()
-            .and_then(|target| self.reserve_source_mount(target.clone())));
-        if target.is_some() && port.is_none() { return None; }
-        Some(SourceLoadRequest { target, port, track, autoplay, start_ms, gen })
+        let port = original_port.or_else(|| {
+            target
+                .as_ref()
+                .and_then(|target| self.reserve_source_mount(target.clone()))
+        });
+        if target.is_some() && port.is_none() {
+            return None;
+        }
+        Some(SourceLoadRequest {
+            target,
+            port,
+            track,
+            autoplay,
+            start_ms,
+            gen,
+        })
     }
 
     /// Prepare the actor's existing speculative selection; no source reservation or IO.
     pub fn prepare_preload(
-        &self, p: &mut PreloadState, input: PreloadPrepare<'_>,
+        &self,
+        p: &mut PreloadState,
+        input: PreloadPrepare<'_>,
         skip: impl Fn(&Track) -> bool,
     ) -> Option<PreloadRequest> {
         let (playing, mode, original_track) = {
             let state = self.state.read().unwrap_or_else(|e| e.into_inner());
-            (state.status == PlaybackStatus::Playing, state.play_mode, state.track.clone())
+            (
+                state.status == PlaybackStatus::Playing,
+                state.play_mode,
+                state.track.clone(),
+            )
         };
         let facts = PreloadFacts {
             gapless: input.flags.gapless,
@@ -1051,73 +1395,122 @@ impl AudioEngine {
         let original_progress = Arc::clone(input.current_progress?);
         match (input.target, input.current_mount) {
             (Some(target), Some(port))
-                if target.matches_track(&original_track) && &port.stamp().target == target
+                if target.matches_track(&original_track)
+                    && &port.stamp().target == target
                     && Arc::ptr_eq(&original_progress, &port.progress()) => {}
             (None, None) => {}
             _ => return None,
         }
         let candidate = {
             let queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
-            queue.next_index_skipping(mode, true, skip).and_then(|index| {
-                Some((index, queue.tracks.get(index)?.clone(),
-                    queue.current().cloned(), queue.selection_cursor()))
-            })
+            queue
+                .next_index_skipping(mode, true, skip)
+                .and_then(|index| {
+                    Some((
+                        index,
+                        queue.tracks.get(index)?.clone(),
+                        queue.current().cloned(),
+                        queue.selection_cursor(),
+                    ))
+                })
         };
         let (index, track, original_queue_track, original_queue_cursor) = candidate?;
         p.gen = p.gen.wrapping_add(1);
         let gen = p.gen;
         // Choose Random exactly once; the retained index is committed on activation.
         p.slot = Some(PreloadSlot {
-            gen, index, track: track.clone(), ready: None,
-            original_track, original_progress, original_target: input.target.cloned(),
-            original_queue_track, original_queue_cursor,
+            gen,
+            index,
+            track: track.clone(),
+            ready: None,
+            original_track,
+            original_progress,
+            original_target: input.target.cloned(),
+            original_queue_track,
+            original_queue_cursor,
             original_mount: input.current_mount.cloned(),
             original_stamp: input.current_mount.map(|mount| mount.stamp().clone()),
             original_load_gen: input.load_gen,
         });
-        log::debug!("[gapless] 开始预热下一首 {}（mode={mode:?}, index={index}）", track.id);
+        log::debug!(
+            "[gapless] 开始预热下一首 {}（mode={mode:?}, index={index}）",
+            track.id
+        );
         let quality = input.quality.effective_for(&track);
         Some(PreloadRequest {
             request: SourceLoadRequest {
-                target: input.target.cloned(), port: None,
-                track, autoplay: true, start_ms: 0, gen,
+                target: input.target.cloned(),
+                port: None,
+                track,
+                autoplay: true,
+                start_ms: 0,
+                gen,
             },
             quality,
         })
     }
 
     /// Complete only the original reservation after append, never a reconstructed target.
-    pub fn complete_source_mount(&self, original: &Arc<super::render_control::SourceSeekPort>) -> bool {
-        let completed = self.core.with_target(&original.stamp().target, |_| {
-            let mut mounts = self.source_mounts.lock().unwrap_or_else(|e| e.into_inner());
-            if !original.is_live() || !mounts.reserved.as_ref()
-                .is_some_and(|port| Arc::ptr_eq(port, original))
-            {
-                return None;
-            }
-            let reservation = mounts.reserved.take().expect("the original reservation exists");
-            original.arm();
-            Some(mounts.current.replace(reservation))
-        }).flatten();
+    pub fn complete_source_mount(
+        &self,
+        original: &Arc<super::render_control::SourceSeekPort>,
+    ) -> bool {
+        let completed = self
+            .core
+            .with_target(&original.stamp().target, |_| {
+                let mut mounts = self.source_mounts.lock().unwrap_or_else(|e| e.into_inner());
+                if !original.is_live()
+                    || !mounts
+                        .reserved
+                        .as_ref()
+                        .is_some_and(|port| Arc::ptr_eq(port, original))
+                {
+                    return None;
+                }
+                let reservation = mounts
+                    .reserved
+                    .take()
+                    .expect("the original reservation exists");
+                original.arm();
+                Some(mounts.current.replace(reservation))
+            })
+            .flatten();
         if let Some(retired) = completed {
-            if let Some(retired) = retired { retired.retire(); }
+            if let Some(retired) = retired {
+                retired.retire();
+            }
             return true;
         }
         let (retire, discarded) = {
             let mut mounts = self.source_mounts.lock().unwrap_or_else(|e| e.into_inner());
-            let retire = !mounts.current.as_ref().is_some_and(|port| Arc::ptr_eq(port, original));
-            let discarded = if mounts.reserved.as_ref().is_some_and(|port| Arc::ptr_eq(port, original)) {
+            let retire = !mounts
+                .current
+                .as_ref()
+                .is_some_and(|port| Arc::ptr_eq(port, original));
+            let discarded = if mounts
+                .reserved
+                .as_ref()
+                .is_some_and(|port| Arc::ptr_eq(port, original))
+            {
                 mounts.reserved.take()
-            } else { None };
+            } else {
+                None
+            };
             (retire, discarded)
         };
-        if retire { original.retire(); }
+        if retire {
+            original.retire();
+        }
         drop(discarded);
         false
     }
 
     pub fn current_source_mount(&self) -> Option<Arc<super::render_control::SourceSeekPort>> {
-        self.source_mounts.lock().unwrap_or_else(|e| e.into_inner()).current.clone()
+        self.source_mounts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .current
+            .clone()
     }
 
     /// Freeze the source itself, including a reserved loader. Pausing only the
@@ -1125,223 +1518,409 @@ impl AudioEngine {
     fn pause_source_for_sleep(&self) {
         let original = {
             let mounts = self.source_mounts.lock().unwrap_or_else(|e| e.into_inner());
-            mounts.reserved.as_ref().filter(|port| port.is_live())
-                .or_else(|| mounts.current.as_ref().filter(|port| port.is_live())).cloned()
+            mounts
+                .reserved
+                .as_ref()
+                .filter(|port| port.is_live())
+                .or_else(|| mounts.current.as_ref().filter(|port| port.is_live()))
+                .cloned()
         };
         if let Some(original) = original {
-            let owner = SourceControlOwner { core: self.core.clone(), mounts: Arc::downgrade(&self.source_mounts) };
+            let owner = SourceControlOwner {
+                core: self.core.clone(),
+                mounts: Arc::downgrade(&self.source_mounts),
+            };
             owner.commit_pause(&original, true);
         }
     }
 
     /// Register only startup's metadata-only plan; ordinary paused reloads stay eager.
     fn hold_restored_load(&self, plan: &PlaybackCommitPlan) {
-        if plan.autoplay || plan.snapshot.status != PlaybackStatus::Paused { return; }
+        if plan.autoplay || plan.snapshot.status != PlaybackStatus::Paused {
+            return;
+        }
         let (Some(target), Some(original), Some(track)) = (&plan.target, &plan.port, &plan.track)
-            else { return; };
+        else {
+            return;
+        };
         let request = SourceLoadRequest {
-            target: Some(target.clone()), port: Some(original.clone()), track: track.clone(),
-            autoplay: false, start_ms: plan.start_ms, gen: plan.load_gen,
+            target: Some(target.clone()),
+            port: Some(original.clone()),
+            track: track.clone(),
+            autoplay: false,
+            start_ms: plan.start_ms,
+            gen: plan.load_gen,
         };
         let mut request = Some(request);
         let retired = self.core.with_target(target, |_| {
             let mut mounts = self.source_mounts.lock().unwrap_or_else(|e| e.into_inner());
-            if !original.is_live() || !mounts.reserved.as_ref().is_some_and(|port| Arc::ptr_eq(port, original)) {
+            if !original.is_live()
+                || !mounts
+                    .reserved
+                    .as_ref()
+                    .is_some_and(|port| Arc::ptr_eq(port, original))
+            {
                 return None;
             }
             // No decoder exists: the committed snapshot alone represents paused
             // startup. Do not overwrite a Play/Pause already captured at the sender.
-            mounts.restored.replace(request.take().expect("one startup reservation"))
+            mounts
+                .restored
+                .replace(request.take().expect("one startup reservation"))
         });
         drop(retired);
     }
 
     fn restored_source(&self) -> Option<Arc<super::render_control::SourceSeekPort>> {
-        self.source_mounts.lock().unwrap_or_else(|e| e.into_inner())
-            .restored.as_ref().and_then(|request| request.port.clone())
+        self.source_mounts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .restored
+            .as_ref()
+            .and_then(|request| request.port.clone())
     }
 
     /// Gate -> State -> Mounts; take once before starting any network or decoder work.
-    fn take_restored_load(&self, original: &Arc<super::render_control::SourceSeekPort>, gen: u64)
-        -> Option<SourceLoadRequest>
-    {
-        self.core.with_target(&original.stamp().target, |state| {
-            let mut mounts = self.source_mounts.lock().unwrap_or_else(|e| e.into_inner());
-            if !original.is_live() || !mounts.reserved.as_ref().is_some_and(|port| Arc::ptr_eq(port, original))
-                || !mounts.restored.as_ref().is_some_and(|request| request.gen == gen
-                    && request.port.as_ref().is_some_and(|port| Arc::ptr_eq(port, original)))
-            { return None; }
-            let mut request = mounts.restored.take()?;
-            request.start_ms = state.position_ms;
-            request.autoplay = !original.is_paused();
-            state.status = PlaybackStatus::Loading;
-            state.error = None;
-            Some(request)
-        }).flatten()
+    fn take_restored_load(
+        &self,
+        original: &Arc<super::render_control::SourceSeekPort>,
+        gen: u64,
+    ) -> Option<SourceLoadRequest> {
+        self.core
+            .with_target(&original.stamp().target, |state| {
+                let mut mounts = self.source_mounts.lock().unwrap_or_else(|e| e.into_inner());
+                if !original.is_live()
+                    || !mounts
+                        .reserved
+                        .as_ref()
+                        .is_some_and(|port| Arc::ptr_eq(port, original))
+                    || !mounts.restored.as_ref().is_some_and(|request| {
+                        request.gen == gen
+                            && request
+                                .port
+                                .as_ref()
+                                .is_some_and(|port| Arc::ptr_eq(port, original))
+                    })
+                {
+                    return None;
+                }
+                let mut request = mounts.restored.take()?;
+                request.start_ms = state.position_ms;
+                request.autoplay = !original.is_paused();
+                state.status = PlaybackStatus::Loading;
+                state.error = None;
+                state.stream_cache_complete = None;
+                Some(request)
+            })
+            .flatten()
     }
 
     /// Eager reloads consume the deferred marker and capture any acknowledged cue
     /// in the same short commit, before changing the snapshot or starting IO.
     fn release_restored_position(&self) -> Option<u64> {
         let original = self.restored_source()?;
-        let retired = self.core.with_target(&original.stamp().target, |state| {
-            let mut mounts = self.source_mounts.lock().unwrap_or_else(|e| e.into_inner());
-            if !mounts.reserved.as_ref().is_some_and(|port| Arc::ptr_eq(port, &original)) { return None; }
-            mounts.restored.take().map(|request| (request, state.position_ms))
-        }).flatten();
+        let retired = self
+            .core
+            .with_target(&original.stamp().target, |state| {
+                let mut mounts = self.source_mounts.lock().unwrap_or_else(|e| e.into_inner());
+                if !mounts
+                    .reserved
+                    .as_ref()
+                    .is_some_and(|port| Arc::ptr_eq(port, &original))
+                {
+                    return None;
+                }
+                mounts
+                    .restored
+                    .take()
+                    .map(|request| (request, state.position_ms))
+            })
+            .flatten();
         retired.map(|(_, position)| position)
     }
 
     fn discard_restored_load(&self) {
-        let retired = self.source_mounts.lock().unwrap_or_else(|e| e.into_inner()).restored.take();
+        let retired = self
+            .source_mounts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .restored
+            .take();
         drop(retired);
     }
 
     /// Before the first decode, seeking changes the resume cue without opening a URL.
-    pub fn seek_restored_position(&self, original: Option<&Arc<super::render_control::SourceSeekPort>>,
-        position_ms: u64) -> bool
-    {
+    pub fn seek_restored_position(
+        &self,
+        original: Option<&Arc<super::render_control::SourceSeekPort>>,
+        position_ms: u64,
+    ) -> bool {
         let original = original.cloned().or_else(|| self.restored_source());
-        let Some(original) = original else { return false; };
-        self.core.with_target(&original.stamp().target, |state| {
-            let mut mounts = self.source_mounts.lock().unwrap_or_else(|e| e.into_inner());
-            if !original.is_live() || !mounts.reserved.as_ref().is_some_and(|port| Arc::ptr_eq(port, &original)) {
-                return false;
-            }
-            let Some(request) = mounts.restored.as_mut().filter(|request|
-                request.port.as_ref().is_some_and(|port| Arc::ptr_eq(port, &original))) else { return false; };
-            request.start_ms = position_ms;
-            state.position_ms = position_ms;
-            state.error = None;
-            original.external_position(position_ms);
-            true
-        }).unwrap_or(false)
+        let Some(original) = original else {
+            return false;
+        };
+        self.core
+            .with_target(&original.stamp().target, |state| {
+                let mut mounts = self.source_mounts.lock().unwrap_or_else(|e| e.into_inner());
+                if !original.is_live()
+                    || !mounts
+                        .reserved
+                        .as_ref()
+                        .is_some_and(|port| Arc::ptr_eq(port, &original))
+                {
+                    return false;
+                }
+                let Some(request) = mounts.restored.as_mut().filter(|request| {
+                    request
+                        .port
+                        .as_ref()
+                        .is_some_and(|port| Arc::ptr_eq(port, &original))
+                }) else {
+                    return false;
+                };
+                request.start_ms = position_ms;
+                state.position_ms = position_ms;
+                state.error = None;
+                original.external_position(position_ms);
+                true
+            })
+            .unwrap_or(false)
     }
 
     /// The software Player and render inbox used by normal construction and rebuild.
     pub fn player_channel(&self) -> (Player, super::render_control::RenderSeekOutput) {
         let (player, output) = Player::new();
         let (output, sender) = super::render_control::RenderSeekOutput::new(output);
-        let retired = self.render_seek.lock().unwrap_or_else(|e| e.into_inner()).replace(sender);
+        let retired = self
+            .render_seek
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .replace(sender);
         drop(retired);
         (player, output)
     }
 
     /// Capture the original source incarnation, never a later current target.
-    pub fn source_mount(&self, target: &PlayTarget) -> Option<Arc<super::render_control::SourceSeekPort>> {
-        self.core.with_target(target, |_| {
-            let mounts = self.source_mounts.lock().unwrap_or_else(|e| e.into_inner());
-            mounts.current.as_ref().filter(|port| port.stamp().target == *target && port.is_live())
-                .or_else(|| mounts.reserved.as_ref().filter(|port| port.stamp().target == *target && port.is_live())).cloned()
-        }).flatten()
+    pub fn source_mount(
+        &self,
+        target: &PlayTarget,
+    ) -> Option<Arc<super::render_control::SourceSeekPort>> {
+        self.core
+            .with_target(target, |_| {
+                let mounts = self.source_mounts.lock().unwrap_or_else(|e| e.into_inner());
+                mounts
+                    .current
+                    .as_ref()
+                    .filter(|port| port.stamp().target == *target && port.is_live())
+                    .or_else(|| {
+                        mounts
+                            .reserved
+                            .as_ref()
+                            .filter(|port| port.stamp().target == *target && port.is_live())
+                    })
+                    .cloned()
+            })
+            .flatten()
     }
 
     /// Source-local control entry; no Player or decoder operations run under the gate.
-    pub fn set_source_paused(&self, target: &PlayTarget, paused: bool)
-        -> Result<super::render_control::MountStamp, super::render_control::BoundSeekFailure>
-    {
+    pub fn set_source_paused(
+        &self,
+        target: &PlayTarget,
+        paused: bool,
+    ) -> Result<super::render_control::MountStamp, super::render_control::BoundSeekFailure> {
         use super::render_control::BoundSeekFailure;
         let original = self.source_mount(target).ok_or(BoundSeekFailure {
-            message: "original source not mounted", source_intact: true,
+            message: "original source not mounted",
+            source_intact: true,
         })?;
-        let owner = SourceControlOwner { core: self.core.clone(), mounts: Arc::downgrade(&self.source_mounts) };
+        let owner = SourceControlOwner {
+            core: self.core.clone(),
+            mounts: Arc::downgrade(&self.source_mounts),
+        };
         let _handover = (!paused).then(crate::broadcast::lock_playback_handover);
         if !paused && owner.qualifies(&original) {
             crate::broadcast::stop_for_music();
         }
         if let Some(connection) = self.dlna.selected() {
             if !owner.qualifies(&original) {
-                return Err(BoundSeekFailure { message: "original source superseded", source_intact: true });
+                return Err(BoundSeekFailure {
+                    message: "original source superseded",
+                    source_intact: true,
+                });
             }
             let stamp = original.stamp().clone();
-            self.tx.send(AudioCmd::DlnaBoundPause {
-                target: target.clone(), original, session_id: connection.id,
-                generation: connection.generation.load(Ordering::Acquire), paused,
-            })
-                .map_err(|_| BoundSeekFailure { message: "audio actor exited", source_intact: true })?;
+            self.tx
+                .send(AudioCmd::DlnaBoundPause {
+                    target: target.clone(),
+                    original,
+                    session_id: connection.id,
+                    generation: connection.generation.load(Ordering::Acquire),
+                    paused,
+                })
+                .map_err(|_| BoundSeekFailure {
+                    message: "audio actor exited",
+                    source_intact: true,
+                })?;
             return Ok(stamp);
         }
         if !owner.commit_pause(&original, paused) {
-            return Err(BoundSeekFailure { message: "original source superseded", source_intact: true });
+            return Err(BoundSeekFailure {
+                message: "original source superseded",
+                source_intact: true,
+            });
         }
         if !paused && !original.is_ready() {
-            self.tx.send(AudioCmd::ResumeRestored(original.clone()))
-                .map_err(|_| BoundSeekFailure { message: "audio actor exited", source_intact: true })?;
+            self.tx
+                .send(AudioCmd::ResumeRestored(original.clone()))
+                .map_err(|_| BoundSeekFailure {
+                    message: "audio actor exited",
+                    source_intact: true,
+                })?;
         }
         Ok(original.stamp().clone())
     }
 
-    fn commit_source_speed(&self, target: &PlayTarget, speed: f32)
-        -> Result<SourceSpeedAuthority, super::render_control::BoundSeekFailure>
-    {
+    fn commit_source_speed(
+        &self,
+        target: &PlayTarget,
+        speed: f32,
+    ) -> Result<SourceSpeedAuthority, super::render_control::BoundSeekFailure> {
         use super::render_control::BoundSeekFailure;
         if self.dlna.selected().is_some() {
-            return Err(BoundSeekFailure { message: "DLNA does not support playback speed", source_intact: true });
+            return Err(BoundSeekFailure {
+                message: "DLNA does not support playback speed",
+                source_intact: true,
+            });
         }
         if !speed.is_finite() || !(SPEED_MIN..=SPEED_MAX).contains(&speed) {
-            return Err(BoundSeekFailure { message: "invalid source speed", source_intact: true });
+            return Err(BoundSeekFailure {
+                message: "invalid source speed",
+                source_intact: true,
+            });
         }
         let original = self.source_mount(target).ok_or(BoundSeekFailure {
-            message: "original source not mounted", source_intact: true,
+            message: "original source not mounted",
+            source_intact: true,
         })?;
-        let owner = SourceControlOwner { core: self.core.clone(), mounts: Arc::downgrade(&self.source_mounts) };
-        let revision = owner.commit_speed(&original, speed, &self.speed_revision)
-            .ok_or(BoundSeekFailure { message: "original source superseded or speed revision exhausted", source_intact: true })?;
-        Ok(SourceSpeedAuthority::new(owner, original, self.speed_revision.clone(), revision, speed))
+        let owner = SourceControlOwner {
+            core: self.core.clone(),
+            mounts: Arc::downgrade(&self.source_mounts),
+        };
+        let revision = owner
+            .commit_speed(&original, speed, &self.speed_revision)
+            .ok_or(BoundSeekFailure {
+                message: "original source superseded or speed revision exhausted",
+                source_intact: true,
+            })?;
+        Ok(SourceSpeedAuthority::new(
+            owner,
+            original,
+            self.speed_revision.clone(),
+            revision,
+            speed,
+        ))
     }
 
     /// Runtime primitive: no shared Player or persistence work for a bound target.
-    pub fn set_source_speed(&self, target: &PlayTarget, speed: f32)
-        -> Result<super::render_control::MountStamp, super::render_control::BoundSeekFailure>
-    {
-        self.commit_source_speed(target, speed).map(|authority| authority.stamp().clone())
+    pub fn set_source_speed(
+        &self,
+        target: &PlayTarget,
+        speed: f32,
+    ) -> Result<super::render_control::MountStamp, super::render_control::BoundSeekFailure> {
+        self.commit_source_speed(target, speed)
+            .map(|authority| authority.stamp().clone())
     }
 
     /// Commit once, then queue the exact captured authority outside Gate/State/Mounts.
-    pub fn begin_source_speed_setting(&self, target: &PlayTarget, speed: f32)
-        -> Result<SpeedSettingPending, String>
-    {
-        let authority = self.commit_source_speed(target, speed).map_err(|error| error.to_string())?;
+    pub fn begin_source_speed_setting(
+        &self,
+        target: &PlayTarget,
+        speed: f32,
+    ) -> Result<SpeedSettingPending, String> {
+        let authority = self
+            .commit_source_speed(target, speed)
+            .map_err(|error| error.to_string())?;
         let (setting, pending) = SourceSpeedSetting::new(authority);
-        self.tx.send(AudioCmd::SourceSpeedSetting(Box::new(setting)))
+        self.tx
+            .send(AudioCmd::SourceSpeedSetting(Box::new(setting)))
             .map_err(|_| String::from("audio actor exited before source speed persistence"))?;
         Ok(pending)
     }
 
-    pub fn begin_source_seek(&self, target: &PlayTarget, position_ms: u64)
-        -> Result<super::render_control::BoundSeekPending, super::render_control::BoundSeekFailure>
+    pub fn begin_source_seek(
+        &self,
+        target: &PlayTarget,
+        position_ms: u64,
+    ) -> Result<super::render_control::BoundSeekPending, super::render_control::BoundSeekFailure>
     {
         use super::render_control::{BoundSeekFailure, BoundSeekRequest};
-        let binding = self.core.with_target(target, |_| {
-            let mounts = self.source_mounts.lock().unwrap_or_else(|e| e.into_inner());
-            mounts.current.as_ref().filter(|port| port.stamp().target == *target && port.is_live())
-                .or_else(|| mounts.reserved.as_ref().filter(|port| port.stamp().target == *target && port.is_live()))
-                .map(|port| (port.clone(), port.speed()))
-        }).flatten().ok_or(BoundSeekFailure { message: "original source not mounted", source_intact: true })?;
+        let binding = self
+            .core
+            .with_target(target, |_| {
+                let mounts = self.source_mounts.lock().unwrap_or_else(|e| e.into_inner());
+                mounts
+                    .current
+                    .as_ref()
+                    .filter(|port| port.stamp().target == *target && port.is_live())
+                    .or_else(|| {
+                        mounts
+                            .reserved
+                            .as_ref()
+                            .filter(|port| port.stamp().target == *target && port.is_live())
+                    })
+                    .map(|port| (port.clone(), port.speed()))
+            })
+            .flatten()
+            .ok_or(BoundSeekFailure {
+                message: "original source not mounted",
+                source_intact: true,
+            })?;
         let (port, speed) = binding;
-        let (request, pending) = BoundSeekRequest::new(port.stamp().clone(), port.clone(), position_ms, speed)?;
+        let (request, pending) =
+            BoundSeekRequest::new(port.stamp().clone(), port.clone(), position_ms, speed)?;
         if self.seek_restored_position(Some(&port), position_ms) {
             request.complete_deferred();
             return Ok(pending);
         }
         if let Some(connection) = self.dlna.selected() {
-            self.tx.send(AudioCmd::DlnaBoundSeek {
-                request, session_id: connection.id, generation: connection.generation.load(Ordering::Acquire),
-            })
-                .map_err(|_| BoundSeekFailure { message: "audio actor exited", source_intact: true })?;
+            self.tx
+                .send(AudioCmd::DlnaBoundSeek {
+                    request,
+                    session_id: connection.id,
+                    generation: connection.generation.load(Ordering::Acquire),
+                })
+                .map_err(|_| BoundSeekFailure {
+                    message: "audio actor exited",
+                    source_intact: true,
+                })?;
             return Ok(pending);
         }
-        let sender = self.render_seek.lock().unwrap_or_else(|e| e.into_inner()).clone()
-            .ok_or(BoundSeekFailure { message: "render output unavailable", source_intact: true })?;
-        if let Err(error) = sender.try_submit(request) { error.reply_outside_gate(); }
+        let sender = self
+            .render_seek
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .ok_or(BoundSeekFailure {
+                message: "render output unavailable",
+                source_intact: true,
+            })?;
+        if let Err(error) = sender.try_submit(request) {
+            error.reply_outside_gate();
+        }
         Ok(pending)
     }
 
     /// Construct the production track-local DSP and outer ownership guard.
-    pub fn bind_source(&self, port: Arc<super::render_control::SourceSeekPort>,
-        decoder: Box<dyn Source + Send>, start_ms: u64, fx: Arc<AudioFx>,
-        epoch: Instant, spectrum: Option<crate::audio::SpectrumTap>) -> Box<dyn Source + Send>
-    {
+    pub fn bind_source(
+        &self,
+        port: Arc<super::render_control::SourceSeekPort>,
+        decoder: Box<dyn Source + Send>,
+        start_ms: u64,
+        fx: Arc<AudioFx>,
+        epoch: Instant,
+        spectrum: Option<crate::audio::SpectrumTap>,
+    ) -> Box<dyn Source + Send> {
         // Count rendered content, not the phase vocoder's decoder lookahead. This
         // keeps the original port live until the processed tail actually drains.
         let source = DspSource::new(decoder, fx, epoch, spectrum);
@@ -1351,36 +1930,50 @@ impl AudioEngine {
     }
 
     /// Metadata publish rechecks the original completed physical incarnation.
-    pub fn publish_source_state(&self, original: &Arc<super::render_control::SourceSeekPort>,
-        prepared: PlaybackStateSnapshot) -> bool
-    {
+    pub fn publish_source_state(
+        &self,
+        original: &Arc<super::render_control::SourceSeekPort>,
+        prepared: PlaybackStateSnapshot,
+    ) -> bool {
         let mut prepared = Some(prepared);
-        let retired = self.core.with_target(&original.stamp().target, |state| {
-            let mounts = self.source_mounts.lock().unwrap_or_else(|e| e.into_inner());
-            if !original.is_live() || !mounts.current.as_ref()
-                .is_some_and(|port| Arc::ptr_eq(port, original))
-            { return None; }
-            let mut prepared = prepared.take().expect("one original metadata commit");
-            prepared.position_ms = original.position_ms();
-            if let Some(paused) = original.pause_override() {
-                prepared.status = if paused { PlaybackStatus::Paused } else { PlaybackStatus::Playing };
-            }
-            prepared.volume = state.volume;
-            prepared.muted = state.muted;
-            prepared.speed = state.speed;
-            prepared.play_mode = state.play_mode;
-            std::mem::swap(&mut prepared.quality, &mut state.quality);
-            prepared.queue_index = state.queue_index;
-            prepared.queue_len = state.queue_len;
-            prepared.sleep_timer_ms = state.sleep_timer_ms;
-            prepared.sleep_timer_end_at_ms = state.sleep_timer_end_at_ms;
-            prepared.sleep_after_track = state.sleep_after_track;
-            std::mem::swap(&mut prepared.output_device, &mut state.output_device);
-            std::mem::swap(&mut prepared.track, &mut state.track);
-            std::mem::swap(&mut prepared.track_id, &mut state.track_id);
-            std::mem::swap(&mut prepared.source_id, &mut state.source_id);
-            Some(std::mem::replace(state, prepared))
-        }).flatten();
+        let retired = self
+            .core
+            .with_target(&original.stamp().target, |state| {
+                let mounts = self.source_mounts.lock().unwrap_or_else(|e| e.into_inner());
+                if !original.is_live()
+                    || !mounts
+                        .current
+                        .as_ref()
+                        .is_some_and(|port| Arc::ptr_eq(port, original))
+                {
+                    return None;
+                }
+                let mut prepared = prepared.take().expect("one original metadata commit");
+                prepared.position_ms = original.position_ms();
+                if let Some(paused) = original.pause_override() {
+                    prepared.status = if paused {
+                        PlaybackStatus::Paused
+                    } else {
+                        PlaybackStatus::Playing
+                    };
+                }
+                prepared.volume = state.volume;
+                prepared.muted = state.muted;
+                prepared.speed = state.speed;
+                prepared.play_mode = state.play_mode;
+                std::mem::swap(&mut prepared.quality, &mut state.quality);
+                prepared.queue_index = state.queue_index;
+                prepared.queue_len = state.queue_len;
+                prepared.sleep_timer_ms = state.sleep_timer_ms;
+                prepared.sleep_timer_end_at_ms = state.sleep_timer_end_at_ms;
+                prepared.sleep_after_track = state.sleep_after_track;
+                std::mem::swap(&mut prepared.output_device, &mut state.output_device);
+                std::mem::swap(&mut prepared.track, &mut state.track);
+                std::mem::swap(&mut prepared.track_id, &mut state.track_id);
+                std::mem::swap(&mut prepared.source_id, &mut state.source_id);
+                Some(std::mem::replace(state, prepared))
+            })
+            .flatten();
         let published = retired.is_some();
         drop(retired);
         published
@@ -1390,17 +1983,29 @@ impl AudioEngine {
     /// This same queue mutex linearizes release against actual append compare/commit; no
     /// playback state, play intent, loader, source, event or persistence work is performed.
     pub fn release_queue_if_current(&self, expected_revision: u64) -> QueueAppendReply {
-        self.queue.lock().unwrap_or_else(|e| e.into_inner()).release_if_current(expected_revision)
+        self.queue
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .release_if_current(expected_revision)
     }
 
     /// No play intent is created: the actor compares against the actual structural owner.
     pub async fn append_if_current_with_receipt(
-        &self, tracks: Vec<Track>, expected_revision: u64,
+        &self,
+        tracks: Vec<Track>,
+        expected_revision: u64,
     ) -> Result<QueueAppendReply, String> {
         let (reply, receipt) = tokio::sync::oneshot::channel();
-        self.tx.send(AudioCmd::AppendIfCurrent { tracks, expected_revision, reply })
+        self.tx
+            .send(AudioCmd::AppendIfCurrent {
+                tracks,
+                expected_revision,
+                reply,
+            })
             .map_err(|_| String::from("播放引擎已退出，队列追加请求未送达"))?;
-        receipt.await.map_err(|_| String::from("播放引擎未返回队列追加回执"))
+        receipt
+            .await
+            .map_err(|_| String::from("播放引擎未返回队列追加回执"))
     }
 
     /// `Some` is an immutable caller-owned ticket; only a native `None` begins work.
@@ -1412,7 +2017,14 @@ impl AudioEngine {
     ) -> tokio::sync::oneshot::Receiver<QueueCommitReply> {
         let play_intent = play_intent.unwrap_or_else(|| self.begin_play_intent());
         let (reply, receipt) = tokio::sync::oneshot::channel();
-        let _ = self.tx.send(AudioCmd::QueuedSetQueue { tracks, index, play_intent, expected_revision: None, paused_position_ms: None, reply });
+        let _ = self.tx.send(AudioCmd::QueuedSetQueue {
+            tracks,
+            index,
+            play_intent,
+            expected_revision: None,
+            paused_position_ms: None,
+            reply,
+        });
         receipt
     }
 
@@ -1423,7 +2035,11 @@ impl AudioEngine {
     ) -> tokio::sync::oneshot::Receiver<QueueCommitReply> {
         let play_intent = play_intent.unwrap_or_else(|| self.begin_play_intent());
         let (reply, receipt) = tokio::sync::oneshot::channel();
-        let _ = self.tx.send(AudioCmd::QueuedPlayAt { index, play_intent, reply });
+        let _ = self.tx.send(AudioCmd::QueuedPlayAt {
+            index,
+            play_intent,
+            reply,
+        });
         receipt
     }
 
@@ -1434,10 +2050,18 @@ impl AudioEngine {
         play_intent: Option<u64>,
     ) -> Result<QueueCommitReply, String> {
         let play_intent = play_intent.unwrap_or_else(|| self.begin_play_intent());
-        let _pending = PendingQueueIntent { gate: self.core.gate().clone(), generation: play_intent };
-        let receipt = self.send_play_at(index, Some(play_intent)).await
+        let _pending = PendingQueueIntent {
+            gate: self.core.gate().clone(),
+            generation: play_intent,
+        };
+        let receipt = self
+            .send_play_at(index, Some(play_intent))
+            .await
             .map_err(|_| "播放引擎未返回索引提交回执".to_string())?;
-        Ok(self.core.gate().with_accepted(play_intent, || receipt)
+        Ok(self
+            .core
+            .gate()
+            .with_accepted(play_intent, || receipt)
             .unwrap_or_else(QueueCommitReply::rejected))
     }
 
@@ -1457,10 +2081,18 @@ impl AudioEngine {
         play_intent: Option<u64>,
     ) -> Result<QueueCommitReply, String> {
         let play_intent = play_intent.unwrap_or_else(|| self.begin_play_intent());
-        let _pending = PendingQueueIntent { gate: self.core.gate().clone(), generation: play_intent };
-        let receipt = self.send_next(Some(play_intent)).await
+        let _pending = PendingQueueIntent {
+            gate: self.core.gate().clone(),
+            generation: play_intent,
+        };
+        let receipt = self
+            .send_next(Some(play_intent))
+            .await
             .map_err(|_| String::from("播放引擎未返回下一首提交回执"))?;
-        Ok(self.core.gate().with_accepted(play_intent, || receipt)
+        Ok(self
+            .core
+            .gate()
+            .with_accepted(play_intent, || receipt)
             .unwrap_or_else(QueueCommitReply::rejected))
     }
 
@@ -1480,7 +2112,9 @@ impl AudioEngine {
         Fut: std::future::Future<Output = Result<(Vec<Track>, usize), String>>,
     {
         if expected_revision.is_none() && paused_position_ms.is_none() {
-            return self.queue_after_filter(tracks, index, play_intent, filter).await;
+            return self
+                .queue_after_filter(tracks, index, play_intent, filter)
+                .await;
         }
         let play_intent = match play_intent {
             Some(ticket) => ticket,
@@ -1488,16 +2122,33 @@ impl AudioEngine {
             None => self.begin_play_intent(),
         };
         let allow_empty = tracks.is_empty() && paused_position_ms.is_some();
-        if tracks.is_empty() && !allow_empty { return Err("队列为空".into()); }
-        let _pending = PendingQueueIntent { gate: self.core.gate().clone(), generation: play_intent };
+        if tracks.is_empty() && !allow_empty {
+            return Err("队列为空".into());
+        }
+        let _pending = PendingQueueIntent {
+            gate: self.core.gate().clone(),
+            generation: play_intent,
+        };
         let (tracks, index) = filter(tracks, index).await?;
-        if tracks.is_empty() && !allow_empty { return Err("队列为空".into()); }
+        if tracks.is_empty() && !allow_empty {
+            return Err("队列为空".into());
+        }
         let (reply, receipt) = tokio::sync::oneshot::channel();
         let _ = self.tx.send(AudioCmd::QueuedSetQueue {
-            tracks, index, play_intent, expected_revision, paused_position_ms, reply,
+            tracks,
+            index,
+            play_intent,
+            expected_revision,
+            paused_position_ms,
+            reply,
         });
-        let receipt = receipt.await.map_err(|_| "播放引擎未返回队列提交回执".to_string())?;
-        Ok(self.core.gate().with_accepted(play_intent, || receipt)
+        let receipt = receipt
+            .await
+            .map_err(|_| "播放引擎未返回队列提交回执".to_string())?;
+        Ok(self
+            .core
+            .gate()
+            .with_accepted(play_intent, || receipt)
             .unwrap_or_else(QueueCommitReply::rejected))
     }
 
@@ -1517,95 +2168,148 @@ impl AudioEngine {
             return Err("队列为空".into());
         }
         let play_intent = play_intent.unwrap_or_else(|| self.begin_play_intent());
-        let _pending = PendingQueueIntent { gate: self.core.gate().clone(), generation: play_intent };
+        let _pending = PendingQueueIntent {
+            gate: self.core.gate().clone(),
+            generation: play_intent,
+        };
         let (tracks, index) = filter(tracks, index).await?;
         if tracks.is_empty() {
             return Err("队列为空".into());
         }
-        let receipt = self.send_queue(tracks, index, Some(play_intent)).await
+        let receipt = self
+            .send_queue(tracks, index, Some(play_intent))
+            .await
             .map_err(|_| "播放引擎未返回队列提交回执".to_string())?;
-        Ok(self.core.gate().with_accepted(play_intent, || receipt)
+        Ok(self
+            .core
+            .gate()
+            .with_accepted(play_intent, || receipt)
             .unwrap_or_else(QueueCommitReply::rejected))
     }
 
     pub fn send_previous(
-        &self, play_intent: Option<u64>,
+        &self,
+        play_intent: Option<u64>,
     ) -> tokio::sync::oneshot::Receiver<QueueCommitReply> {
         let play_intent = play_intent.unwrap_or_else(|| self.begin_play_intent());
         let (reply, receipt) = tokio::sync::oneshot::channel();
-        let _ = self.tx.send(AudioCmd::QueuedPrevious { play_intent, reply });
+        let _ = self
+            .tx
+            .send(AudioCmd::QueuedPrevious { play_intent, reply });
         receipt
     }
 
     pub async fn previous_with_receipt(
-        &self, play_intent: Option<u64>,
+        &self,
+        play_intent: Option<u64>,
     ) -> Result<QueueCommitReply, String> {
         let play_intent = play_intent.unwrap_or_else(|| self.begin_play_intent());
         let _pending = PendingQueueIntent {
-            gate: self.core.gate().clone(), generation: play_intent,
+            gate: self.core.gate().clone(),
+            generation: play_intent,
         };
-        let receipt = self.send_previous(Some(play_intent)).await
+        let receipt = self
+            .send_previous(Some(play_intent))
+            .await
             .map_err(|_| "播放引擎未返回上一首提交回执".to_string())?;
-        Ok(self.core.gate().with_accepted(play_intent, || receipt)
+        Ok(self
+            .core
+            .gate()
+            .with_accepted(play_intent, || receipt)
             .unwrap_or_else(QueueCommitReply::rejected))
     }
 
     pub fn send_play_track(
-        &self, track: Track, play_intent: Option<u64>,
+        &self,
+        track: Track,
+        play_intent: Option<u64>,
     ) -> tokio::sync::oneshot::Receiver<QueueCommitReply> {
         let play_intent = play_intent.unwrap_or_else(|| self.begin_play_intent());
         let (reply, receipt) = tokio::sync::oneshot::channel();
         let _ = self.tx.send(AudioCmd::QueuedPlayTrack {
-            track: Box::new(track), play_intent, reply,
+            track: Box::new(track),
+            play_intent,
+            reply,
         });
         receipt
     }
 
     /// Captures startup eligibility before calling any storage/async loader.
     pub async fn restore_after_load<F, Fut>(
-        &self, loader: F,
+        &self,
+        loader: F,
     ) -> Result<Option<PlaybackStateSnapshot>, String>
     where
         F: FnOnce() -> Fut,
-        Fut: std::future::Future<Output = Result<Option<super::playback_commit::RestoredPlayback>, String>>,
+        Fut: std::future::Future<
+            Output = Result<Option<super::playback_commit::RestoredPlayback>, String>,
+        >,
     {
         self.restore_after_load_with_autoplay(false, loader).await
     }
 
     pub async fn restore_after_load_with_autoplay<F, Fut>(
-        &self, autoplay: bool, loader: F,
+        &self,
+        autoplay: bool,
+        loader: F,
     ) -> Result<Option<PlaybackStateSnapshot>, String>
     where
         F: FnOnce() -> Fut,
-        Fut: std::future::Future<Output = Result<Option<super::playback_commit::RestoredPlayback>, String>>,
+        Fut: std::future::Future<
+            Output = Result<Option<super::playback_commit::RestoredPlayback>, String>,
+        >,
     {
         let current = self.snapshot();
         if current.track_id.is_some() {
             return Ok(Some(current));
         }
-        let Some(stamp) = self.core.capture_restore() else { return Ok(None); };
-        let Some(session) = loader().await? else { return Ok(None); };
-        if session.tracks.is_empty() { return Ok(None); }
+        let Some(stamp) = self.core.capture_restore() else {
+            return Ok(None);
+        };
+        let Some(session) = loader().await? else {
+            return Ok(None);
+        };
+        if session.tracks.is_empty() {
+            return Ok(None);
+        }
         let (reply, received) = tokio::sync::oneshot::channel();
-        self.tx.send(AudioCmd::StampedRestore { stamp, session, autoplay, reply })
+        self.tx
+            .send(AudioCmd::StampedRestore {
+                stamp,
+                session,
+                autoplay,
+                reply,
+            })
             .map_err(|_| "audio engine 已退出，恢复请求未送达".to_string())?;
-        let receipt = tokio::time::timeout(Duration::from_secs(5), received).await
+        let receipt = tokio::time::timeout(Duration::from_secs(5), received)
+            .await
             .map_err(|_| "等待原恢复回执超时".to_string())?
             .map_err(|_| "audio engine 未返回原恢复回执".to_string())?;
-        Ok(receipt.and_then(|(target, snapshot)|
-            self.core.gate().with_accepted(target.generation, || snapshot)))
+        Ok(receipt.and_then(|(target, snapshot)| {
+            self.core
+                .gate()
+                .with_accepted(target.generation, || snapshot)
+        }))
     }
 
     pub async fn play_track_with_receipt(
-        &self, track: Track, play_intent: Option<u64>,
+        &self,
+        track: Track,
+        play_intent: Option<u64>,
     ) -> Result<QueueCommitReply, String> {
         let play_intent = play_intent.unwrap_or_else(|| self.begin_play_intent());
         let _pending = PendingQueueIntent {
-            gate: self.core.gate().clone(), generation: play_intent,
+            gate: self.core.gate().clone(),
+            generation: play_intent,
         };
-        let receipt = self.send_play_track(track, Some(play_intent)).await
+        let receipt = self
+            .send_play_track(track, Some(play_intent))
+            .await
             .map_err(|_| String::from("播放引擎未返回单曲提交回执"))?;
-        Ok(self.core.gate().with_accepted(play_intent, || receipt)
+        Ok(self
+            .core
+            .gate()
+            .with_accepted(play_intent, || receipt)
             .unwrap_or_else(QueueCommitReply::rejected))
     }
 
@@ -1623,6 +2327,7 @@ impl AudioEngine {
         let queue = Arc::clone(&engine.queue);
         let fx = Arc::clone(&engine.fx);
         let cache_file = Arc::clone(&engine.cache_file);
+        let stream_cache = Arc::clone(&engine.stream_cache);
         // 注册音频线程 panic 上报通道（先于线程启动；重复启动时以第一次为准）
         let _ = AUDIO_THREAD_PANIC_TX.set(tx.clone());
 
@@ -1630,6 +2335,7 @@ impl AudioEngine {
         let queue_thread = Arc::clone(&queue);
         let fx_thread = Arc::clone(&fx);
         let cache_file_thread = Arc::clone(&cache_file);
+        let stream_cache_thread = Arc::clone(&stream_cache);
         let owner_thread = engine.clone();
         let _ = std::thread::Builder::new()
             .name("audio-engine".into())
@@ -1650,6 +2356,7 @@ impl AudioEngine {
                         queue: queue_thread,
                         fx: fx_thread,
                         cache_file: cache_file_thread,
+                        stream_cache: stream_cache_thread,
                         db,
                     });
                 }));
@@ -1672,28 +2379,48 @@ impl AudioEngine {
         let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
         let mounts = self.source_mounts.lock().unwrap_or_else(|e| e.into_inner());
         for original in mounts.current.iter().chain(mounts.reserved.iter()) {
-            if !original.is_live() { continue; }
+            if !original.is_live() {
+                continue;
+            }
             original.set_paused(false);
             if state.status == PlaybackStatus::Paused
                 && state.track_id.as_deref() == Some(original.stamp().target.id.as_str())
-                && state.source_id.as_ref().map(|source| source.as_str()) == Some(original.stamp().target.platform.as_str())
+                && state.source_id.as_ref().map(|source| source.as_str())
+                    == Some(original.stamp().target.platform.as_str())
             {
-                if original.is_ready() { state.position_ms = original.position_ms(); }
-                state.status = if original.is_ready() { PlaybackStatus::Playing } else { PlaybackStatus::Loading };
+                if original.is_ready() {
+                    state.position_ms = original.position_ms();
+                }
+                state.status = if original.is_ready() {
+                    PlaybackStatus::Playing
+                } else {
+                    PlaybackStatus::Loading
+                };
             }
         }
     }
 
     fn pause_source_transport(&self) {
-        let mut state = self.state.write().unwrap_or_else(|error| error.into_inner());
-        let mounts = self.source_mounts.lock().unwrap_or_else(|error| error.into_inner());
+        let mut state = self
+            .state
+            .write()
+            .unwrap_or_else(|error| error.into_inner());
+        let mounts = self
+            .source_mounts
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         for original in mounts.current.iter().chain(mounts.reserved.iter()) {
-            if !original.is_live() { continue; }
+            if !original.is_live() {
+                continue;
+            }
             original.set_paused(true);
             if state.track_id.as_deref() == Some(original.stamp().target.id.as_str())
-                && state.source_id.as_ref().map(|source| source.as_str()) == Some(original.stamp().target.platform.as_str())
+                && state.source_id.as_ref().map(|source| source.as_str())
+                    == Some(original.stamp().target.platform.as_str())
             {
-                if original.is_ready() { state.position_ms = original.position_ms(); }
+                if original.is_ready() {
+                    state.position_ms = original.position_ms();
+                }
                 state.status = PlaybackStatus::Paused;
             }
         }
@@ -1707,7 +2434,9 @@ impl AudioEngine {
         let revision = self.speed_revision.load(Ordering::Acquire).checked_add(1)?;
         state.speed = speed;
         for original in mounts.current.iter().chain(mounts.reserved.iter()) {
-            if original.is_live() { original.set_speed(speed); }
+            if original.is_live() {
+                original.set_speed(speed);
+            }
         }
         self.speed_revision.store(revision, Ordering::Release);
         Some(revision)
@@ -1720,12 +2449,20 @@ impl AudioEngine {
         }
         let cmd = match cmd {
             AudioCmd::SetSpeed(speed) => {
-                if !speed.is_finite() { return; }
+                if !speed.is_finite() {
+                    return;
+                }
                 let speed = speed.clamp(SPEED_MIN, SPEED_MAX);
-                let Some(revision) = self.set_source_transport_speed(speed) else { return; };
+                let Some(revision) = self.set_source_transport_speed(speed) else {
+                    return;
+                };
                 // Value and revision come from this commit, never a later State read.
                 AudioCmd::NativeSpeedSetting(Box::new(NativeSpeedSetting::new(
-                    self.state.clone(), self.speed_revision.clone(), revision, speed)))
+                    self.state.clone(),
+                    self.speed_revision.clone(),
+                    revision,
+                    speed,
+                )))
             }
             cmd => cmd,
         };
@@ -1734,14 +2471,27 @@ impl AudioEngine {
                 // Legacy native entries still begin a ticket at the sender, never at receive.
                 let _receipt = self.send_queue(tracks, index, None);
             }
-            AudioCmd::PlayAt(index) => { let _receipt = self.send_play_at(index, None); }
-            AudioCmd::Next => { let _receipt = self.send_next(None); }
-            AudioCmd::Previous => { let _receipt = self.send_previous(None); }
-            AudioCmd::PlayTrack(track) => { let _receipt = self.send_play_track(*track, None); }
+            AudioCmd::PlayAt(index) => {
+                let _receipt = self.send_play_at(index, None);
+            }
+            AudioCmd::Next => {
+                let _receipt = self.send_next(None);
+            }
+            AudioCmd::Previous => {
+                let _receipt = self.send_previous(None);
+            }
+            AudioCmd::PlayTrack(track) => {
+                let _receipt = self.send_play_track(*track, None);
+            }
             cmd => {
-                let _handover = matches!(&cmd, AudioCmd::Play).then(crate::broadcast::lock_playback_handover);
-                if matches!(&cmd, AudioCmd::Play) { crate::broadcast::stop_for_music(); }
-                if matches!(&cmd, AudioCmd::Play) && self.dlna.selected().is_none() { self.resume_source_transport(); }
+                let _handover =
+                    matches!(&cmd, AudioCmd::Play).then(crate::broadcast::lock_playback_handover);
+                if matches!(&cmd, AudioCmd::Play) {
+                    crate::broadcast::stop_for_music();
+                }
+                if matches!(&cmd, AudioCmd::Play) && self.dlna.selected().is_none() {
+                    self.resume_source_transport();
+                }
                 if self.tx.send(cmd).is_err() {
                     log::error!("audio engine 已退出，命令丢弃");
                 }
@@ -1792,7 +2542,17 @@ impl AudioEngine {
 
     /// 正在播放的流对应的磁盘缓存文件（没有在线流 = None）。
     pub fn current_cache_file(&self) -> Option<PathBuf> {
-        self.cache_file.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.cache_file
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    pub fn current_stream_cache(&self) -> Option<(String, Arc<RangeShared>)> {
+        self.stream_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
     }
 }
 
@@ -1822,13 +2582,20 @@ pub struct PreloadState {
 
 impl PreloadState {
     pub fn prepared_progress(&self) -> Option<&Arc<SourceProgress>> {
-        self.slot.as_ref().and_then(|slot| slot.ready.as_ref()).map(|ready| &ready.progress)
+        self.slot
+            .as_ref()
+            .and_then(|slot| slot.ready.as_ref())
+            .map(|ready| &ready.progress)
     }
     pub fn original_mount(&self) -> Option<&Arc<super::render_control::SourceSeekPort>> {
-        self.slot.as_ref().and_then(|slot| slot.original_mount.as_ref())
+        self.slot
+            .as_ref()
+            .and_then(|slot| slot.original_mount.as_ref())
     }
     pub fn original_stamp(&self) -> Option<&super::render_control::MountStamp> {
-        self.slot.as_ref().and_then(|slot| slot.original_stamp.as_ref())
+        self.slot
+            .as_ref()
+            .and_then(|slot| slot.original_stamp.as_ref())
     }
     pub fn original_load_gen(&self) -> Option<u64> {
         self.slot.as_ref().map(|slot| slot.original_load_gen)
@@ -1836,9 +2603,14 @@ impl PreloadState {
 
     /// Take only the actual slot whose original render receipt has started.
     pub fn take_started(&mut self) -> Option<StartedPreload> {
-        let started = self.slot.as_ref().and_then(|slot| slot.ready.as_ref())
+        let started = self
+            .slot
+            .as_ref()
+            .and_then(|slot| slot.ready.as_ref())
             .is_some_and(|ready| ready.progress.first_some());
-        if !started { return None; }
+        if !started {
+            return None;
+        }
         Some(StartedPreload {
             slot: self.slot.take().unwrap(),
         })
@@ -1897,13 +2669,21 @@ impl PreloadRequest {
         let size_bytes = std::fs::metadata(&path).ok().map(|m| m.len());
         match build_local_decoder(&path, &self.request.track) {
             Ok(built) => {
-                let _ = owner.tx.send(self.request.ready_command(true, built, true, None, None, size_bytes));
+                let _ = owner.tx.send(
+                    self.request
+                        .ready_command(true, built, true, None, None, size_bytes),
+                );
                 Ok(())
             }
             Err(detail) => {
                 let message = load_failure_message(&detail, false);
-                log::debug!("[gapless] speculative load failed for {}: {message}", self.request.track.id);
-                let _ = owner.tx.send(AudioCmd::PreloadFailed { gen: self.request.gen });
+                log::debug!(
+                    "[gapless] speculative load failed for {}: {message}",
+                    self.request.track.id
+                );
+                let _ = owner.tx.send(AudioCmd::PreloadFailed {
+                    gen: self.request.gen,
+                });
                 Err(detail)
             }
         }
@@ -1928,26 +2708,45 @@ pub struct StartedPreload {
 
 impl StartedPreload {
     fn ready(&self) -> &PreparedTrack {
-        self.slot.ready.as_ref().expect("a started preload has its prepared receipt")
+        self.slot
+            .ready
+            .as_ref()
+            .expect("a started preload has its prepared receipt")
     }
 
-    pub fn track(&self) -> &Track { &self.slot.track }
-    pub fn progress(&self) -> &Arc<SourceProgress> { &self.ready().progress }
-    pub fn duration_ms(&self) -> u64 { self.ready().duration_ms }
+    pub fn track(&self) -> &Track {
+        &self.slot.track
+    }
+    pub fn progress(&self) -> &Arc<SourceProgress> {
+        &self.ready().progress
+    }
+    pub fn duration_ms(&self) -> u64 {
+        self.ready().duration_ms
+    }
     pub fn shared(&self) -> Option<&Arc<RangeShared>> {
         self.ready().shared.as_ref()
     }
-    pub fn is_local(&self) -> bool { self.ready().is_local }
-    pub fn url_fetched_at(&self) -> Option<u64> { self.ready().url_fetched_at }
-    pub fn play_url(&self) -> Option<&str> { self.ready().play_url.as_deref() }
-    pub fn bitrate_kbps(&self) -> Option<u32> { self.ready().bitrate_kbps }
+    pub fn is_local(&self) -> bool {
+        self.ready().is_local
+    }
+    pub fn url_fetched_at(&self) -> Option<u64> {
+        self.ready().url_fetched_at
+    }
+    pub fn play_url(&self) -> Option<&str> {
+        self.ready().play_url.as_deref()
+    }
+    pub fn bitrate_kbps(&self) -> Option<u32> {
+        self.ready().bitrate_kbps
+    }
     pub fn original_mount(&self) -> Option<&Arc<super::render_control::SourceSeekPort>> {
         self.slot.original_mount.as_ref()
     }
     pub fn original_stamp(&self) -> Option<&super::render_control::MountStamp> {
         self.slot.original_stamp.as_ref()
     }
-    pub fn original_load_gen(&self) -> u64 { self.slot.original_load_gen }
+    pub fn original_load_gen(&self) -> u64 {
+        self.slot.original_load_gen
+    }
 }
 
 struct PreloadMount {
@@ -1964,8 +2763,12 @@ pub struct AdmittedPreload {
 }
 
 impl AdmittedPreload {
-    pub fn started(&self) -> &StartedPreload { &self.started }
-    pub fn track(&self) -> &Track { self.started.track() }
+    pub fn started(&self) -> &StartedPreload {
+        &self.started
+    }
+    pub fn track(&self) -> &Track {
+        self.started.track()
+    }
     pub fn mount(&self) -> Option<&Arc<super::render_control::SourceSeekPort>> {
         self.mount.as_ref().map(|mount| &mount.port)
     }
@@ -1980,9 +2783,15 @@ pub struct PreloadMetadata {
 }
 
 impl PreloadMetadata {
-    pub fn started(&self) -> &StartedPreload { self.admitted.started() }
-    pub fn track(&self) -> &Track { self.admitted.track() }
-    pub fn duration_ms(&self) -> u64 { self.started().duration_ms() }
+    pub fn started(&self) -> &StartedPreload {
+        self.admitted.started()
+    }
+    pub fn track(&self) -> &Track {
+        self.admitted.track()
+    }
+    pub fn duration_ms(&self) -> u64 {
+        self.started().duration_ms()
+    }
 }
 
 /// The same consuming C receipt after its metadata has committed.
@@ -1991,8 +2800,12 @@ pub struct PublishedPreload {
 }
 
 impl PublishedPreload {
-    pub fn track(&self) -> &Track { self.metadata.track() }
-    pub fn duration_ms(&self) -> u64 { self.metadata.duration_ms() }
+    pub fn track(&self) -> &Track {
+        self.metadata.track()
+    }
+    pub fn duration_ms(&self) -> u64 {
+        self.metadata.duration_ms()
+    }
 }
 
 /// Borrow the actual Player and shared DSP parameters; no replacement Player.
@@ -2011,6 +2824,32 @@ pub struct PreloadCurrent<'a> {
     pub fail_streak: &'a mut u32,
     pub stall_retry: &'a mut u32,
     pub watch: &'a mut StallWatch,
+}
+
+enum ActiveOutputStream {
+    Idle,
+    Shared(rodio::MixerDeviceSink),
+    #[cfg(windows)]
+    Exclusive(super::wasapi_exclusive::WasapiExclusiveStream),
+}
+
+impl ActiveOutputStream {
+    fn sample_rate(&self) -> Option<u32> {
+        match self {
+            Self::Idle => None,
+            Self::Shared(stream) => Some(stream.config().sample_rate().get()),
+            #[cfg(windows)]
+            Self::Exclusive(stream) => Some(stream.sample_rate().get()),
+        }
+    }
+
+    fn is_exclusive(&self) -> bool {
+        match self {
+            #[cfg(windows)]
+            Self::Exclusive(_) => true,
+            _ => false,
+        }
+    }
 }
 
 struct EngineInner {
@@ -2033,9 +2872,15 @@ struct EngineInner {
     early_eof: Option<(String, u32, u64)>,
     sink: Player,
     /// 持有输出流（丢掉它会立即关闭音频端点）
-    _stream: rodio::MixerDeviceSink,
+    _stream: ActiveOutputStream,
     /// 用户选择的输出设备：None = 跟随系统默认
     output_choice: Option<String>,
+    /// 音频输出模式：shared / adaptive / exclusive（settings["audio.outputMode"]）
+    output_mode: OutputMode,
+    /// 当前已挂载曲目的原始采样率（用于按需协商自适应或 WASAPI 独占硬件采样率）
+    current_track_rate: Option<u32>,
+    /// 最近一次为当前输出流请求协商的目标采样率（避免不支持的设备每首歌反复重建）
+    stream_requested_rate: Option<u32>,
     /// 设置里的默认播放音质（settings["quality"]，启动时恢复；换歌取址用它）
     default_quality: Quality,
     /// 播放条上对「当前这首」的临时音质 (track_id, quality)：按曲目 id 绑定，
@@ -2089,6 +2934,7 @@ struct EngineInner {
     sleep_after_track: bool,
     /// 正在播放的流对应的磁盘缓存文件（命令线程经 AudioEngine 句柄读）
     cache_file: Arc<Mutex<Option<PathBuf>>>,
+    stream_cache: ActiveStreamCache,
     /// 播放缓存体积上限（MB，0 = 不限；启动从 settings 恢复，SetCacheLimit 改）
     cache_limit_mb: u64,
     /// 位置冻结看门狗：回调线程死了 / 解码卡住时唯一的破裂信号（见 StallWatch）
@@ -2104,6 +2950,19 @@ struct EngineInner {
     /// 当前这次收听的会话（挂载成功时开始，切歌 / 停止 / 播完时结算落库）。
     /// 听歌统计的「次数 / 时长 / 完播」全部由它记账，见 [`ListenSession`]。
     listen: super::listening::ListenLifecycle,
+}
+
+/// 本地软件混音器感知音量曲线（Stevens 响度幂律 ~1.8 次幂：0% -> 0.0，50% -> ~-10.8 dB，100% -> 1.0）。
+#[inline]
+fn sink_volume_curve(volume: f32) -> f32 {
+    let v = volume.clamp(0.0, 1.0);
+    if v <= 0.0 {
+        0.0
+    } else if v >= 1.0 {
+        1.0
+    } else {
+        v.powf(1.8)
+    }
 }
 
 impl EngineInner {
@@ -2135,6 +2994,11 @@ impl EngineInner {
         } else {
             st.volume.clamp(0.0, 1.0)
         }
+    }
+
+    /// 本地软件混音器使用的感知响度映射音量（保留 `effective_volume` 线性值供 DLNA 0..100 远端映射）。
+    fn effective_sink_volume(&self) -> f32 {
+        sink_volume_curve(self.effective_volume())
     }
 
     /// 从库里重装不喜欢列表的内存镜像。
@@ -2177,6 +3041,160 @@ impl EngineInner {
         st.queue_len = q.len();
     }
 
+    fn open_stream_and_bind(
+        &mut self,
+        choice: Option<&str>,
+        mode: OutputMode,
+        target_rate: Option<u32>,
+    ) -> Result<(ActiveOutputStream, Player), String> {
+        #[cfg(windows)]
+        if mode == OutputMode::Exclusive {
+            if let Some(rate) = target_rate {
+                // 独占模式要求先释放当前端点（尤其是已占用的独占流），避免同设备 AUDCLNT_E_DEVICE_IN_USE
+                self._stream = ActiveOutputStream::Idle;
+                match super::wasapi_exclusive::WasapiExclusiveStream::open(
+                    choice,
+                    rate,
+                    self.tx.clone(),
+                ) {
+                    Ok(mut exclusive) => {
+                        let (new_sink, output) = self.owner.player_channel();
+                        let realtime = RealtimeAudioSource::new(DeviceSource::new(
+                            output,
+                            exclusive.channels(),
+                            exclusive.sample_rate(),
+                        ));
+                        match exclusive.attach_source(Box::new(realtime)) {
+                            Ok(()) => {
+                                log::info!(
+                                    "[device] WASAPI 独占流已就绪：{}Hz / {}ch / {}",
+                                    exclusive.sample_rate(),
+                                    exclusive.channels(),
+                                    exclusive.sample_format().label(),
+                                );
+                                return Ok((ActiveOutputStream::Exclusive(exclusive), new_sink));
+                            }
+                            Err(err) => {
+                                log::warn!(
+                                    "[device] WASAPI 独占流绑定音频源失败（{err}），自动回退共享模式"
+                                );
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        log::warn!("[device] WASAPI 独占打开失败（{err}），自动回退共享模式");
+                    }
+                }
+            }
+        }
+
+        if self._stream.is_exclusive() {
+            self._stream = ActiveOutputStream::Idle;
+        }
+        let preferred_rate = if mode != OutputMode::Shared {
+            target_rate
+        } else {
+            None
+        };
+        let shared = match open_shared_stream(choice, preferred_rate, self.tx.clone()) {
+            Ok(stream) => stream,
+            Err(err) => {
+                // 若此前已释放独占流且指定设备打开失败，尽量保底恢复默认共享流避免悬空 Idle
+                if matches!(self._stream, ActiveOutputStream::Idle) {
+                    if let Ok(fallback) = open_default_stream(self.tx.clone()) {
+                        let (fallback_sink, fallback_out) = self.owner.player_channel();
+                        fallback
+                            .mixer()
+                            .add(RealtimeAudioSource::new(DeviceSource::new(
+                                fallback_out,
+                                fallback.config().channel_count(),
+                                fallback.config().sample_rate(),
+                            )));
+                        fallback_sink.pause();
+                        self._stream = ActiveOutputStream::Shared(fallback);
+                        self.sink = fallback_sink;
+                        self.sink.set_volume(self.effective_sink_volume());
+                    }
+                }
+                return Err(err);
+            }
+        };
+        let (new_sink, output) = self.owner.player_channel();
+        shared
+            .mixer()
+            .add(RealtimeAudioSource::new(DeviceSource::new(
+                output,
+                shared.config().channel_count(),
+                shared.config().sample_rate(),
+            )));
+        Ok((ActiveOutputStream::Shared(shared), new_sink))
+    }
+
+    /// 曲目挂载前按当前输出模式与原始采样率按需切换硬件流（同采样率直接复用）。
+    fn ensure_stream_for_track(&mut self, track_rate: u32) {
+        self.current_track_rate = Some(track_rate);
+        let needs_switch = match self.output_mode {
+            OutputMode::Shared => self._stream.is_exclusive(),
+            OutputMode::Adaptive => {
+                self._stream.is_exclusive()
+                    || (self._stream.sample_rate() != Some(track_rate)
+                        && self.stream_requested_rate != Some(track_rate))
+            }
+            OutputMode::Exclusive => {
+                if cfg!(windows) {
+                    if self._stream.is_exclusive() {
+                        self._stream.sample_rate() != Some(track_rate)
+                            && self.stream_requested_rate != Some(track_rate)
+                    } else {
+                        self.stream_requested_rate != Some(track_rate)
+                    }
+                } else {
+                    self._stream.sample_rate() != Some(track_rate)
+                        && self.stream_requested_rate != Some(track_rate)
+                }
+            }
+        };
+        if !needs_switch {
+            return;
+        }
+        let choice = self.output_choice.clone();
+        match self.open_stream_and_bind(choice.as_deref(), self.output_mode, Some(track_rate)) {
+            Ok((new_stream, new_sink)) => {
+                new_sink.pause();
+                self._stream = new_stream;
+                self.sink = new_sink;
+                self.stream_requested_rate = Some(track_rate);
+            }
+            Err(err) => {
+                log::warn!(
+                    "[device] 按曲目采样率 {track_rate}Hz 重配输出流失败，沿用现有流: {err}"
+                );
+                self.stream_requested_rate = Some(track_rate);
+            }
+        }
+    }
+
+    /// 停止/清空队列/广播或投屏接管时释放独占流回退共享模式，不霸占系统声卡。
+    pub(super) fn release_exclusive_to_shared(&mut self) {
+        if !self._stream.is_exclusive() {
+            return;
+        }
+        let choice = self.output_choice.clone();
+        self.stream_requested_rate = None;
+        match self.open_stream_and_bind(choice.as_deref(), OutputMode::Shared, None) {
+            Ok((new_stream, new_sink)) => {
+                new_sink.pause();
+                self._stream = new_stream;
+                self.sink = new_sink;
+                self.sink.set_volume(self.effective_sink_volume());
+                log::info!("[device] 已释放 WASAPI 独占流并切回共享模式");
+            }
+            Err(err) => {
+                log::warn!("[device] 释放独占流后切回共享模式失败: {err}");
+            }
+        }
+    }
+
     /// 在指定设备上重建输出流 + Sink。`None` = 跟随系统默认设备。
     ///
     /// 重建后当前曲目从原进度无缝续播：重走 load 链路（resolve 走 10 分钟
@@ -2187,30 +3205,6 @@ impl EngineInner {
     /// 的播放态续播，所以掉设备那条必须**先** `finish_pause`（见 pause_for_device_loss）。
     fn rebuild_output(&mut self, choice: Option<&str>) -> Result<(), String> {
         invalidate_preload(self);
-        // 重建出来的流同样要挂错误回调：否则「看门狗重建过的流」又变成哑巴
-        let new_stream = match choice {
-            Some(name) => {
-                let device = cpal::default_host()
-                    .output_devices()
-                    .map_err(|e| e.to_string())?
-                    .find(|d| {
-                        d.description()
-                            .map(|desc| desc.name() == name)
-                            .unwrap_or(false)
-                    })
-                    .ok_or_else(|| format!("找不到输出设备：{name}"))?;
-                rodio::DeviceSinkBuilder::from_device(device)
-                    .map_err(|e| e.to_string())?
-                    .with_error_callback(stream_error_callback(self.tx.clone()))
-                    .open_stream()
-                    .map_err(|e| e.to_string())?
-            }
-            None => open_default_stream(self.tx.clone())?,
-        };
-        let (new_sink, output) = self.owner.player_channel();
-        new_stream.mixer().add(DeviceSource::new(output,
-            new_stream.config().channel_count(), new_stream.config().sample_rate()));
-
         // 迁移前记录当前曲目 / 进度 / 播放态
         let (track, pos_ms, was_playing) = {
             let st = self.state.read().unwrap_or_else(|e| e.into_inner());
@@ -2225,10 +3219,18 @@ impl EngineInner {
             };
             (st.track.clone(), pos, st.status == PlaybackStatus::Playing)
         };
+        let target_rate = if track.is_some() {
+            self.current_track_rate
+        } else {
+            None
+        };
+        let (new_stream, new_sink) =
+            self.open_stream_and_bind(choice, self.output_mode, target_rate)?;
 
         new_sink.pause();
         // 旧流在新流就绪后才丢弃，切换间隙不出声的时间窗最短
         self._stream = new_stream;
+        self.stream_requested_rate = target_rate;
         self.current_device = choice
             .map(|s| s.to_string())
             .or_else(|| {
@@ -2238,9 +3240,12 @@ impl EngineInner {
             })
             .unwrap_or_default();
         self.sink = new_sink;
-        self.sink.set_volume(self.effective_volume());
+        self.sink.set_volume(self.effective_sink_volume());
         // Source-bound playback owns its rate; legacy playback restores Player's rate.
-        let bound = self.owner.current_source_mount().is_some_and(|port| port.is_live());
+        let bound = self
+            .owner
+            .current_source_mount()
+            .is_some_and(|port| port.is_live());
         self.sink.set_speed(if bound { 1.0 } else { self.speed });
         self.current_shared = None;
         self.current_progress = None;
@@ -2271,7 +3276,12 @@ impl EngineInner {
     fn persist_state(&self) {
         let Some(db) = &self.db else { return };
         let st = self.state.read().unwrap_or_else(|e| e.into_inner()).clone();
-        let index = self.queue.lock().unwrap_or_else(|e| e.into_inner()).index.unwrap_or(0);
+        let index = self
+            .queue
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .index
+            .unwrap_or(0);
         let s = PlayState {
             index,
             position_ms: st.position_ms,
@@ -2288,7 +3298,12 @@ impl EngineInner {
     /// 队列整表入库（连带 tracks）+ 播放状态。队列语义变化时调用。
     fn persist_queue(&self) {
         let Some(db) = &self.db else { return };
-        let tracks: Vec<Track> = self.queue.lock().unwrap_or_else(|e| e.into_inner()).tracks.clone();
+        let tracks: Vec<Track> = self
+            .queue
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .tracks
+            .clone();
         if let Err(e) = db.with(|c| store::save_queue(c, &tracks)) {
             log::warn!("[db] 队列入库失败: {e}");
             return;
@@ -2318,7 +3333,8 @@ fn effective_quality_for(inner: &EngineInner, track: &Track) -> Quality {
         default_quality: &inner.default_quality,
         track_quality: &inner.track_quality,
         source_qualities: &inner.source_qualities,
-    }.effective_for(track)
+    }
+    .effective_for(track)
 }
 
 /// settings 中的 play_mode 键值：listLoop / oneLoop / random
@@ -2329,6 +3345,7 @@ fn mode_key(m: PlayMode) -> String {
 // ---------- 倍速 / 音效的 settings 键（读写都只在引擎线程） ----------
 
 pub const SETTING_GAPLESS: &str = "playback.gapless";
+pub const SETTING_OUTPUT_MODE: &str = "audio.outputMode";
 const SETTING_SPEED: &str = "playback.speed";
 const SETTING_FX_EQ: &str = "fx.eq";
 const SETTING_FX_LOUDNORM: &str = "fx.loudnorm";
@@ -2359,9 +3376,14 @@ fn content_pos_ms(inner: &EngineInner) -> u64 {
 /// Source-bound decoders seek in original content time. Only legacy Player
 /// speed still multiplies seek offsets and requires division here.
 fn sink_seek_content(inner: &EngineInner, pos_ms: u64) -> Result<(), rodio::source::SeekError> {
-    let bound = inner.owner.current_source_mount().is_some_and(|port| port.is_live());
+    let bound = inner
+        .owner
+        .current_source_mount()
+        .is_some_and(|port| port.is_live());
     let factor = if bound { 1.0 } else { inner.speed };
-    inner.sink.try_seek(Duration::from_millis(pos_ms).div_f32(factor))
+    inner
+        .sink
+        .try_seek(Duration::from_millis(pos_ms).div_f32(factor))
 }
 
 /// 真正执行暂停（淡出到期 / 无淡出的 Pause 共用）。
@@ -2390,10 +3412,17 @@ fn fire_sleep_timer(inner: &mut EngineInner) {
     inner.sleep_after_track = false;
     log::info!("[sleep] 睡眠定时到点，停止播放");
     let status = inner.owner.snapshot().status;
-    if matches!(status, PlaybackStatus::Playing | PlaybackStatus::Loading | PlaybackStatus::Buffering) {
+    if matches!(
+        status,
+        PlaybackStatus::Playing | PlaybackStatus::Loading | PlaybackStatus::Buffering
+    ) {
         if let Some(remote) = &inner.remote {
             // Some televisions implement Stop but cannot Pause.
-            let command = if remote.connection.device.capabilities.pause { AudioCmd::Pause } else { AudioCmd::Stop };
+            let command = if remote.connection.device.capabilities.pause {
+                AudioCmd::Pause
+            } else {
+                AudioCmd::Stop
+            };
             let _ = dlna_adapter::route(inner, command);
         } else {
             inner.owner.pause_source_for_sleep();
@@ -2421,6 +3450,7 @@ struct EngineDeps {
     queue: Arc<Mutex<Queue>>,
     fx: Arc<AudioFx>,
     cache_file: Arc<Mutex<Option<PathBuf>>>,
+    stream_cache: ActiveStreamCache,
     db: Option<Arc<Database>>,
 }
 
@@ -2456,6 +3486,62 @@ fn open_default_stream(tx: Sender<AudioCmd>) -> Result<rodio::MixerDeviceSink, S
     }
 }
 
+fn open_shared_stream(
+    choice: Option<&str>,
+    preferred_rate: Option<u32>,
+    tx: Sender<AudioCmd>,
+) -> Result<rodio::MixerDeviceSink, String> {
+    let rate_nz = preferred_rate.and_then(rodio::SampleRate::new);
+    match choice {
+        Some(name) => {
+            let find_device = || {
+                cpal::default_host()
+                    .output_devices()
+                    .map_err(|e| e.to_string())?
+                    .find(|d| {
+                        d.description()
+                            .map(|desc| desc.name() == name)
+                            .unwrap_or(false)
+                    })
+                    .ok_or_else(|| format!("找不到输出设备：{name}"))
+            };
+            if let Some(rate) = rate_nz {
+                if let Ok(device) = find_device() {
+                    if let Ok(builder) = rodio::DeviceSinkBuilder::from_device(device) {
+                        if let Ok(stream) = builder
+                            .with_sample_rate(rate)
+                            .with_error_callback(stream_error_callback(tx.clone()))
+                            .open_stream()
+                        {
+                            return Ok(stream);
+                        }
+                    }
+                }
+            }
+            let device = find_device()?;
+            rodio::DeviceSinkBuilder::from_device(device)
+                .map_err(|e| e.to_string())?
+                .with_error_callback(stream_error_callback(tx))
+                .open_stream()
+                .map_err(|e| e.to_string())
+        }
+        None => {
+            if let Some(rate) = rate_nz {
+                if let Ok(builder) = rodio::DeviceSinkBuilder::from_default_device() {
+                    if let Ok(stream) = builder
+                        .with_sample_rate(rate)
+                        .with_error_callback(stream_error_callback(tx.clone()))
+                        .open_stream()
+                    {
+                        return Ok(stream);
+                    }
+                }
+            }
+            open_default_stream(tx)
+        }
+    }
+}
+
 fn run_engine(deps: EngineDeps) {
     let EngineDeps {
         owner,
@@ -2468,6 +3554,7 @@ fn run_engine(deps: EngineDeps) {
         queue,
         fx,
         cache_file,
+        stream_cache,
         db,
     } = deps;
     // MixerDeviceSink / Player 只能在音频线程创建和持有（非 Send）
@@ -2480,13 +3567,21 @@ fn run_engine(deps: EngineDeps) {
                 st.status = PlaybackStatus::Error;
                 st.error = Some(format!("音频输出设备初始化失败: {e}"));
             }
-            let _ = app.emit("playback-state-changed", state.read().unwrap_or_else(|e| e.into_inner()).clone());
+            let _ = app.emit(
+                "playback-state-changed",
+                state.read().unwrap_or_else(|e| e.into_inner()).clone(),
+            );
             return;
         }
     };
     let (sink, output) = owner.player_channel();
-    _stream.mixer().add(DeviceSource::new(output,
-        _stream.config().channel_count(), _stream.config().sample_rate()));
+    _stream
+        .mixer()
+        .add(RealtimeAudioSource::new(DeviceSource::new(
+            output,
+            _stream.config().channel_count(),
+            _stream.config().sample_rate(),
+        )));
     sink.pause();
 
     let listen = super::listening::ListenLifecycle::production(app.clone(), db.clone());
@@ -2507,9 +3602,12 @@ fn run_engine(deps: EngineDeps) {
         eof_queued: false,
         early_eof: None,
         sink,
-        _stream,
+        _stream: ActiveOutputStream::Shared(_stream),
         // None = 跟随系统默认；启动时从 settings 恢复用户上次的选择
         output_choice: None,
+        output_mode: OutputMode::Shared,
+        current_track_rate: None,
+        stream_requested_rate: None,
         // 真正的默认值在下面从 settings 读；这里与 PlaybackStateSnapshot 的默认值对齐
         default_quality: Quality::default(),
         track_quality: None,
@@ -2536,6 +3634,7 @@ fn run_engine(deps: EngineDeps) {
         sleep_deadline: None,
         sleep_after_track: false,
         cache_file,
+        stream_cache,
         // 真正的值从 settings 恢复；这里与 cache::DEFAULT_AUDIO_CACHE_LIMIT_MB 对齐
         cache_limit_mb: crate::cache::DEFAULT_AUDIO_CACHE_LIMIT_MB,
         watch: StallWatch::default(),
@@ -2571,7 +3670,8 @@ fn run_engine(deps: EngineDeps) {
     }
     // 恢复设置里的默认播放音质（settings["quality"]：128 / 320 / flac）
     if let Some(db) = &inner.db {
-        if let Ok(saved) = db.with(|c| store::get_setting(c, crate::settings_keys::SETTING_QUALITY)) {
+        if let Ok(saved) = db.with(|c| store::get_setting(c, crate::settings_keys::SETTING_QUALITY))
+        {
             if let Some(q) = saved.as_deref().and_then(parse_quality) {
                 inner.default_quality = q.clone();
                 inner.mutate(|st| st.quality = q);
@@ -2587,6 +3687,11 @@ fn run_engine(deps: EngineDeps) {
         // Materialize the default as well, so settings readers observe false.
         if load(SETTING_GAPLESS).is_none() {
             let _ = db.with(|c| store::set_setting(c, SETTING_GAPLESS, "false"));
+        }
+        if let Some(raw) = load(SETTING_OUTPUT_MODE) {
+            if let Some(mode) = OutputMode::parse(&raw) {
+                inner.output_mode = mode;
+            }
         }
         if let Err(error) = inner.owner.restore_pitch_setting(db) {
             log::warn!("[fx] 升降调设置恢复失败，沿用原调: {error}");
@@ -2654,14 +3759,18 @@ fn run_engine(deps: EngineDeps) {
         };
 
         let dislikes = &inner.dislikes;
-        match rx.recv_timeout_skipping(timeout, &mut inner.load_gen, |track| dislikes.matches(track)) {
+        match rx.recv_timeout_skipping(timeout, &mut inner.load_gen, |track| {
+            dislikes.matches(track)
+        }) {
             Ok(AudioDelivery::Command(cmd)) => {
                 if handle_cmd(&mut inner, cmd) {
                     return;
                 }
             }
             Ok(AudioDelivery::NativeSpeedSetting(setting)) => {
-                if handle_cmd(&mut inner, AudioCmd::NativeSpeedSetting(setting)) { return; }
+                if handle_cmd(&mut inner, AudioCmd::NativeSpeedSetting(setting)) {
+                    return;
+                }
             }
             Ok(delivery @ AudioDelivery::SourceSpeedSetting(_)) => {
                 // Persistence only. Never reapply Player speed, seek or a later snapshot.
@@ -2679,10 +3788,18 @@ fn run_engine(deps: EngineDeps) {
                     inner.stall_retry = 0;
                     inner.watch.clear();
                 }
-                load_queue_track_for_generation(&mut inner, request.track, request.autoplay, request.start_ms, request.gen);
+                load_queue_track_for_generation(
+                    &mut inner,
+                    request.track,
+                    request.autoplay,
+                    request.start_ms,
+                    request.gen,
+                );
             }
             Ok(AudioDelivery::Playback(plan)) => handle_committed_queue(&mut inner, *plan),
-            Ok(AudioDelivery::ManualPlayback(plan)) => handle_committed_playback(&mut inner, *plan, false),
+            Ok(AudioDelivery::ManualPlayback(plan)) => {
+                handle_committed_playback(&mut inner, *plan, false)
+            }
             Ok(AudioDelivery::NavigationPlayback(plan)) => {
                 inner.settle_listen(false, true);
                 handle_committed_playback_kind(&mut inner, *plan, false, false);
@@ -2712,7 +3829,9 @@ fn run_engine(deps: EngineDeps) {
             dlna_adapter::tick(&mut inner);
         } else {
             check_output_device(&mut inner, &mut last_device_check);
-            if playing { playing_cycle(&mut inner, &mut last_publish); }
+            if playing {
+                playing_cycle(&mut inner, &mut last_publish);
+            }
         }
 
         // 只有「此刻确实在播」才该看到位置推进。其余状态（暂停 / 缓冲 / 加载中 /
@@ -3020,13 +4139,23 @@ fn recover_early_eof(inner: &mut EngineInner) -> bool {
     if !ended_too_early(pos_ms, duration_ms, stream_failed) {
         return false;
     }
-    let Some(track) = inner.queue.lock().unwrap_or_else(|e| e.into_inner()).current().cloned() else {
+    let Some(track) = inner
+        .queue
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .current()
+        .cloned()
+    else {
         return false;
     };
     let key = format!("{}:{}", track.platform.as_str(), track.id);
     // 同一首、且这次断点没比上次往后推进 10s 以上 → 沿用计数；否则是新断点，重新给额度
     let attempts = match &inner.early_eof {
-        Some((k, n, last_pos)) if *k == key && pos_ms <= last_pos.saturating_add(EARLY_EOF_GAP_MS) => *n,
+        Some((k, n, last_pos))
+            if *k == key && pos_ms <= last_pos.saturating_add(EARLY_EOF_GAP_MS) =>
+        {
+            *n
+        }
         _ => 0,
     };
     if attempts >= EARLY_EOF_RETRY_LIMIT {
@@ -3128,7 +4257,10 @@ fn handle_committed_playback(inner: &mut EngineInner, plan: PlaybackCommitPlan, 
 }
 
 fn handle_committed_playback_kind(
-    inner: &mut EngineInner, plan: PlaybackCommitPlan, reset_queue: bool, selected: bool,
+    inner: &mut EngineInner,
+    plan: PlaybackCommitPlan,
+    reset_queue: bool,
+    selected: bool,
 ) {
     invalidate_preload(inner);
     if reset_queue {
@@ -3144,19 +4276,28 @@ fn handle_committed_playback_kind(
     // Gate has already moved the real queue/snapshot. All effects and retired drops are outside it.
     inner.play_target = plan.target.clone();
     inner.play_mount = plan.port.clone();
-    let _ = inner.app.emit("queue-changed", serde_json::json!({
-        "tracks": plan.queue.tracks,
-        "index": plan.queue.index.map(|index| index as u32),
-    }));
+    let _ = inner.app.emit(
+        "queue-changed",
+        serde_json::json!({
+            "tracks": plan.queue.tracks,
+            "index": plan.queue.index.map(|index| index as u32),
+        }),
+    );
     inner.publish();
     plan.dispatch_load(|plan| {
         if let Some(track) = plan.track {
             if selected {
                 inner.failed_tracks.remove(&track.id);
             }
-            let resume = inner.route_resume.take().filter(|(generation, _, _)| plan.target.as_ref()
-                .is_some_and(|target| target.generation == *generation));
-            let (start_ms, autoplay) = resume.map_or((plan.start_ms, plan.autoplay), |(_, position, autoplay)| (position, autoplay));
+            let resume = inner.route_resume.take().filter(|(generation, _, _)| {
+                plan.target
+                    .as_ref()
+                    .is_some_and(|target| target.generation == *generation)
+            });
+            let (start_ms, autoplay) = resume
+                .map_or((plan.start_ms, plan.autoplay), |(_, position, autoplay)| {
+                    (position, autoplay)
+                });
             load_queue_track_for_generation(inner, track, autoplay, start_ms, plan.load_gen);
         } else {
             inner.settle_listen(false, true);
@@ -3167,6 +4308,12 @@ fn handle_committed_playback_kind(
             inner.fx.clear_fade();
             inner.fx.set_static_gain(1.0);
             *inner.cache_file.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            let previous_stream = inner
+                .stream_cache
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .take();
+            drop(previous_stream);
         }
     });
     inner.persist_queue();
@@ -3175,12 +4322,19 @@ fn handle_committed_playback_kind(
 fn handle_cmd(inner: &mut EngineInner, cmd: AudioCmd) -> bool {
     let cmd = match cmd {
         AudioCmd::BroadcastPlayback { request, reply } => {
-            if reply.is_closed() { return false; }
+            if reply.is_closed() {
+                return false;
+            }
             let _handover = crate::broadcast::lock_playback_handover();
             let result = if request.is_current() {
                 inner.pause_deadline = None;
                 inner.fx.clear_fade();
                 finish_pause(inner);
+                if inner._stream.is_exclusive() {
+                    inner.release_exclusive_to_shared();
+                    inner.current_shared = None;
+                    inner.current_progress = None;
+                }
                 crate::broadcast::apply_playback(request, &inner.app, &inner.fx)
             } else {
                 Err("broadcast_playback_cancelled".into())
@@ -3194,7 +4348,9 @@ fn handle_cmd(inner: &mut EngineInner, cmd: AudioCmd) -> bool {
     if matches!(&cmd, AudioCmd::Play) {
         crate::broadcast::stop_live(Some(&inner.app));
     }
-    let Some(cmd) = dlna_adapter::route(inner, cmd) else { return false; };
+    let Some(cmd) = dlna_adapter::route(inner, cmd) else {
+        return false;
+    };
     sync_gapless_transition(inner);
     // 作废预载：凡可能改变「下一首是谁」或「它的音质」的命令都要重选目标。
     // 刻意不在名单里的两条：
@@ -3202,29 +4358,71 @@ fn handle_cmd(inner: &mut EngineInner, cmd: AudioCmd) -> bool {
     //   取链参数，作废它只会白丢一次已取好的地址（随机模式下还要重掷一次骰子，
     //   等于「拖了下进度条，下一首就换成别的歌」）。
     // - 暂停不在这里，但 `finish_pause` 会主动作废：暂停期间不该继续预取带宽。
-    if matches!(&cmd,
-        AudioCmd::Play | AudioCmd::Pause | AudioCmd::Stop
-        | AudioCmd::SetQueue { .. } | AudioCmd::PlayTrack(_) | AudioCmd::PlayAt(_)
-        | AudioCmd::Next | AudioCmd::Previous | AudioCmd::SetPlayMode(_)
-        | AudioCmd::ClearQueue | AudioCmd::AddNext(_) | AudioCmd::Append(_)
-        | AudioCmd::RemoveAt(_) | AudioCmd::RemoveIndices(_) | AudioCmd::MoveItem { .. }
-        | AudioCmd::ClearAfter | AudioCmd::DeduplicateQueue | AudioCmd::RestoreSession { .. }
-        | AudioCmd::SetOutputDevice { .. } | AudioCmd::SetDefaultQuality { .. }
-        | AudioCmd::SetTrackQuality { .. }
-        | AudioCmd::SetSleepTimer { .. } | AudioCmd::SetGapless(_)
-        | AudioCmd::ReloadDislikes | AudioCmd::SetCacheDir(_) | AudioCmd::Shutdown
+    if matches!(
+        &cmd,
+        AudioCmd::Play
+            | AudioCmd::Pause
+            | AudioCmd::Stop
+            | AudioCmd::SetQueue { .. }
+            | AudioCmd::PlayTrack(_)
+            | AudioCmd::PlayAt(_)
+            | AudioCmd::Next
+            | AudioCmd::Previous
+            | AudioCmd::SetPlayMode(_)
+            | AudioCmd::ClearQueue
+            | AudioCmd::AddNext(_)
+            | AudioCmd::Append(_)
+            | AudioCmd::RemoveAt(_)
+            | AudioCmd::RemoveIndices(_)
+            | AudioCmd::MoveItem { .. }
+            | AudioCmd::ClearAfter
+            | AudioCmd::DeduplicateQueue
+            | AudioCmd::RestoreSession { .. }
+            | AudioCmd::SetOutputDevice { .. }
+            | AudioCmd::SetOutputMode { .. }
+            | AudioCmd::SetDefaultQuality { .. }
+            | AudioCmd::SetTrackQuality { .. }
+            | AudioCmd::SetSleepTimer { .. }
+            | AudioCmd::SetGapless(_)
+            | AudioCmd::ReloadDislikes
+            | AudioCmd::SetCacheDir(_)
+            | AudioCmd::Shutdown
     ) {
         invalidate_preload(inner);
     }
-    if matches!(&cmd, AudioCmd::Stop | AudioCmd::ClearQueue | AudioCmd::SetQueue { .. }) {
+    if matches!(
+        &cmd,
+        AudioCmd::Stop | AudioCmd::ClearQueue | AudioCmd::SetQueue { .. }
+    ) {
         inner.owner.discard_restored_load();
         inner.load_gen = inner.load_gen.wrapping_add(1);
     }
     match cmd {
         AudioCmd::BroadcastPlayback { .. } => unreachable!(),
-        AudioCmd::DlnaConnect { .. } | AudioCmd::DlnaDisconnect { .. } | AudioCmd::DlnaDisconnected(_)
-        | AudioCmd::DlnaLoaded(_) | AudioCmd::DlnaPoll(_) | AudioCmd::DlnaAction(_)
-        | AudioCmd::DlnaBoundPause { .. } | AudioCmd::DlnaBoundSeek { .. } => unreachable!("DLNA adapter handles its commands"),
+        AudioCmd::StreamCacheComplete(stream) => {
+            if inner.current_shared.as_ref().is_some_and(|current| Arc::ptr_eq(current, &stream)) {
+                let changed = {
+                    let mut state = inner.state.write().unwrap_or_else(|error| error.into_inner());
+                    if state.stream_cache_complete == Some(false) && state.cast.is_none() {
+                        state.stream_cache_complete = Some(true);
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if changed {
+                    inner.publish();
+                }
+            }
+        }
+        AudioCmd::DlnaConnect { .. }
+        | AudioCmd::DlnaDisconnect { .. }
+        | AudioCmd::DlnaDisconnected(_)
+        | AudioCmd::DlnaLoaded(_)
+        | AudioCmd::DlnaPoll(_)
+        | AudioCmd::DlnaAction(_)
+        | AudioCmd::DlnaBoundPause { .. }
+        | AudioCmd::DlnaBoundSeek { .. } => unreachable!("DLNA adapter handles its commands"),
         // Source lifecycle semantics are consumed by the same production inbox.
         AudioCmd::SourceFinished(_) | AudioCmd::ResumeRestored(_) => {}
         AudioCmd::StampedRestore { reply, .. } => {
@@ -3232,25 +4430,48 @@ fn handle_cmd(inner: &mut EngineInner, cmd: AudioCmd) -> bool {
         }
         AudioCmd::AppendIfCurrent { reply, .. } => {
             // The real conditional edit is consumed by the inbox, not replayed as a legacy append.
-            let queue_revision = inner.queue.lock().unwrap_or_else(|e| e.into_inner()).revision();
-            let _ = reply.send(QueueAppendReply { applied: false, queue_revision });
+            let queue_revision = inner
+                .queue
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .revision();
+            let _ = reply.send(QueueAppendReply {
+                applied: false,
+                queue_revision,
+            });
         }
-        AudioCmd::QueuedSetQueue { reply, .. } | AudioCmd::QueuedPlayAt { reply, .. }
-            | AudioCmd::QueuedNext { reply, .. } | AudioCmd::QueuedPrevious { reply, .. }
-            | AudioCmd::QueuedPlayTrack { reply, .. } => {
+        AudioCmd::QueuedSetQueue { reply, .. }
+        | AudioCmd::QueuedPlayAt { reply, .. }
+        | AudioCmd::QueuedNext { reply, .. }
+        | AudioCmd::QueuedPrevious { reply, .. }
+        | AudioCmd::QueuedPlayTrack { reply, .. } => {
             // Ticketed commands are consumed by the production inbox, never reinterpreted here.
             let _ = reply.send(QueueCommitReply::rejected());
         }
         cmd @ AudioCmd::LoadReady { preload: true, .. } => {
+            if inner.output_mode != OutputMode::Shared {
+                if let AudioCmd::LoadReady { decoder, .. } = &cmd {
+                    let next_rate = decoder.sample_rate().get();
+                    if inner._stream.sample_rate() != Some(next_rate) {
+                        invalidate_preload(inner);
+                        inner.preload.retries = PRELOAD_RETRY_LIMIT;
+                        return false;
+                    }
+                }
+            }
             let app = &inner.app;
             let _ = inner.owner.append_preloaded(
-                cmd, &mut inner.preload,
+                cmd,
+                &mut inner.preload,
                 PreloadFlags {
-                    gapless: inner.gapless, sleep_after_track: inner.sleep_after_track,
+                    gapless: inner.gapless,
+                    sleep_after_track: inner.sleep_after_track,
                     auto_next: inner.auto_next,
                 },
                 PreloadRender {
-                    player: &inner.sink, fx: &inner.fx, epoch: inner.epoch,
+                    player: &inner.sink,
+                    fx: &inner.fx,
+                    epoch: inner.epoch,
                 },
                 || Some(crate::audio::SpectrumTap::new(Some(app.clone()))),
             );
@@ -3301,11 +4522,24 @@ fn handle_cmd(inner: &mut EngineInner, cmd: AudioCmd) -> bool {
             // Error 态下 sink 是空的，裸 sink.play() 是空操作 → 播放键失效。
             // 改为重载当前队列曲目（autoplay=true）：成功即从原进度续播，再失败
             // 走 LoadFailed 的自动跳过链。用户按播放 = 明确意图，重开自动切歌熔断。
-            let reload = inner.state.read().unwrap_or_else(|e| e.into_inner()).status == PlaybackStatus::Error;
+            let status = inner.state.read().unwrap_or_else(|e| e.into_inner()).status;
+            let reload = status == PlaybackStatus::Error
+                || (status == PlaybackStatus::Paused
+                    && inner.sink.empty()
+                    && inner.current_progress.is_none());
             if reload {
-                let track = inner.queue.lock().unwrap_or_else(|e| e.into_inner()).current().cloned();
+                let track = inner
+                    .queue
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .current()
+                    .cloned();
                 if let Some(track) = track {
-                    let pos = inner.state.read().unwrap_or_else(|e| e.into_inner()).position_ms;
+                    let pos = inner
+                        .state
+                        .read()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .position_ms;
                     inner.auto_next = true;
                     inner.fail_streak = 0;
                     inner.stall_retry = 0;
@@ -3327,10 +4561,19 @@ fn handle_cmd(inner: &mut EngineInner, cmd: AudioCmd) -> bool {
                 let source_mounts = inner.owner.source_mounts.clone();
                 inner.mutate(|st| {
                     let mounts = source_mounts.lock().unwrap_or_else(|e| e.into_inner());
-                    let source_paused = mounts.current.iter().chain(mounts.reserved.iter()).any(|port|
-                        port.is_live() && port.is_paused()
-                            && st.track_id.as_deref() == Some(port.stamp().target.id.as_str())
-                            && st.source_id.as_ref().map(|source| source.as_str()) == Some(port.stamp().target.platform.as_str()));
+                    let source_paused =
+                        mounts
+                            .current
+                            .iter()
+                            .chain(mounts.reserved.iter())
+                            .any(|port| {
+                                port.is_live()
+                                    && port.is_paused()
+                                    && st.track_id.as_deref()
+                                        == Some(port.stamp().target.id.as_str())
+                                    && st.source_id.as_ref().map(|source| source.as_str())
+                                        == Some(port.stamp().target.platform.as_str())
+                            });
                     if st.status == PlaybackStatus::Paused && !source_paused {
                         st.status = PlaybackStatus::Playing;
                     }
@@ -3346,7 +4589,8 @@ fn handle_cmd(inner: &mut EngineInner, cmd: AudioCmd) -> bool {
             // 淡出已在途时再次 Pause = 用户坚持，直接暂停。
             let fading = inner.pause_deadline.is_none()
                 && inner.fx.fade_enabled()
-                && inner.state.read().unwrap_or_else(|e| e.into_inner()).status == PlaybackStatus::Playing;
+                && inner.state.read().unwrap_or_else(|e| e.into_inner()).status
+                    == PlaybackStatus::Playing;
             if fading {
                 let dur = inner.fx.fade_duration_ms();
                 inner.fx.begin_fade_out(epoch_ms(inner));
@@ -3362,11 +4606,20 @@ fn handle_cmd(inner: &mut EngineInner, cmd: AudioCmd) -> bool {
             inner.sink.clear();
             inner.current_shared = None;
             inner.current_progress = None;
+            inner.current_track_rate = None;
+            inner.stream_requested_rate = None;
             inner.pause_deadline = None;
             inner.fx.clear_fade();
             // 没歌在播了，静态增益回中性（下次挂载时再按曲目设）
             inner.fx.set_static_gain(1.0);
             *inner.cache_file.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            let previous_stream = inner
+                .stream_cache
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .take();
+            drop(previous_stream);
+            inner.release_exclusive_to_shared();
             inner.mutate(|st| {
                 st.status = PlaybackStatus::Stopped;
                 st.position_ms = 0;
@@ -3414,7 +4667,9 @@ fn handle_cmd(inner: &mut EngineInner, cmd: AudioCmd) -> bool {
         AudioCmd::SetVolume(v) => {
             let v = v.clamp(0.0, 1.0);
             let muted = inner.state.read().unwrap_or_else(|e| e.into_inner()).muted;
-            inner.sink.set_volume(if muted { 0.0 } else { v });
+            inner
+                .sink
+                .set_volume(if muted { 0.0 } else { sink_volume_curve(v) });
             if !muted {
                 inner.volume_before_mute = v;
             }
@@ -3429,7 +4684,7 @@ fn handle_cmd(inner: &mut EngineInner, cmd: AudioCmd) -> bool {
             } else {
                 inner
                     .sink
-                    .set_volume(inner.volume_before_mute.clamp(0.01, 1.0));
+                    .set_volume(sink_volume_curve(inner.volume_before_mute.clamp(0.01, 1.0)));
             }
             inner.mutate(|st| st.muted = m);
             inner.persist_state();
@@ -3461,7 +4716,9 @@ fn handle_cmd(inner: &mut EngineInner, cmd: AudioCmd) -> bool {
             // 不碰 track_quality（那是「这首单独指定音质」，与队列无关）。
             let track = {
                 let mut q = inner.queue.lock().unwrap_or_else(|e| e.into_inner());
-                let Some(i) = q.append_or_find(*track) else { return false; };
+                let Some(i) = q.append_or_find(*track) else {
+                    return false;
+                };
                 q.commit_index(i);
                 q.current().cloned()
             };
@@ -3514,10 +4771,19 @@ fn handle_cmd(inner: &mut EngineInner, cmd: AudioCmd) -> bool {
             inner.sink.clear();
             inner.current_shared = None;
             inner.current_progress = None;
+            inner.current_track_rate = None;
+            inner.stream_requested_rate = None;
             inner.pause_deadline = None;
             inner.fx.clear_fade();
             inner.fx.set_static_gain(1.0);
             *inner.cache_file.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            let previous_stream = inner
+                .stream_cache
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .take();
+            drop(previous_stream);
+            inner.release_exclusive_to_shared();
             {
                 let mut q = inner.queue.lock().unwrap_or_else(|e| e.into_inner());
                 q.set(Vec::new(), 0);
@@ -3533,14 +4799,22 @@ fn handle_cmd(inner: &mut EngineInner, cmd: AudioCmd) -> bool {
             inner.persist_queue();
         }
         AudioCmd::AddNext(track) => {
-            inner.queue.lock().unwrap_or_else(|e| e.into_inner()).insert_next(*track);
+            inner
+                .queue
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert_next(*track);
             inner.sync_queue_to_snapshot();
             inner.queue_emit();
             inner.persist_queue();
         }
         AudioCmd::Append(tracks) => {
             if !tracks.is_empty() {
-                inner.queue.lock().unwrap_or_else(|e| e.into_inner()).append(tracks);
+                inner
+                    .queue
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .append(tracks);
                 inner.sync_queue_to_snapshot();
                 inner.queue_emit();
                 inner.persist_queue();
@@ -3559,7 +4833,11 @@ fn handle_cmd(inner: &mut EngineInner, cmd: AudioCmd) -> bool {
             }
         }
         AudioCmd::DeduplicateQueue => {
-            let removed = inner.queue.lock().unwrap_or_else(|e| e.into_inner()).deduplicate();
+            let removed = inner
+                .queue
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .deduplicate();
             if removed > 0 {
                 inner.sync_queue_to_snapshot();
                 inner.queue_emit();
@@ -3567,7 +4845,11 @@ fn handle_cmd(inner: &mut EngineInner, cmd: AudioCmd) -> bool {
             }
         }
         AudioCmd::MoveItem { from, to } => {
-            let moved = inner.queue.lock().unwrap_or_else(|e| e.into_inner()).move_item(from, to);
+            let moved = inner
+                .queue
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .move_item(from, to);
             if moved {
                 inner.sync_queue_to_snapshot();
                 inner.queue_emit();
@@ -3575,7 +4857,11 @@ fn handle_cmd(inner: &mut EngineInner, cmd: AudioCmd) -> bool {
             }
         }
         AudioCmd::ClearAfter => {
-            let removed = inner.queue.lock().unwrap_or_else(|e| e.into_inner()).clear_after_current();
+            let removed = inner
+                .queue
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clear_after_current();
             if removed > 0 {
                 inner.sync_queue_to_snapshot();
                 inner.queue_emit();
@@ -3605,8 +4891,13 @@ fn handle_cmd(inner: &mut EngineInner, cmd: AudioCmd) -> bool {
                 st.quality = quality;
                 st.error = None;
             });
-            inner.sink.set_volume(inner.effective_volume());
-            let track = inner.queue.lock().unwrap_or_else(|e| e.into_inner()).current().cloned();
+            inner.sink.set_volume(inner.effective_sink_volume());
+            let track = inner
+                .queue
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .current()
+                .cloned();
             if let Some(track) = track {
                 // 暂停态加载并定位到上次进度；用户点播放即续播
                 load_queue_track(inner, track, false, position_ms);
@@ -3636,6 +4927,29 @@ fn handle_cmd(inner: &mut EngineInner, cmd: AudioCmd) -> bool {
                 inner.mutate(|st| st.error = Some(format!("切换输出设备失败: {e}")));
             }
         }
+        AudioCmd::SetOutputMode { mode } => {
+            if let Some(db) = &inner.db {
+                if let Err(e) =
+                    db.with(|c| store::set_setting(c, SETTING_OUTPUT_MODE, mode.as_str()))
+                {
+                    log::warn!("[db] 音频输出模式入库失败: {e}");
+                }
+            }
+            if inner.output_mode == mode {
+                return false;
+            }
+            inner.output_mode = mode;
+            inner.stream_requested_rate = None;
+            if inner.remote.is_none()
+                && (inner.current_track_rate.is_some() || inner._stream.is_exclusive())
+            {
+                let choice = inner.output_choice.clone();
+                if let Err(e) = inner.rebuild_output(choice.as_deref()) {
+                    log::warn!("[device] 切换音频输出模式失败: {e}");
+                    inner.mutate(|st| st.error = Some(format!("切换音频输出模式失败: {e}")));
+                }
+            }
+        }
         AudioCmd::SetDefaultQuality { quality } => {
             // 默认音质（设置页）：写 settings 以便重启保持，并对当前这首立即生效
             if let Some(db) = &inner.db {
@@ -3645,13 +4959,17 @@ fn handle_cmd(inner: &mut EngineInner, cmd: AudioCmd) -> bool {
                         crate::settings_keys::SETTING_QUALITY,
                         &quality_key(&quality),
                     )
-                })
-                {
+                }) {
                     log::warn!("[db] 默认音质入库失败: {e}");
                 }
             }
             inner.default_quality = quality;
-            let current = inner.queue.lock().unwrap_or_else(|e| e.into_inner()).current().cloned();
+            let current = inner
+                .queue
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .current()
+                .cloned();
             if inner.track_quality.is_none() {
                 if let Some(track) = current {
                     let (autoplay, pos) = playback_resume_point(inner);
@@ -3662,7 +4980,12 @@ fn handle_cmd(inner: &mut EngineInner, cmd: AudioCmd) -> bool {
         }
         AudioCmd::SetTrackQuality { quality } => {
             // 只针对当前这首（播放条入口）：按曲目 id 绑定，换歌自动回到默认，不写 settings
-            let current = inner.queue.lock().unwrap_or_else(|e| e.into_inner()).current().cloned();
+            let current = inner
+                .queue
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .current()
+                .cloned();
             if let Some(track) = current {
                 let (autoplay, pos) = playback_resume_point(inner);
                 inner.track_quality = Some((track.id.clone(), quality));
@@ -3676,16 +4999,23 @@ fn handle_cmd(inner: &mut EngineInner, cmd: AudioCmd) -> bool {
         }
         AudioCmd::SourceSpeedSetting(setting) => {
             // Defensive direct dispatch shares the same bound-only executor.
-            if let Err(error) = AudioDelivery::SourceSpeedSetting(setting).persist_speed(inner.db.as_deref()) {
+            if let Err(error) =
+                AudioDelivery::SourceSpeedSetting(setting).persist_speed(inner.db.as_deref())
+            {
                 log::warn!("[db] source speed persistence failed: {error}");
             }
         }
         AudioCmd::NativeSpeedSetting(setting) => {
             // Admission only: State is released before Player/decoder or SQLite IO.
             // A superseded packet never borrows a newer snapshot's value or receipt.
-            if !setting.qualifies() { return false; }
+            if !setting.qualifies() {
+                return false;
+            }
             let v = setting.speed();
-            let bound = inner.owner.current_source_mount().is_some_and(|port| port.is_live());
+            let bound = inner
+                .owner
+                .current_source_mount()
+                .is_some_and(|port| port.is_live());
             let pos = content_pos_ms(inner);
             inner.speed = v;
             inner.sink.set_speed(if bound { 1.0 } else { v });
@@ -3696,7 +5026,9 @@ fn handle_cmd(inner: &mut EngineInner, cmd: AudioCmd) -> bool {
                 }
             }
             // Requalify after any decoder work and after the DB mutex wait.
-            if let Err(e) = AudioDelivery::NativeSpeedSetting(setting).persist_speed(inner.db.as_deref()) {
+            if let Err(e) =
+                AudioDelivery::NativeSpeedSetting(setting).persist_speed(inner.db.as_deref())
+            {
                 log::warn!("[db] 倍速入库失败: {e}");
             }
         }
@@ -3708,12 +5040,17 @@ fn handle_cmd(inner: &mut EngineInner, cmd: AudioCmd) -> bool {
             remaining_ms,
             after_track,
         } => {
-            let remaining_ms = if after_track { None } else {
+            let remaining_ms = if after_track {
+                None
+            } else {
                 remaining_ms.map(|ms| ms.clamp(1, 720 * 60_000))
             };
             let end_at = remaining_ms.map(|ms| {
-                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default().as_millis() as u64 + ms
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis() as u64
+                    + ms
             });
             inner.sleep_deadline =
                 remaining_ms.map(|ms| std::time::Instant::now() + Duration::from_millis(ms.max(1)));
@@ -3725,12 +5062,12 @@ fn handle_cmd(inner: &mut EngineInner, cmd: AudioCmd) -> bool {
             });
             inner.persist_state();
         }
-        AudioCmd::SetPitch(request) => {
-            match request.apply(inner.db.as_deref()) {
-                Ok(semitones) => { let _ = inner.app.emit("pitch-changed", semitones); }
-                Err(error) => log::warn!("[fx] 升降调设置保存失败: {error}"),
+        AudioCmd::SetPitch(request) => match request.apply(inner.db.as_deref()) {
+            Ok(semitones) => {
+                let _ = inner.app.emit("pitch-changed", semitones);
             }
-        }
+            Err(error) => log::warn!("[fx] 升降调设置保存失败: {error}"),
+        },
         AudioCmd::SetEq(params) => {
             inner.fx.set_eq(params);
             if let Some(db) = &inner.db {
@@ -3793,7 +5130,12 @@ fn handle_cmd(inner: &mut EngineInner, cmd: AudioCmd) -> bool {
             // 预载失败立刻作废槽位并记一次重试：下一圈预热会重新选目标
             // （随机模式重新掷骰），不必再死等到曲末才由 advance() 现场取链。
             // 次数上限见 PRELOAD_RETRY_LIMIT —— 连续失败时不再反复拉流。
-            if inner.preload.slot.as_ref().is_some_and(|slot| slot.gen == gen) {
+            if inner
+                .preload
+                .slot
+                .as_ref()
+                .is_some_and(|slot| slot.gen == gen)
+            {
                 inner.preload.slot = None;
                 inner.preload.gen = inner.preload.gen.wrapping_add(1);
                 inner.preload.retries = inner.preload.retries.saturating_add(1);
@@ -3880,9 +5222,8 @@ fn handle_cmd(inner: &mut EngineInner, cmd: AudioCmd) -> bool {
                         if inner.fail_streak >= FAIL_STREAK_LIMIT {
                             inner.auto_next = false;
                             inner.fail_streak = 0;
-                            let notice = format!(
-                                "连续{FAIL_STREAK_LIMIT}首播放失败，已停止自动切歌"
-                            );
+                            let notice =
+                                format!("连续{FAIL_STREAK_LIMIT}首播放失败，已停止自动切歌");
                             log::warn!("[queue] {notice}");
                             inner.mutate(|st| st.error = Some(notice.clone()));
                             // 自动切歌多发生在后台，应用内错误条看不到，走系统通知告知
@@ -3912,7 +5253,12 @@ fn handle_cmd(inner: &mut EngineInner, cmd: AudioCmd) -> bool {
                     log::debug!("[queue] 弱网重试时当前曲已变，丢弃 track={track_id}");
                 } else {
                     // 先出借用再play_queue_track（它要&mut inner）
-                    let track = inner.queue.lock().unwrap_or_else(|e| e.into_inner()).current().cloned();
+                    let track = inner
+                        .queue
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .current()
+                        .cloned();
                     if let Some(track) = track {
                         log::debug!("[queue] 弱网重试：{track_id}");
                         play_queue_track(inner, track);
@@ -3934,7 +5280,12 @@ fn handle_cmd(inner: &mut EngineInner, cmd: AudioCmd) -> bool {
                 inner.mutate(|st| {
                     st.error = None;
                 });
-                let track = inner.queue.lock().unwrap_or_else(|e| e.into_inner()).current().cloned();
+                let track = inner
+                    .queue
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .current()
+                    .cloned();
                 if let Some(track) = track {
                     log::debug!("[queue] 网络已恢复，重新播放当前曲 {}", track.id);
                     play_queue_track(inner, track);
@@ -3982,26 +5333,40 @@ fn playback_resume_point(inner: &EngineInner) -> (bool, u64) {
 
 fn handle_source_failure(inner: &mut EngineInner, input: SourceFailureInput) {
     let mut context = SourceRecoveryContext {
-        auto_next: inner.auto_next, fail_streak: inner.fail_streak,
+        auto_next: inner.auto_next,
+        fail_streak: inner.fail_streak,
         failed_tracks: std::mem::take(&mut inner.failed_tracks),
     };
-    let applied = inner.owner.apply_source_failure(input, &mut context, &mut inner.load_gen);
+    let applied = inner
+        .owner
+        .apply_source_failure(input, &mut context, &mut inner.load_gen);
     inner.auto_next = context.auto_next;
     inner.fail_streak = context.fail_streak;
     inner.failed_tracks = context.failed_tracks;
-    let Some(mut applied) = applied else { return; };
-    let _ = inner.app.emit("audio-error", serde_json::json!({
-        "trackId": applied.input.track_id,
-        "kind": applied.input.kind,
-        "message": applied.input.message,
-        "stalled": applied.input.stalled,
-    }));
-    log::error!("[queue] 曲目 {} 播放失败: {}", applied.input.track_id, applied.input.message);
+    let Some(mut applied) = applied else {
+        return;
+    };
+    let _ = inner.app.emit(
+        "audio-error",
+        serde_json::json!({
+            "trackId": applied.input.track_id,
+            "kind": applied.input.kind,
+            "message": applied.input.message,
+            "stalled": applied.input.stalled,
+        }),
+    );
+    log::error!(
+        "[queue] 曲目 {} 播放失败: {}",
+        applied.input.track_id,
+        applied.input.message
+    );
     // Loading is published with the real effective quality below, just as in the actor loader.
     if matches!(&applied.effect, SourceFailureEffect::Advance { .. }) {
         applied.updates.pop();
     }
-    for snapshot in &applied.updates { inner.publish_snapshot(snapshot); }
+    for snapshot in &applied.updates {
+        inner.publish_snapshot(snapshot);
+    }
     match applied.effect {
         SourceFailureEffect::Error => {}
         SourceFailureEffect::Retry => schedule_stalled_retry(inner, &applied.input.track_id),
@@ -4010,7 +5375,11 @@ fn handle_source_failure(inner: &mut EngineInner, input: SourceFailureInput) {
             notify_failure(&inner.app, &notice);
             schedule_recovery_probe(inner);
         }
-        SourceFailureEffect::Advance { track, target, request } => {
+        SourceFailureEffect::Advance {
+            track,
+            target,
+            request,
+        } => {
             inner.queue_emit();
             invalidate_preload(inner);
             let _ = inner.listen.before_load(&track);
@@ -4018,7 +5387,9 @@ fn handle_source_failure(inner: &mut EngineInner, input: SourceFailureInput) {
             inner.play_target = Some(target);
             inner.play_mount = None;
             inner.mutate(|state| state.quality = quality);
-            if let Some(request) = request { spawn_prepared_source_load(inner, *request); }
+            if let Some(request) = request {
+                spawn_prepared_source_load(inner, *request);
+            }
             inner.persist_queue();
         }
     }
@@ -4062,7 +5433,8 @@ fn load_queue_track_for_generation(
 /// 按播放模式切到下一首。`auto` = 自然播完触发。
 /// Device/IO effects for the same automatic mutation delivered by the real inbox.
 fn handle_automatic_playback(
-    inner: &mut EngineInner, advance: super::playback_commit::AutomaticAdvance,
+    inner: &mut EngineInner,
+    advance: super::playback_commit::AutomaticAdvance,
     request: Option<SourceLoadRequest>,
 ) {
     if let Some(track) = advance.track {
@@ -4073,13 +5445,21 @@ fn handle_automatic_playback(
         inner.play_mount = None;
         let quality = effective_quality_for(inner, &track);
         inner.mutate(|state| state.quality = quality);
-        if let Some(request) = request { spawn_prepared_source_load(inner, request); }
+        if let Some(request) = request {
+            spawn_prepared_source_load(inner, request);
+        }
         inner.persist_queue();
     } else {
         inner.sink.clear();
         inner.current_shared = None;
         inner.current_progress = None;
         *inner.cache_file.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        let previous_stream = inner
+            .stream_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        drop(previous_stream);
         inner.publish();
         if advance.sleep_fired {
             inner.sleep_after_track = false;
@@ -4112,6 +5492,12 @@ fn advance(inner: &mut EngineInner, auto: bool) {
         inner.current_shared = None;
         inner.current_progress = None;
         *inner.cache_file.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        let previous_stream = inner
+            .stream_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        drop(previous_stream);
         inner.mutate(|st| {
             st.status = PlaybackStatus::Stopped;
             st.position_ms = st.duration_ms;
@@ -4123,7 +5509,11 @@ fn advance(inner: &mut EngineInner, auto: bool) {
         inner.persist_state();
         return;
     }
-    let mode = inner.state.read().unwrap_or_else(|e| e.into_inner()).play_mode;
+    let mode = inner
+        .state
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .play_mode;
     let next = {
         let q = inner.queue.lock().unwrap_or_else(|e| e.into_inner());
         q.next_index_skipping(mode, auto, |t| inner.dislikes.matches(t))
@@ -4151,6 +5541,12 @@ fn advance(inner: &mut EngineInner, auto: bool) {
                 inner.current_shared = None;
                 inner.current_progress = None;
                 *inner.cache_file.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                let previous_stream = inner
+                    .stream_cache
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .take();
+                drop(previous_stream);
                 inner.mutate(|st| {
                     st.status = PlaybackStatus::Stopped;
                     st.position_ms = st.duration_ms;
@@ -4282,14 +5678,17 @@ impl StallWatch {
 fn schedule_stalled_retry(inner: &mut EngineInner, track_id: &str) {
     let attempt = inner.stall_retry;
     if attempt >= STALLED_RETRY_LIMIT {
-        log::warn!(
-            "[queue] 曲目 {track_id} 连续{STALLED_RETRY_LIMIT}次因网络超时，已停止自动重试"
-        );
+        log::warn!("[queue] 曲目 {track_id} 连续{STALLED_RETRY_LIMIT}次因网络超时，已停止自动重试");
         return;
     }
-    let delay = STALLED_RETRY_BASE_MS.saturating_mul(1u64 << attempt).min(STALLED_RETRY_MAX_MS);
+    let delay = STALLED_RETRY_BASE_MS
+        .saturating_mul(1u64 << attempt)
+        .min(STALLED_RETRY_MAX_MS);
     inner.stall_retry = attempt + 1;
-    log::debug!("[queue] 网络较慢，{delay}ms 后重试同一首（{}/{STALLED_RETRY_LIMIT}）", attempt + 1);
+    log::debug!(
+        "[queue] 网络较慢，{delay}ms 后重试同一首（{}/{STALLED_RETRY_LIMIT}）",
+        attempt + 1
+    );
 
     // 重试要走引擎命令通道（load_queue_track 需要 &mut EngineInner），
     // 且必须带代次：延迟期间用户可能已切歌/暂停，到时由 gen 不匹配丢弃。
@@ -4298,10 +5697,7 @@ fn schedule_stalled_retry(inner: &mut EngineInner, track_id: &str) {
     let gen = inner.load_gen;
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
-        let _ = tx.send(AudioCmd::StalledRetry {
-            track_id: id,
-            gen,
-        });
+        let _ = tx.send(AudioCmd::StalledRetry { track_id: id, gen });
     });
 }
 
@@ -4324,18 +5720,26 @@ fn schedule_recovery_probe(inner: &EngineInner) {
     let tx = inner.tx.clone();
     let cache = Arc::clone(&inner.url_cache);
     let queue = Arc::clone(&inner.queue);
-    let track = queue.lock().unwrap_or_else(|e| e.into_inner()).current().cloned();
+    let track = queue
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .current()
+        .cloned();
     let Some(track) = track else {
         return;
     };
-    let quality = inner.state.read().unwrap_or_else(|e| e.into_inner()).quality.clone();
+    let quality = inner
+        .state
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .quality
+        .clone();
     tauri::async_runtime::spawn(async move {
         let mut delay = RECOVERY_PROBE_BASE_MS;
         for attempt in 1..=RECOVERY_PROBE_LIMIT {
             tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
             // 探测：真取一次链。成功说明网络与音源都回来了。
-            let probe =
-                crate::resolve_play_url_script(&app, &cache, &track, quality.clone()).await;
+            let probe = crate::resolve_play_url_script(&app, &cache, &track, quality.clone()).await;
             if probe.is_ok() {
                 let _ = tx.send(AudioCmd::Recovered { gen: 0 });
                 log::debug!("[queue] 第{attempt}次恢复探测成功，重开自动切歌");
@@ -4432,7 +5836,13 @@ fn watch_pipeline(inner: &mut EngineInner) {
     let Some(hits) = inner.watch.poll(frozen_ms, Instant::now()) else {
         return;
     };
-    let Some(track) = inner.queue.lock().unwrap_or_else(|e| e.into_inner()).current().cloned() else {
+    let Some(track) = inner
+        .queue
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .current()
+        .cloned()
+    else {
         log::warn!("[watchdog] 播放位置冻结在 {frozen_ms}ms，但队列为空，跳过恢复");
         return;
     };
@@ -4477,7 +5887,11 @@ fn watch_pipeline(inner: &mut EngineInner) {
 }
 
 fn go_previous(inner: &mut EngineInner) {
-    let mode = inner.state.read().unwrap_or_else(|e| e.into_inner()).play_mode;
+    let mode = inner
+        .state
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .play_mode;
     let prev = {
         let mut q = inner.queue.lock().unwrap_or_else(|e| e.into_inner());
         q.previous_index(mode).map(|i| {
@@ -4501,7 +5915,11 @@ impl EngineInner {
     /// 同一首的**重载**（弱网原地重试 / 启动恢复现场 / 输出流重建续播）不重开会话：
     /// 那还是同一次收听，重开会让「听了一半」永远攒不够有效播放的门槛。
     fn begin_listen(&mut self, track: &Track, duration_ms: u64) -> super::listening::ListenMount {
-        let pos = self.state.read().unwrap_or_else(|e| e.into_inner()).position_ms;
+        let pos = self
+            .state
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .position_ms;
         self.listen.begin_mount(track, duration_ms, pos)
     }
 
@@ -4557,8 +5975,15 @@ fn spawn_resolve_and_load(
     gen: u64,
 ) {
     let Some(request) = inner.owner.prepare_source_load(
-        track, inner.play_target.clone(), inner.play_mount.take(), gen, autoplay, start_ms,
-    ) else { return; };
+        track,
+        inner.play_target.clone(),
+        inner.play_mount.take(),
+        gen,
+        autoplay,
+        start_ms,
+    ) else {
+        return;
+    };
     spawn_prepared_source_load(inner, request);
 }
 
@@ -4567,17 +5992,29 @@ fn spawn_prepared_source_load(inner: &mut EngineInner, request: SourceLoadReques
         remote.connection.begin_load(request.gen, request.autoplay);
         remote.invalidate_playback_sample();
         remote.loaded = false;
-        if let Some(request) = remote.pending_seek.take() { request.external_complete(false); }
+        if let Some(request) = remote.pending_seek.take() {
+            request.external_complete(false);
+        }
     }
-    let cast = inner.remote.as_ref().map(|remote| remote.connection.state());
-    if cast.is_some() { inner.mutate(|state| state.cast = cast); }
+    let cast = inner
+        .remote
+        .as_ref()
+        .map(|remote| remote.connection.state());
+    if cast.is_some() {
+        inner.mutate(|state| state.cast = cast);
+    }
     let job = LoadJob {
         app: inner.app.clone(),
         tx: inner.tx.clone(),
         cache: Arc::clone(&inner.url_cache),
         cache_dir: inner.cache_dir.clone(),
         history_db: inner.db.clone(),
-        quality: inner.state.read().unwrap_or_else(|e| e.into_inner()).quality.clone(),
+        quality: inner
+            .state
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .quality
+            .clone(),
         target: request.target,
         port: request.port,
         track: request.track,
@@ -4585,7 +6022,10 @@ fn spawn_prepared_source_load(inner: &mut EngineInner, request: SourceLoadReques
         start_ms: request.start_ms,
         gen: request.gen,
         preload: false,
-        remote: inner.remote.as_ref().map(|remote| remote.connection.clone()),
+        remote: inner
+            .remote
+            .as_ref()
+            .map(|remote| remote.connection.clone()),
     };
     tauri::async_runtime::spawn(job.run());
 }
@@ -4619,36 +6059,73 @@ fn spawn_load_job(job: LoadJob) {
 
 impl LoadJob {
     async fn dispatch_remote(self, source: PlaySource) {
-        let Some(connection) = self.remote.clone() else { return; };
+        let Some(connection) = self.remote.clone() else {
+            return;
+        };
         let session_id = connection.id;
         let track = self.track.clone();
         let gen = self.gen;
         let start_ms = self.start_ms;
-        let retryable = matches!(&source, PlaySource::Online { .. }) && !self.track.platform.is_podcast();
+        let retryable =
+            matches!(&source, PlaySource::Online { .. }) && !self.track.platform.is_podcast();
         let first_connection = connection.clone();
-        let mut result = tauri::async_runtime::spawn_blocking(move ||
-            first_connection.load(gen, source, &track, start_ms)).await
-            .map_err(|error| error.to_string()).and_then(|result| result);
-        if retryable && connection.matches(session_id, gen)
-            && result.as_ref().is_err_and(|error| error.starts_with("媒体地址不可读取"))
+        let mut result = tauri::async_runtime::spawn_blocking(move || {
+            first_connection.load(gen, source, &track, start_ms)
+        })
+        .await
+        .map_err(|error| error.to_string())
+        .and_then(|result| result);
+        if retryable
+            && connection.matches(session_id, gen)
+            && result
+                .as_ref()
+                .is_err_and(|error| error.starts_with("媒体地址不可读取"))
         {
-            self.cache.invalidate(&PlayUrlCache::cache_key(self.track.platform.as_str(), &self.track.id, crate::quality_str(&self.quality)));
-            match crate::resolve_play_url_script(&self.app, &self.cache, &self.track, self.quality.clone()).await {
+            self.cache.invalidate(&PlayUrlCache::cache_key(
+                self.track.platform.as_str(),
+                &self.track.id,
+                crate::quality_str(&self.quality),
+            ));
+            match crate::resolve_play_url_script(
+                &self.app,
+                &self.cache,
+                &self.track,
+                self.quality.clone(),
+            )
+            .await
+            {
                 Ok(hit) => {
-                    let source = PlaySource::Online { url: hit.url, fetchedAt: hit.fetched_at, referer: hit.referer };
+                    let source = PlaySource::Online {
+                        url: hit.url,
+                        fetchedAt: hit.fetched_at,
+                        referer: hit.referer,
+                    };
                     let track = self.track.clone();
-                    result = tauri::async_runtime::spawn_blocking(move ||
-                        connection.load(gen, source, &track, start_ms)).await
-                        .map_err(|error| error.to_string()).and_then(|result| result);
+                    result = tauri::async_runtime::spawn_blocking(move || {
+                        connection.load(gen, source, &track, start_ms)
+                    })
+                    .await
+                    .map_err(|error| error.to_string())
+                    .and_then(|result| result);
                 }
                 Err(error) => result = Err(format!("重新获取投屏地址失败：{error}")),
             }
         }
         let request = SourceLoadRequest {
-            target: self.target, port: self.port, track: self.track,
-            autoplay: self.autoplay, start_ms: self.start_ms, gen: self.gen,
+            target: self.target,
+            port: self.port,
+            track: self.track,
+            autoplay: self.autoplay,
+            start_ms: self.start_ms,
+            gen: self.gen,
         };
-        let _ = self.tx.send(AudioCmd::DlnaLoaded(Box::new(dlna_adapter::LoadResult { session_id, request, result })));
+        let _ = self
+            .tx
+            .send(AudioCmd::DlnaLoaded(Box::new(dlna_adapter::LoadResult {
+                session_id,
+                request,
+                result,
+            })));
     }
     async fn run(self) {
         // 本地曲目：Track.id 即文件绝对路径，无需 Provider 取址（DESIGN §13）。
@@ -4675,7 +6152,8 @@ impl LoadJob {
                 fetchedAt: fetched_at,
                 referer: String::new(),
             };
-            self.build_and_dispatch(source, false, Some(fetched_at)).await;
+            self.build_and_dispatch(source, false, Some(fetched_at))
+                .await;
             return;
         }
 
@@ -4757,8 +6235,7 @@ impl LoadJob {
         // 内部查库）：用户要在线高音质时不能被本地文件截和（连老的
         // 「已下载文件离线播」一起关）。
         if let Some(db) = self.history_db.clone() {
-            if let Some(hit) = crate::local_first::find_online_local_file(&db, &self.track).await
-            {
+            if let Some(hit) = crate::local_first::find_online_local_file(&db, &self.track).await {
                 log::debug!(
                     "[queue] 本地优先解析链命中（{}）：{} -> {}",
                     hit.kind,
@@ -4912,14 +6389,22 @@ impl LoadJob {
         let track = self.track.clone();
         let source = source.clone();
         let start_ms = self.start_ms;
+        let sender = self.tx.clone();
         tauri::async_runtime::spawn_blocking(move || {
             let http = audio_http_client();
-            let mut built = build_decoder(&source, &http, &cache_dir, &track)?;
+            let mut built = build_decoder(&source, &http, &cache_dir, &track, sender)?;
             if start_ms > 0 {
-                let position = if built.duration_ms > 0 { start_ms.min(built.duration_ms) } else { start_ms };
-                built.source.try_seek(Duration::from_millis(position))
+                let position = if built.duration_ms > 0 {
+                    start_ms.min(built.duration_ms)
+                } else {
+                    start_ms
+                };
+                built
+                    .source
+                    .try_seek(Duration::from_millis(position))
                     .map_err(|error| format!("恢复进度失败: {error}"))?;
             }
+            built.source = Box::new(super::pcm_buffer::PcmBufferSource::new(built.source));
             Ok(built)
         })
         .await
@@ -4955,11 +6440,20 @@ impl LoadJob {
         size_bytes: Option<u64>,
     ) {
         let request = SourceLoadRequest {
-            target: self.target, port: self.port, track: self.track,
-            autoplay: self.autoplay, start_ms: self.start_ms, gen: self.gen,
+            target: self.target,
+            port: self.port,
+            track: self.track,
+            autoplay: self.autoplay,
+            start_ms: self.start_ms,
+            gen: self.gen,
         };
         let _ = self.tx.send(request.ready_command(
-            self.preload, built, is_local, fetched_at, play_url, size_bytes,
+            self.preload,
+            built,
+            is_local,
+            fetched_at,
+            play_url,
+            size_bytes,
         ));
     }
 
@@ -4982,16 +6476,27 @@ impl LoadJob {
     fn dispatch_failed_message(self, kind: &'static str, message: String, stalled: bool) {
         if let Some(connection) = self.remote {
             let request = SourceLoadRequest {
-                target: self.target, port: self.port, track: self.track,
-                autoplay: self.autoplay, start_ms: self.start_ms, gen: self.gen,
+                target: self.target,
+                port: self.port,
+                track: self.track,
+                autoplay: self.autoplay,
+                start_ms: self.start_ms,
+                gen: self.gen,
             };
-            let _ = self.tx.send(AudioCmd::DlnaLoaded(Box::new(dlna_adapter::LoadResult {
-                session_id: connection.id, request, result: Err(message),
-            })));
+            let _ = self
+                .tx
+                .send(AudioCmd::DlnaLoaded(Box::new(dlna_adapter::LoadResult {
+                    session_id: connection.id,
+                    request,
+                    result: Err(message),
+                })));
             return;
         }
         if self.preload {
-            log::debug!("[gapless] speculative load failed for {}: {message}", self.track.id);
+            log::debug!(
+                "[gapless] speculative load failed for {}: {message}",
+                self.track.id
+            );
             let _ = self.tx.send(AudioCmd::PreloadFailed { gen: self.gen });
             return;
         }
@@ -5009,18 +6514,23 @@ impl LoadJob {
             );
         }
         let request = SourceLoadRequest {
-            target: self.target.clone(), port: self.port.clone(), track: self.track.clone(),
-            autoplay: self.autoplay, start_ms: self.start_ms, gen: self.gen,
+            target: self.target.clone(),
+            port: self.port.clone(),
+            track: self.track.clone(),
+            autoplay: self.autoplay,
+            start_ms: self.start_ms,
+            gen: self.gen,
         };
-        let _ = self.tx.send(request.failure_command(kind, message, stalled));
+        let _ = self
+            .tx
+            .send(request.failure_command(kind, message, stalled));
     }
 }
 
 /// 两次后台修剪的最小间隔：修剪本身很快，但每次换曲挂载都起一条 OS 线程
 /// 纯属 churn；连点换曲的挂载风暴只需一次修剪兜底
 const PRUNE_MIN_INTERVAL_MS: u64 = 5_000;
-static LAST_PRUNE: std::sync::Mutex<Option<std::time::Instant>> =
-    std::sync::Mutex::new(None);
+static LAST_PRUNE: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
 
 /// 后台跑一遍缓存修剪（换曲挂载新流 / 上限调低 / 启动时都会调）：
 /// 磁盘 IO 不进引擎线程，免得卡 25ms 的播放节拍。
@@ -5040,7 +6550,11 @@ fn spawn_cache_prune(inner: &EngineInner) {
     }
     let dir = inner.cache_dir.clone();
     let limit = inner.cache_limit_mb;
-    let keep = inner.cache_file.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let keep = inner
+        .cache_file
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     let _ = std::thread::Builder::new()
         .name("cache-prune".into())
         .spawn(move || {
@@ -5060,8 +6574,12 @@ fn spawn_cache_prune(inner: &EngineInner) {
 /// Cancel only the pending source; current audio remains on the same Player.
 /// The activation CAS closes the race between a manual command and render pull.
 fn invalidate_preload(inner: &mut EngineInner) {
-    let progress = inner.preload.slot.as_ref()
-        .and_then(|slot| slot.ready.as_ref()).map(|ready| Arc::clone(&ready.progress));
+    let progress = inner
+        .preload
+        .slot
+        .as_ref()
+        .and_then(|slot| slot.ready.as_ref())
+        .map(|ready| Arc::clone(&ready.progress));
     if let Some(progress) = progress {
         if !progress.cancel_pending() {
             sync_gapless_transition(inner);
@@ -5128,13 +6646,16 @@ fn preload_block(facts: PreloadFacts) -> Option<&'static str> {
 /// （`mount_decoder` 末尾，不必等 25ms 的播放圈）、每条命令处理完之后
 /// （`handle_cmd` 末尾，恢复播放 / 开关无缝也走这里），以及播放圈的常规巡检。
 fn maybe_preload(inner: &mut EngineInner) {
-    if inner.remote.is_some() { return; }
+    if inner.remote.is_some() {
+        return;
+    }
     let dislikes = &inner.dislikes;
     let Some(preload) = inner.owner.prepare_preload(
         &mut inner.preload,
         PreloadPrepare {
             flags: PreloadFlags {
-                gapless: inner.gapless, sleep_after_track: inner.sleep_after_track,
+                gapless: inner.gapless,
+                sleep_after_track: inner.sleep_after_track,
                 auto_next: inner.auto_next,
             },
             pausing: inner.pause_deadline.is_some(),
@@ -5149,15 +6670,24 @@ fn maybe_preload(inner: &mut EngineInner) {
             },
         },
         |track| dislikes.matches(track),
-    ) else { return; };
+    ) else {
+        return;
+    };
     let PreloadRequest { request, quality } = preload;
     let job = LoadJob {
-        app: inner.app.clone(), tx: inner.tx.clone(), cache: Arc::clone(&inner.url_cache),
-        cache_dir: inner.cache_dir.clone(), history_db: inner.db.clone(), quality,
+        app: inner.app.clone(),
+        tx: inner.tx.clone(),
+        cache: Arc::clone(&inner.url_cache),
+        cache_dir: inner.cache_dir.clone(),
+        history_db: inner.db.clone(),
+        quality,
         target: request.target,
         port: request.port,
-        track: request.track, autoplay: request.autoplay, start_ms: request.start_ms,
-        gen: request.gen, preload: true,
+        track: request.track,
+        autoplay: request.autoplay,
+        start_ms: request.start_ms,
+        gen: request.gen,
+        preload: true,
         remote: None,
     };
     tauri::async_runtime::spawn(job.run());
@@ -5183,7 +6713,8 @@ impl AudioEngine {
             let (original_generation, native, next_load_gen) =
                 match (&original_mount, &original_stamp, &original_target) {
                     (Some(port), Some(stamp), Some(target))
-                        if stamp == port.stamp() && &stamp.target == target
+                        if stamp == port.stamp()
+                            && &stamp.target == target
                             && target.generation != 0
                             && target.matches_track(&original_track)
                             && Arc::ptr_eq(&original_progress, &port.progress()) =>
@@ -5194,72 +6725,120 @@ impl AudioEngine {
                     _ => return None,
                 };
             let mut next_target = if native {
-                Some(PlayTarget::new(original_generation.checked_add(1)?, started.track()))
-            } else { None };
+                Some(PlayTarget::new(
+                    original_generation.checked_add(1)?,
+                    started.track(),
+                ))
+            } else {
+                None
+            };
             let owner = SourceControlOwner {
-                core: self.core.clone(), mounts: Arc::downgrade(&self.source_mounts),
+                core: self.core.clone(),
+                mounts: Arc::downgrade(&self.source_mounts),
             };
             let mut pending = Some(started);
-            self.core.gate().with_automatic(original_generation, native, |generation| {
-                let queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
-                let state = self.state.write().unwrap_or_else(|e| e.into_inner());
-                let mut mounts = self.source_mounts.lock().unwrap_or_else(|e| e.into_inner());
-                let candidate = pending.as_ref().expect("one original started preload");
-                if preload.gen != candidate.slot.gen || preload.slot.is_some()
-                    || *load_gen != original_load_gen
-                    || !current_progress.is_some_and(|progress|
-                        Arc::ptr_eq(progress, &original_progress))
-                    || !Self::preload_queue_matches(&candidate.slot, &queue)
-                    || !state.track.as_ref().is_some_and(|track| track.same_identity(&original_track))
-                    || state.track_id.as_deref() != Some(original_track.id.as_str())
-                    || !queue.tracks.get(candidate.slot.index)
-                        .is_some_and(|track| track.same_identity(candidate.track()))
-                { return None; }
-                if native {
-                    let original = original_mount.as_ref().expect("qualified native A");
-                    let stamp = original_stamp.as_ref().expect("qualified original stamp");
-                    if !current_mount.is_some_and(|port|
-                        Arc::ptr_eq(port, original) && port.stamp() == stamp)
-                        || !mounts.current.as_ref().is_some_and(|port|
-                            Arc::ptr_eq(port, original) && port.stamp() == stamp)
-                        || mounts.reserved.as_ref().is_some_and(|port|
-                            !Arc::ptr_eq(port, original) || port.stamp() != stamp)
-                        || next_target.as_ref().map(|target| target.generation) != Some(generation)
-                    { return None; }
-                    // Naturally finished A may already be retired; retain its original identity.
-                    binding.try_bind_with(|progress| {
-                        let stamp = super::render_control::MountStamp {
-                            target: next_target.take().expect("the fixed prepared C target"),
-                            mount_nonce: self.mount_nonce.fetch_add(1, Ordering::Relaxed).wrapping_add(1),
-                        };
-                        let port = super::render_control::SourceSeekPort::reserved_with_progress(
-                            stamp, self.core.gate().clone(), owner, Arc::clone(progress),
-                        );
-                        port.set_speed(state.speed);
-                        port.set_paused(state.status == PlaybackStatus::Paused);
-                        port.arm();
-                        let retired_current = mounts.current.replace(port.clone());
-                        let retired_reserved = mounts.reserved.take();
-                        *load_gen = next_load_gen;
-                        let admitted = AdmittedPreload {
-                            started: pending.take().expect("consume the actual qualified slot once"),
-                            mount: Some(PreloadMount { stamp: port.stamp().clone(), port: port.clone() }),
-                            accepted_generation: generation, accepted_load_gen: *load_gen,
-                        };
-                        (port, (admitted, retired_current, retired_reserved))
-                    }).map(|(_same_published_port, result)| result)
-                } else {
-                    if generation != 0 || current_mount.is_some()
-                        || mounts.current.is_some() || mounts.reserved.is_some()
-                    { return None; }
-                    binding.try_admit_unbound(|_| {
-                        (AdmittedPreload {
-                            started: pending.take().expect("consume the actual unbound slot once"),
-                            mount: None, accepted_generation: 0, accepted_load_gen: *load_gen,
-                        }, None, None)
-                    })
-                }
-            })
+            self.core
+                .gate()
+                .with_automatic(original_generation, native, |generation| {
+                    let queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+                    let state = self.state.write().unwrap_or_else(|e| e.into_inner());
+                    let mut mounts = self.source_mounts.lock().unwrap_or_else(|e| e.into_inner());
+                    let candidate = pending.as_ref().expect("one original started preload");
+                    if preload.gen != candidate.slot.gen
+                        || preload.slot.is_some()
+                        || *load_gen != original_load_gen
+                        || !current_progress
+                            .is_some_and(|progress| Arc::ptr_eq(progress, &original_progress))
+                        || !Self::preload_queue_matches(&candidate.slot, &queue)
+                        || !state
+                            .track
+                            .as_ref()
+                            .is_some_and(|track| track.same_identity(&original_track))
+                        || state.track_id.as_deref() != Some(original_track.id.as_str())
+                        || !queue
+                            .tracks
+                            .get(candidate.slot.index)
+                            .is_some_and(|track| track.same_identity(candidate.track()))
+                    {
+                        return None;
+                    }
+                    if native {
+                        let original = original_mount.as_ref().expect("qualified native A");
+                        let stamp = original_stamp.as_ref().expect("qualified original stamp");
+                        if !current_mount.is_some_and(|port| {
+                            Arc::ptr_eq(port, original) && port.stamp() == stamp
+                        }) || !mounts.current.as_ref().is_some_and(|port| {
+                            Arc::ptr_eq(port, original) && port.stamp() == stamp
+                        }) || mounts.reserved.as_ref().is_some_and(|port| {
+                            !Arc::ptr_eq(port, original) || port.stamp() != stamp
+                        }) || next_target.as_ref().map(|target| target.generation)
+                            != Some(generation)
+                        {
+                            return None;
+                        }
+                        // Naturally finished A may already be retired; retain its original identity.
+                        binding
+                            .try_bind_with(|progress| {
+                                let stamp = super::render_control::MountStamp {
+                                    target: next_target
+                                        .take()
+                                        .expect("the fixed prepared C target"),
+                                    mount_nonce: self
+                                        .mount_nonce
+                                        .fetch_add(1, Ordering::Relaxed)
+                                        .wrapping_add(1),
+                                };
+                                let port =
+                                    super::render_control::SourceSeekPort::reserved_with_progress(
+                                        stamp,
+                                        self.core.gate().clone(),
+                                        owner,
+                                        Arc::clone(progress),
+                                    );
+                                port.set_speed(state.speed);
+                                port.set_paused(state.status == PlaybackStatus::Paused);
+                                port.arm();
+                                let retired_current = mounts.current.replace(port.clone());
+                                let retired_reserved = mounts.reserved.take();
+                                *load_gen = next_load_gen;
+                                let admitted = AdmittedPreload {
+                                    started: pending
+                                        .take()
+                                        .expect("consume the actual qualified slot once"),
+                                    mount: Some(PreloadMount {
+                                        stamp: port.stamp().clone(),
+                                        port: port.clone(),
+                                    }),
+                                    accepted_generation: generation,
+                                    accepted_load_gen: *load_gen,
+                                };
+                                (port, (admitted, retired_current, retired_reserved))
+                            })
+                            .map(|(_same_published_port, result)| result)
+                    } else {
+                        if generation != 0
+                            || current_mount.is_some()
+                            || mounts.current.is_some()
+                            || mounts.reserved.is_some()
+                        {
+                            return None;
+                        }
+                        binding.try_admit_unbound(|_| {
+                            (
+                                AdmittedPreload {
+                                    started: pending
+                                        .take()
+                                        .expect("consume the actual unbound slot once"),
+                                    mount: None,
+                                    accepted_generation: 0,
+                                    accepted_load_gen: *load_gen,
+                                },
+                                None,
+                                None,
+                            )
+                        })
+                    }
+                })
         })();
         let Some((admitted, retired_current, retired_reserved)) = result else {
             binding.cancel();
@@ -5275,44 +6854,91 @@ impl AudioEngine {
     /// Ok(true) means appended, Ok(false) means rejected by the original guards.
     /// Defer the concrete optional tap until acceptance, as in the original actor.
     pub fn append_preloaded(
-        &self, cmd: AudioCmd, preload: &mut PreloadState, flags: PreloadFlags,
+        &self,
+        cmd: AudioCmd,
+        preload: &mut PreloadState,
+        flags: PreloadFlags,
         render: PreloadRender<'_>,
         spectrum: impl FnOnce() -> Option<crate::audio::SpectrumTap>,
     ) -> Result<bool, Box<AudioCmd>> {
-        let (track, decoder, shared, duration_ms, is_local, url_fetched_at,
-            play_url, size_bytes, gen) = match cmd {
+        let (
+            track,
+            decoder,
+            shared,
+            duration_ms,
+            is_local,
+            url_fetched_at,
+            play_url,
+            size_bytes,
+            gen,
+        ) = match cmd {
             AudioCmd::LoadReady {
-                track, decoder, shared, duration_ms, is_local, url_fetched_at,
-                play_url, size_bytes, gen, preload: true, ..
-            } => (track, decoder, shared, duration_ms, is_local, url_fetched_at,
-                play_url, size_bytes, gen),
+                track,
+                decoder,
+                shared,
+                duration_ms,
+                is_local,
+                url_fetched_at,
+                play_url,
+                size_bytes,
+                gen,
+                preload: true,
+                ..
+            } => (
+                track,
+                decoder,
+                shared,
+                duration_ms,
+                is_local,
+                url_fetched_at,
+                play_url,
+                size_bytes,
+                gen,
+            ),
             cmd => return Err(Box::new(cmd)),
         };
         if !flags.gapless || flags.sleep_after_track || !flags.auto_next {
             return Ok(false);
         }
-        let Some(slot) = preload.slot.as_ref() else { return Ok(false); };
-        if slot.gen != gen || slot.track.id != track.id || slot.track.platform != track.platform
+        let Some(slot) = preload.slot.as_ref() else {
+            return Ok(false);
+        };
+        if slot.gen != gen
+            || slot.track.id != track.id
+            || slot.track.platform != track.platform
             || slot.ready.is_some()
         {
             return Ok(false);
         }
-        let valid = self.queue.lock().unwrap_or_else(|e| e.into_inner()).tracks.get(slot.index)
+        let valid = self
+            .queue
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .tracks
+            .get(slot.index)
             .is_some_and(|item| item.id == track.id && item.platform == track.platform);
-        if !valid { return Ok(false); }
+        if !valid {
+            return Ok(false);
+        }
         let bitrate_kbps = measured_bitrate_kbps(
-            size_bytes.or_else(|| shared.as_ref().and_then(|shared| shared.total_len())), duration_ms,
+            size_bytes.or_else(|| shared.as_ref().and_then(|shared| shared.total_len())),
+            duration_ms,
         );
         let progress = Arc::new(SourceProgress::default());
         let dsp = DspSource::new(decoder, Arc::clone(render.fx), render.epoch, spectrum());
         let source: Box<dyn Source + Send> =
             Box::new(TrackedSource::new(Box::new(dsp), Arc::clone(&progress)));
-        let (source, binding) = super::render_control::PreloadBinding::wrap(
-            source, Arc::clone(&progress),
-        );
+        let (source, binding) =
+            super::render_control::PreloadBinding::wrap(source, Arc::clone(&progress));
         preload.slot.as_mut().unwrap().ready = Some(PreparedTrack {
-            progress, binding, shared, duration_ms, is_local,
-            url_fetched_at, play_url, bitrate_kbps,
+            progress,
+            binding,
+            shared,
+            duration_ms,
+            is_local,
+            url_fetched_at,
+            play_url,
+            bitrate_kbps,
         });
         // No clear(), new Player, fade or second output stream at this boundary.
         render.player.append(source);
@@ -5325,13 +6951,18 @@ impl AudioEngine {
                 mount.stamp == *mount.port.stamp()
                     && mount.stamp.target.generation == admitted.accepted_generation
                     && mount.stamp.target.matches_track(admitted.track())
-                    && mounts.current.as_ref().is_some_and(|current|
-                        Arc::ptr_eq(current, &mount.port) && current.stamp() == &mount.stamp)
-                    && !mounts.reserved.as_ref().is_some_and(|reserved|
-                        !Arc::ptr_eq(reserved, &mount.port) || reserved.stamp() != &mount.stamp)
+                    && mounts.current.as_ref().is_some_and(|current| {
+                        Arc::ptr_eq(current, &mount.port) && current.stamp() == &mount.stamp
+                    })
+                    && !mounts.reserved.as_ref().is_some_and(|reserved| {
+                        !Arc::ptr_eq(reserved, &mount.port) || reserved.stamp() != &mount.stamp
+                    })
             }
-            None => admitted.accepted_generation == 0
-                && mounts.current.is_none() && mounts.reserved.is_none(),
+            None => {
+                admitted.accepted_generation == 0
+                    && mounts.current.is_none()
+                    && mounts.reserved.is_none()
+            }
         }
     }
 
@@ -5346,33 +6977,48 @@ impl AudioEngine {
 
     /// C is physically current, while semantic current is still A.
     fn with_admitted_preload<T>(
-        &self, admitted: &AdmittedPreload, load_gen: &u64,
+        &self,
+        admitted: &AdmittedPreload,
+        load_gen: &u64,
         commit: impl FnOnce(&mut Queue, &mut PlaybackStateSnapshot) -> T,
     ) -> Option<T> {
-        self.core.gate().with_accepted(admitted.accepted_generation, || {
-            let mut queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
-            let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
-            let mounts = self.source_mounts.lock().unwrap_or_else(|e| e.into_inner());
-            let original = &admitted.started.slot.original_track;
-            if *load_gen != admitted.accepted_load_gen
-                || !Self::preload_mount_matches(admitted, &mounts)
-                || !Self::preload_queue_matches(&admitted.started.slot, &queue)
-                || !state.track.as_ref().is_some_and(|track| track.same_identity(original))
-                || state.track_id.as_deref() != Some(original.id.as_str())
-                || !queue.tracks.get(admitted.started.slot.index)
-                    .is_some_and(|track| track.same_identity(admitted.track()))
-            { return None; }
-            Some(commit(&mut queue, &mut state))
-        }).flatten()
+        self.core
+            .gate()
+            .with_accepted(admitted.accepted_generation, || {
+                let mut queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+                let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
+                let mounts = self.source_mounts.lock().unwrap_or_else(|e| e.into_inner());
+                let original = &admitted.started.slot.original_track;
+                if *load_gen != admitted.accepted_load_gen
+                    || !Self::preload_mount_matches(admitted, &mounts)
+                    || !Self::preload_queue_matches(&admitted.started.slot, &queue)
+                    || !state
+                        .track
+                        .as_ref()
+                        .is_some_and(|track| track.same_identity(original))
+                    || state.track_id.as_deref() != Some(original.id.as_str())
+                    || !queue
+                        .tracks
+                        .get(admitted.started.slot.index)
+                        .is_some_and(|track| track.same_identity(admitted.track()))
+                {
+                    return None;
+                }
+                Some(commit(&mut queue, &mut state))
+            })
+            .flatten()
     }
 
     fn admitted_preload_is_current(&self, admitted: &AdmittedPreload, load_gen: &u64) -> bool {
-        self.with_admitted_preload(admitted, load_gen, |_, _| ()).is_some()
+        self.with_admitted_preload(admitted, load_gen, |_, _| ())
+            .is_some()
     }
 
     /// Re-fence the same C after semantic identity becomes C, even at its actual EOF.
     fn with_preload_metadata<T>(
-        &self, metadata: &PreloadMetadata, load_gen: &u64,
+        &self,
+        metadata: &PreloadMetadata,
+        load_gen: &u64,
         commit: impl FnOnce(&mut PlaybackStateSnapshot) -> T,
     ) -> Option<T> {
         let admitted = &metadata.admitted;
@@ -5380,31 +7026,51 @@ impl AudioEngine {
             let mounts = self.source_mounts.lock().unwrap_or_else(|e| e.into_inner());
             if *load_gen != admitted.accepted_load_gen
                 || !Self::preload_mount_matches(admitted, &mounts)
-                || !state.track.as_ref().is_some_and(|track| track.same_identity(metadata.track()))
+                || !state
+                    .track
+                    .as_ref()
+                    .is_some_and(|track| track.same_identity(metadata.track()))
                 || state.track_id.as_deref() != Some(metadata.track().id.as_str())
-            { return None; }
+            {
+                return None;
+            }
             Some(commit(state))
         };
         match &admitted.mount {
             Some(mount) => self.core.with_target(&mount.stamp.target, apply).flatten(),
-            None => self.core.gate().with_accepted(admitted.accepted_generation, || {
-                let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
-                apply(&mut state)
-            }).flatten(),
+            None => self
+                .core
+                .gate()
+                .with_accepted(admitted.accepted_generation, || {
+                    let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
+                    apply(&mut state)
+                })
+                .flatten(),
         }
     }
 
     fn preload_metadata_is_current(&self, metadata: &PreloadMetadata, load_gen: &u64) -> bool {
-        self.with_preload_metadata(metadata, load_gen, |_| ()).is_some()
+        self.with_preload_metadata(metadata, load_gen, |_| ())
+            .is_some()
     }
 
     /// Consume physical C at the original post-old-listen Queue/current phase.
     pub fn sync_preload_current(
-        &self, admitted: AdmittedPreload, load_gen: &u64, current: PreloadCurrent<'_>,
+        &self,
+        admitted: AdmittedPreload,
+        load_gen: &u64,
+        current: PreloadCurrent<'_>,
     ) -> Option<PreloadMetadata> {
         let mut next_progress = Some(Arc::clone(admitted.started().progress()));
         let mut next_shared = admitted.started().shared().cloned();
-        let mut next_cache = next_shared.as_ref().map(|shared| shared.path().to_path_buf());
+        let mut next_cache = next_shared
+            .as_ref()
+            .map(|shared| shared.path().to_path_buf());
+        let mut next_stream_cache = next_shared.as_ref().map(|shared| {
+            let track = admitted.track();
+            let track_key = format!("{}:{}", track.platform.as_str(), track.id);
+            (track_key, Arc::clone(shared))
+        });
         let mut next_track = Some(admitted.track().clone());
         let mut next_id = Some(admitted.track().id.clone());
         let retired_failed = self.with_admitted_preload(&admitted, load_gen, |queue, state| {
@@ -5414,6 +7080,13 @@ impl AudioEngine {
             {
                 let mut cache = self.cache_file.lock().unwrap_or_else(|e| e.into_inner());
                 std::mem::swap(&mut *cache, &mut next_cache);
+            }
+            {
+                let mut stream_slot = self
+                    .stream_cache
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                std::mem::swap(&mut *stream_slot, &mut next_stream_cache);
             }
             let retired_failed = current.failed_tracks.take(&admitted.track().id);
             *current.fail_streak = 0;
@@ -5426,34 +7099,51 @@ impl AudioEngine {
             retired_failed
         });
         let committed = retired_failed.is_some();
-        drop((retired_failed, next_progress, next_shared, next_cache, next_track, next_id));
+        drop((
+            retired_failed,
+            next_progress,
+            next_shared,
+            next_stream_cache,
+            next_cache,
+            next_track,
+            next_id,
+        ));
         committed.then_some(PreloadMetadata { admitted })
     }
 
     /// Consume the same C metadata under its new target/full stamp/actual actor clock.
     /// Emit/device/listen/persist remain outside this short memory-only fence.
     pub fn sync_preload_metadata(
-        &self, metadata: PreloadMetadata, load_gen: &u64,
-        position_ms: u64, quality: Quality,
+        &self,
+        metadata: PreloadMetadata,
+        load_gen: &u64,
+        position_ms: u64,
+        quality: Quality,
     ) -> Option<PublishedPreload> {
         let ready = metadata.started().ready();
         let mut next_quality = quality;
         let mut next_url = ready.play_url.clone();
         let mut next_source = Some(metadata.track().platform.clone());
         let mut next_error: Option<String> = None;
-        let written = self.with_preload_metadata(&metadata, load_gen, |state| {
-            std::mem::swap(&mut state.quality, &mut next_quality);
-            std::mem::swap(&mut state.play_url, &mut next_url);
-            std::mem::swap(&mut state.source_id, &mut next_source);
-            std::mem::swap(&mut state.error, &mut next_error);
-            state.duration_ms = ready.duration_ms;
-            state.position_ms = metadata.admitted.mount.as_ref()
-                .map_or(position_ms, |mount| mount.port.position_ms());
-            state.buffered_ms = 0;
-            state.is_local = ready.is_local;
-            state.url_fetched_at = ready.url_fetched_at;
-            state.bitrate_kbps = ready.bitrate_kbps;
-        }).is_some();
+        let written = self
+            .with_preload_metadata(&metadata, load_gen, |state| {
+                std::mem::swap(&mut state.quality, &mut next_quality);
+                std::mem::swap(&mut state.play_url, &mut next_url);
+                std::mem::swap(&mut state.source_id, &mut next_source);
+                std::mem::swap(&mut state.error, &mut next_error);
+                state.duration_ms = ready.duration_ms;
+                state.position_ms = metadata
+                    .admitted
+                    .mount
+                    .as_ref()
+                    .map_or(position_ms, |mount| mount.port.position_ms());
+                state.buffered_ms = 0;
+                state.stream_cache_complete = ready.shared.as_ref().map(|stream| stream.complete());
+                state.is_local = ready.is_local;
+                state.url_fetched_at = ready.url_fetched_at;
+                state.bitrate_kbps = ready.bitrate_kbps;
+            })
+            .is_some();
         drop((next_quality, next_url, next_source, next_error));
         written.then_some(PublishedPreload { metadata })
     }
@@ -5465,7 +7155,12 @@ fn sync_gapless_actor_identity(inner: &mut EngineInner, metadata: &PreloadMetada
     let next_play = next_current.clone();
     let next_target = metadata.admitted.stamp().map(|stamp| stamp.target.clone());
     let EngineInner {
-        current_mount, play_mount, play_target, eof_queued, load_gen, ..
+        current_mount,
+        play_mount,
+        play_target,
+        eof_queued,
+        load_gen,
+        ..
     } = inner;
     let retired = owner.with_preload_metadata(metadata, load_gen, |_| {
         *eof_queued = false;
@@ -5481,20 +7176,30 @@ fn sync_gapless_actor_identity(inner: &mut EngineInner, metadata: &PreloadMetada
 }
 
 fn sync_gapless_transition(inner: &mut EngineInner) {
-    let Some(started) = inner.preload.take_started() else { return; };
+    let Some(started) = inner.preload.take_started() else {
+        return;
+    };
     let owner = inner.owner.clone();
     let Some(admitted) = owner.admit_started_preload(
-        started, &inner.preload, inner.current_mount.as_ref(),
-        inner.current_progress.as_ref(), &mut inner.load_gen,
-    ) else { return; };
-    if !owner.admitted_preload_is_current(&admitted, &inner.load_gen) { return; }
+        started,
+        &inner.preload,
+        inner.current_mount.as_ref(),
+        inner.current_progress.as_ref(),
+        &mut inner.load_gen,
+    ) else {
+        return;
+    };
+    if !owner.admitted_preload_is_current(&admitted, &inner.load_gen) {
+        return;
+    }
     // gapless 接力同样是换曲：把预载那首的 ReplayGain 换上（否则会沿用上一首的）
     apply_replay_gain(inner, admitted.track());
     // The old progress handle still points at the old source's final position.
     inner.accrue_listen(content_pos_ms(inner));
     inner.settle_listen(true, true);
     let Some(metadata) = owner.sync_preload_current(
-        admitted, &inner.load_gen,
+        admitted,
+        &inner.load_gen,
         PreloadCurrent {
             current_progress: &mut inner.current_progress,
             current_shared: &mut inner.current_shared,
@@ -5503,40 +7208,68 @@ fn sync_gapless_transition(inner: &mut EngineInner) {
             stall_retry: &mut inner.stall_retry,
             watch: &mut inner.watch,
         },
-    ) else { return; };
+    ) else {
+        return;
+    };
     if !sync_gapless_actor_identity(inner, &metadata)
         || !owner.preload_metadata_is_current(&metadata, &inner.load_gen)
-    { return; }
+    {
+        return;
+    }
     inner.queue_emit();
     let position_ms = content_pos_ms(inner);
     let quality = effective_quality_for(inner, metadata.track());
     let track = metadata.track().clone();
     let duration_ms = metadata.duration_ms();
-    let Some(published) = owner.sync_preload_metadata(
-        metadata, &inner.load_gen, position_ms, quality,
-    ) else { return; };
-    if !owner.preload_metadata_is_current(&published.metadata, &inner.load_gen) { return; }
+    let Some(published) =
+        owner.sync_preload_metadata(metadata, &inner.load_gen, position_ms, quality)
+    else {
+        return;
+    };
+    if !owner.preload_metadata_is_current(&published.metadata, &inner.load_gen) {
+        return;
+    }
     inner.publish();
-    if !owner.preload_metadata_is_current(&published.metadata, &inner.load_gen) { return; }
+    if !owner.preload_metadata_is_current(&published.metadata, &inner.load_gen) {
+        return;
+    }
     let listen_mount = inner.begin_listen(&track, duration_ms);
-    if !owner.preload_metadata_is_current(&published.metadata, &inner.load_gen) { return; }
+    if !owner.preload_metadata_is_current(&published.metadata, &inner.load_gen) {
+        return;
+    }
     let _ = listen_mount.record_play_start();
     {
-        let EngineInner { load_gen, tick_anchor, .. } = inner;
-        if owner.with_preload_metadata(&published.metadata, load_gen, |_| *tick_anchor = None)
+        let EngineInner {
+            load_gen,
+            tick_anchor,
+            ..
+        } = inner;
+        if owner
+            .with_preload_metadata(&published.metadata, load_gen, |_| *tick_anchor = None)
             .is_none()
-        { return; }
+        {
+            return;
+        }
     }
-    if !owner.preload_metadata_is_current(&published.metadata, &inner.load_gen) { return; }
+    if !owner.preload_metadata_is_current(&published.metadata, &inner.load_gen) {
+        return;
+    }
     inner.persist_state();
     // 换曲边界：这是新一首，预载重试额度归零
     {
-        let EngineInner { load_gen, preload, .. } = inner;
-        if owner.with_preload_metadata(&published.metadata, load_gen, |_| preload.retries = 0)
+        let EngineInner {
+            load_gen, preload, ..
+        } = inner;
+        if owner
+            .with_preload_metadata(&published.metadata, load_gen, |_| preload.retries = 0)
             .is_none()
-        { return; }
+        {
+            return;
+        }
     }
-    if !owner.preload_metadata_is_current(&published.metadata, &inner.load_gen) { return; }
+    if !owner.preload_metadata_is_current(&published.metadata, &inner.load_gen) {
+        return;
+    }
     spawn_cache_prune(inner);
 }
 
@@ -5576,8 +7309,13 @@ fn mount_decoder(
         (None, None) => None,
         _ => return,
     };
-    let autoplay = port.as_ref().and_then(|port| port.pause_override()).map_or(autoplay, |paused| !paused);
-    if autoplay { crate::broadcast::stop_live(Some(&inner.app)); }
+    let autoplay = port
+        .as_ref()
+        .and_then(|port| port.pause_override())
+        .map_or(autoplay, |paused| !paused);
+    if autoplay {
+        crate::broadcast::stop_live(Some(&inner.app));
+    }
     inner.failed_tracks.remove(&track.id);
     // 成功挂载 = 这首能播：重开自动切歌熔断（连续失败计数一并清零）
     inner.auto_next = true;
@@ -5587,32 +7325,51 @@ fn mount_decoder(
     // 清掉 hits 就变成「每 12s 软重载一次」的无限循环，永远升不到重建输出流那一步。
     // 看门狗判定只由「位置真的推进」或「用户手动发起播放」清零。
     inner.sink.clear();
+    inner.ensure_stream_for_track(decoder.sample_rate().get());
     // 实时 PCM 订阅者（live_subtitles）换曲边界：清空旧曲残留样本并推进
     // epoch，旧曲音频不得混进新曲的实时字幕窗（AudioFx::reset_pcm_taps）
     inner.fx.reset_pcm_taps();
     // Bound sources carry their original rate. Never multiply it again in Player.
     // Legacy unbound sources still use Player's transport rate.
-    if let Some(port) = &port { inner.speed = port.speed(); }
-    inner.sink.set_speed(if port.is_some() { 1.0 } else { inner.speed });
+    if let Some(port) = &port {
+        inner.speed = port.speed();
+    }
+    inner
+        .sink
+        .set_speed(if port.is_some() { 1.0 } else { inner.speed });
     // ReplayGain：挂载前把这支曲子该乘的静态增益放进共享效果参数，
     // DspSource 在下一个块边界快照到它（换曲不漏、不早）
     apply_replay_gain(inner, track);
     let progress = port.as_ref().map_or_else(
-        || Arc::new(SourceProgress::default()), |port| port.progress(),
+        || Arc::new(SourceProgress::default()),
+        |port| port.progress(),
     );
     if let Some(port) = &port {
-        let source = inner.owner.bind_source(port.clone(), decoder, start_at.unwrap_or(0),
-            Arc::clone(&inner.fx), inner.epoch,
-            Some(crate::audio::SpectrumTap::new(Some(inner.app.clone()))));
+        let source = inner.owner.bind_source(
+            port.clone(),
+            decoder,
+            start_at.unwrap_or(0),
+            Arc::clone(&inner.fx),
+            inner.epoch,
+            Some(crate::audio::SpectrumTap::new(Some(inner.app.clone()))),
+        );
         inner.sink.append(source);
-        if !inner.owner.complete_source_mount(port) { return; }
+        if !inner.owner.complete_source_mount(port) {
+            return;
+        }
     } else {
-        let dsp = DspSource::new(decoder, Arc::clone(&inner.fx), inner.epoch,
-            Some(crate::audio::SpectrumTap::new(Some(inner.app.clone()))));
-        inner.sink.append(TrackedSource::new(Box::new(dsp), Arc::clone(&progress))
-            .with_position(start_at.unwrap_or(0)));
+        let dsp = DspSource::new(
+            decoder,
+            Arc::clone(&inner.fx),
+            inner.epoch,
+            Some(crate::audio::SpectrumTap::new(Some(inner.app.clone()))),
+        );
+        inner.sink.append(
+            TrackedSource::new(Box::new(dsp), Arc::clone(&progress))
+                .with_position(start_at.unwrap_or(0)),
+        );
     }
-    inner.sink.set_volume(inner.effective_volume());
+    inner.sink.set_volume(inner.effective_sink_volume());
     // 新曲自动播放且开了淡入淡出 → 淡入；否则清掉可能残留的淡出指令。
     // 换曲同时作废在途的「淡出暂停」deadline（新曲已经开始播了）
     if autoplay && inner.fx.fade_enabled() {
@@ -5622,7 +7379,20 @@ fn mount_decoder(
     }
     inner.pause_deadline = None;
     // 记下这条流的磁盘缓存文件（清理缓存时跳过它，Windows 上删被占用文件会失败）
-    *inner.cache_file.lock().unwrap_or_else(|e| e.into_inner()) = shared.as_ref().map(|s| s.path().to_path_buf());
+    *inner.cache_file.lock().unwrap_or_else(|e| e.into_inner()) =
+        shared.as_ref().map(|s| s.path().to_path_buf());
+    let next_stream_cache = shared.as_ref().map(|stream| {
+        let track_key = format!("{}:{}", track.platform.as_str(), track.id);
+        (track_key, Arc::clone(stream))
+    });
+    let previous_stream_cache = std::mem::replace(
+        &mut *inner
+            .stream_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()),
+        next_stream_cache,
+    );
+    drop(previous_stream_cache);
     // 新流落盘后顺手修剪缓存（超上限时清最旧的；后台线程）
     spawn_cache_prune(inner);
     // Initial CUE/restore seeks were performed on the blocking loader worker.
@@ -5643,18 +7413,25 @@ fn mount_decoder(
     inner.current_shared = shared;
 
     let mut prepared = inner.owner.snapshot();
-    prepared.status = if autoplay { PlaybackStatus::Playing } else { PlaybackStatus::Paused };
+    prepared.status = if autoplay {
+        PlaybackStatus::Playing
+    } else {
+        PlaybackStatus::Paused
+    };
     prepared.track_id = Some(track.id.clone());
     prepared.track = Some(track.clone());
     prepared.duration_ms = duration_ms;
     prepared.position_ms = start_at.unwrap_or(0);
     prepared.error = None;
     prepared.is_local = is_local;
+    prepared.stream_cache_complete = inner.current_shared.as_ref().map(|stream| stream.complete());
     prepared.url_fetched_at = url_fetched_at;
     prepared.play_url = play_url;
     prepared.bitrate_kbps = bitrate_kbps;
     if let Some(port) = &port {
-        if !inner.owner.publish_source_state(port, prepared) { return; }
+        if !inner.owner.publish_source_state(port, prepared) {
+            return;
+        }
         inner.publish();
     } else {
         inner.mutate(|st| *st = prepared);
@@ -5714,7 +7491,11 @@ fn resolve_duration_ms<R: std::io::Read + std::io::Seek>(
         return decoded;
     }
     // CUE metadata duration is relative to the interval, not the physical file.
-    if track.start_ms.is_some() || track.end_ms.is_some() { 0 } else { meta_duration_ms(track) }
+    if track.start_ms.is_some() || track.end_ms.is_some() {
+        0
+    } else {
+        meta_duration_ms(track)
+    }
 }
 
 /// 元数据兜底时长（毫秒）。曲目元数据的单位在部分平台不可靠
@@ -5770,12 +7551,14 @@ fn build_decoder(
     http: &reqwest::blocking::Client,
     cache_dir: &Path,
     track: &Track,
+    sender: Sender<AudioCmd>,
 ) -> Result<BuiltDecoder, String> {
     match source {
         PlaySource::Local { path } => build_local_decoder(Path::new(path), track),
         PlaySource::Online { url, referer, .. } => {
-            let (reader, shared) =
-                range_reader::open(url, referer, http, cache_dir).map_err(|e| e.to_string())?;
+            let (reader, shared) = range_reader::open(url, referer, http, cache_dir, move |stream| {
+                let _ = sender.send(AudioCmd::StreamCacheComplete(stream));
+            }).map_err(|error| error.to_string())?;
             // 总字节数（Content-Length）是 symphonia FLAC 二分定位的必要输入：
             // 缺了它 demuxer 会直接判 Unseekable。注意 with_byte_len 同时置 seekable=true；
             // 服务端没给长度时保持默认不可 seek（前向仍可线性扫描，回退才会失败）。
@@ -5786,7 +7569,12 @@ fn build_decoder(
             };
             let decoder = builder.build().map_err(|e| format!("解码失败: {e}"))?;
             let duration = resolve_duration_ms(&decoder, track);
-            track_interval(maybe_downmix(Box::new(decoder)), Some(shared), duration, track)
+            track_interval(
+                maybe_downmix(Box::new(decoder)),
+                Some(shared),
+                duration,
+                track,
+            )
         }
     }
 }
@@ -5812,13 +7600,28 @@ fn track_interval(
     track: &Track,
 ) -> Result<BuiltDecoder, String> {
     if track.start_ms.is_none() && track.end_ms.is_none() {
-        return Ok(BuiltDecoder { source: decoder, shared, duration_ms: physical_duration_ms, physical_duration_ms });
+        return Ok(BuiltDecoder {
+            source: decoder,
+            shared,
+            duration_ms: physical_duration_ms,
+            physical_duration_ms,
+        });
     }
     let source = IntervalSource::new(
-        decoder, track.start_ms.unwrap_or(0), track.end_ms, physical_duration_ms,
+        decoder,
+        track.start_ms.unwrap_or(0),
+        track.end_ms,
+        physical_duration_ms,
     )?;
-    let duration_ms = source.total_duration().map_or(0, |duration| duration.as_millis() as u64);
-    Ok(BuiltDecoder { source: Box::new(source), shared, duration_ms, physical_duration_ms })
+    let duration_ms = source
+        .total_duration()
+        .map_or(0, |duration| duration.as_millis() as u64);
+    Ok(BuiltDecoder {
+        source: Box::new(source),
+        shared,
+        duration_ms,
+        physical_duration_ms,
+    })
 }
 
 /// 250ms 节流 tick：position-changed { positionMs, durationMs, bufferedMs, monotonicMs }（§7.11）
@@ -5843,7 +7646,11 @@ fn emit_position_tick(inner: &mut EngineInner) {
             let ready = s.ready_bytes();
             match s.total_len() {
                 Some(total) if total > 0 => {
-                    let dur = inner.state.read().unwrap_or_else(|e| e.into_inner()).duration_ms;
+                    let dur = inner
+                        .state
+                        .read()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .duration_ms;
                     ((ready as f64 / total as f64) * dur as f64) as u64
                 }
                 _ => (ready / 128_000) * 1000,
@@ -5851,7 +7658,11 @@ fn emit_position_tick(inner: &mut EngineInner) {
         })
         .unwrap_or(0);
 
-    let duration_ms = inner.state.read().unwrap_or_else(|e| e.into_inner()).duration_ms;
+    let duration_ms = inner
+        .state
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .duration_ms;
     // monotonicMs：发送时刻单调时钟（原点 = 引擎启动），歌词窗口检测漂移用（§7.11）
     let monotonic_ms = inner.epoch.elapsed().as_millis() as u64;
     let payload = serde_json::json!({
@@ -5893,7 +7704,8 @@ mod duration_tests {
             album: "".into(),
             pic_url: String::new(),
             duration: seconds,
-            recording: Default::default(), music_id: None,
+            recording: Default::default(),
+            music_id: None,
             start_ms: None,
             end_ms: None,
         }
@@ -5966,7 +7778,13 @@ mod stall_watch_tests {
         let t0 = std::time::Instant::now();
         assert_eq!(w.poll(1_000, t0), None);
         // 窗口内不动：仍然不动手
-        assert_eq!(w.poll(1_000, t0 + STALL_POS_TIMEOUT - std::time::Duration::from_millis(1)), None);
+        assert_eq!(
+            w.poll(
+                1_000,
+                t0 + STALL_POS_TIMEOUT - std::time::Duration::from_millis(1)
+            ),
+            None
+        );
         // 满窗口 → 命中第 1 次
         assert_eq!(w.poll(1_000, t0 + STALL_POS_TIMEOUT), Some(1));
         // 再等一个窗口 → 命中第 2 次（阶梯要能升级）
@@ -6138,7 +7956,10 @@ mod device_action_tests {
     /// 枚举瞬时失败（拿不到默认设备名）不能当成设备变化 —— 否则会误暂停。
     #[test]
     fn transient_missing_default_is_not_a_change() {
-        assert_eq!(decide_device_action("耳机", true, None, false), DeviceAction::None);
+        assert_eq!(
+            decide_device_action("耳机", true, None, false),
+            DeviceAction::None
+        );
     }
 
     /// 名字没变：什么都不做。
@@ -6169,7 +7990,10 @@ mod device_action_tests {
             }
         );
         // 一个都没有：什么都不做
-        assert_eq!(decide_device_action("", false, None, false), DeviceAction::None);
+        assert_eq!(
+            decide_device_action("", false, None, false),
+            DeviceAction::None
+        );
     }
 
     /// 文案：没在播时不能说「播放已暂停」（用户只是选了个没插上的设备）。
@@ -6190,9 +8014,17 @@ mod command_channel_tests {
 
     fn track(platform: &str, id: &str) -> Track {
         Track {
-            id: id.into(), platform: SourceId::new(platform), title: id.into(),
-            singer: String::new(), album: String::new(), pic_url: String::new(),
-            duration: 0.0, recording: Default::default(), music_id: None, start_ms: None, end_ms: None,
+            id: id.into(),
+            platform: SourceId::new(platform),
+            title: id.into(),
+            singer: String::new(),
+            album: String::new(),
+            pic_url: String::new(),
+            duration: 0.0,
+            recording: Default::default(),
+            music_id: None,
+            start_ms: None,
+            end_ms: None,
         }
     }
 
@@ -6202,14 +8034,15 @@ mod command_channel_tests {
     }
 
     #[test]
-    fn gapless_output_promotes_the_preloaded_track_to_the_current_source_mount_then_loads_its_successor() {
+    fn gapless_output_promotes_the_preloaded_track_to_the_current_source_mount_then_loads_its_successor(
+    ) {
         exercise_gapless_current_source(false);
     }
 
     fn exercise_gapless_current_source(no_next: bool) {
         use super::{
-            AudioCmd, PreloadCurrent, PreloadFlags, PreloadPrepare, PreloadQuality,
-            PreloadRender, PreloadState, SourceRecoveryContext, StallWatch,
+            AudioCmd, PreloadCurrent, PreloadFlags, PreloadPrepare, PreloadQuality, PreloadRender,
+            PreloadState, SourceRecoveryContext, StallWatch,
         };
         use crate::audio::{AudioFx, PlaybackStatus, Quality};
         use rodio::{ChannelCount, SampleRate, Source};
@@ -6224,53 +8057,85 @@ mod command_channel_tests {
         let path_c = root.join(format!("gapless-current-mount-preloaded-c-{no_next}.wav"));
         for path in [&path_a, &path_c] {
             let mut file = std::fs::OpenOptions::new()
-                .write(true).create_new(true).open(path).expect("create an owned WAV fixture");
-            file.write_all(wav).expect("write the existing self-authored WAV bytes");
+                .write(true)
+                .create_new(true)
+                .open(path)
+                .expect("create an owned WAV fixture");
+            file.write_all(wav)
+                .expect("write the existing self-authored WAV bytes");
             file.flush().expect("flush the owned WAV fixture");
         }
 
         let (engine, inbox) = AudioEngine::command_channel();
         let (player, output) = engine.player_channel();
-        let mut output = rodio::source::UniformSourceIterator::new(output,
-            ChannelCount::new(1).unwrap(), SampleRate::new(1_000).unwrap());
+        let mut output = rodio::source::UniformSourceIterator::new(
+            output,
+            ChannelCount::new(1).unwrap(),
+            SampleRate::new(1_000).unwrap(),
+        );
         let fx = Arc::new(AudioFx::new());
         let epoch = Instant::now();
         let mut load_gen = 0;
         let original_a = engine.begin_play_intent();
         let mut reply = engine.send_queue(
-            vec![track("source-a", "A"), track("source-c", "C")], 0, Some(original_a),
+            vec![track("source-a", "A"), track("source-c", "C")],
+            0,
+            Some(original_a),
         );
         let AudioDelivery::Playback(plan) = inbox
-            .recv_timeout(Duration::from_secs(5), &mut load_gen).expect("receive the original A queue")
-            else { panic!("the real original A queue must commit"); };
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .expect("receive the original A queue")
+        else {
+            panic!("the real original A queue must commit");
+        };
         let receipt = reply.try_recv().expect("the original A queue receipt");
         assert!(receipt.applied);
         let a = receipt.target.expect("the actual accepted A target");
         assert_eq!(a.generation, original_a);
         assert_eq!(plan.target.as_ref(), Some(&a));
-        let port_a = plan.port.clone().expect("A's actual original reserved mount");
+        let port_a = plan
+            .port
+            .clone()
+            .expect("A's actual original reserved mount");
         assert_eq!(port_a.stamp().target, a);
-        let request_a = engine.prepare_source_load(
-            plan.track.clone().expect("actual A loader track"), Some(a.clone()), Some(port_a.clone()),
-            load_gen, true, 0,
-        ).expect("prepare A with its actual original source reservation");
+        let request_a = engine
+            .prepare_source_load(
+                plan.track.clone().expect("actual A loader track"),
+                Some(a.clone()),
+                Some(port_a.clone()),
+                load_gen,
+                true,
+                0,
+            )
+            .expect("prepare A with its actual original source reservation");
         assert!(Arc::ptr_eq(request_a.port.as_ref().unwrap(), &port_a));
-        let decoder_a = request_a.decode_local_or_report(&engine, &path_a)
+        let decoder_a = request_a
+            .decode_local_or_report(&engine, &path_a)
             .expect("the actual local A decoder must open the owned WAV");
         assert_eq!(decoder_a.channels().get(), 1);
         assert_eq!(decoder_a.sample_rate().get(), 8_000);
         assert_eq!(decoder_a.total_duration(), Some(Duration::from_millis(384)));
-        player.append(engine.bind_source(port_a.clone(), Box::new(decoder_a), 0,
-            fx.clone(), epoch, None));
+        player.append(engine.bind_source(
+            port_a.clone(),
+            Box::new(decoder_a),
+            0,
+            fx.clone(),
+            epoch,
+            None,
+        ));
         assert!(engine.complete_source_mount(&port_a));
         let mut playing = engine.snapshot();
         playing.status = PlaybackStatus::Playing;
         playing.duration_ms = 384;
         playing.is_local = true;
         assert!(engine.publish_source_state(&port_a, playing));
-        for _ in 0..128 { assert!(output.next().is_some()); }
+        for _ in 0..128 {
+            assert!(output.next().is_some());
+        }
         assert!(port_a.is_live() && port_a.position_ms() > 0 && !player.empty());
-        let current_mount = engine.current_source_mount().expect("real physical current A");
+        let current_mount = engine
+            .current_source_mount()
+            .expect("real physical current A");
         assert!(Arc::ptr_eq(&current_mount, &port_a));
         assert!(Arc::ptr_eq(&engine.source_mount(&a).unwrap(), &port_a));
         assert_eq!(engine.snapshot().track_id.as_deref(), Some("A"));
@@ -6279,37 +8144,54 @@ mod command_channel_tests {
         let original_load_gen = load_gen;
         assert_eq!(original_load_gen, 1);
         let mut current_progress = Some(current_mount.progress());
-        assert!(Arc::ptr_eq(current_progress.as_ref().unwrap(), &port_a.progress()));
+        assert!(Arc::ptr_eq(
+            current_progress.as_ref().unwrap(),
+            &port_a.progress()
+        ));
         // A was decoded by the real Local branch, which has no RangeShared.
         let mut current_shared = None;
         let mut recovery = SourceRecoveryContext {
-            auto_next: true, fail_streak: 0, failed_tracks: HashSet::new(),
+            auto_next: true,
+            fail_streak: 0,
+            failed_tracks: HashSet::new(),
         };
         let mut stall_retry = 0;
         let mut watch = StallWatch::default();
         let flags = PreloadFlags {
-            gapless: true, sleep_after_track: engine.snapshot().sleep_after_track,
+            gapless: true,
+            sleep_after_track: engine.snapshot().sleep_after_track,
             auto_next: recovery.auto_next,
         };
         let default_quality = engine.snapshot().quality;
         let track_quality = Some((a.id.clone(), Quality::new("a-only")));
         let source_qualities = HashMap::from([("source-c".to_owned(), Quality::new("flac"))]);
         let mut preload = PreloadState::default();
-        let request_c = engine.prepare_preload(
-            &mut preload, PreloadPrepare {
-                flags, pausing: current_mount.is_paused(),
-                current_progress: current_progress.as_ref(), current_mount: Some(&current_mount),
-                target: Some(&a), load_gen,
-                quality: PreloadQuality {
-                    default_quality: &default_quality, track_quality: &track_quality,
-                    source_qualities: &source_qualities,
+        let request_c = engine
+            .prepare_preload(
+                &mut preload,
+                PreloadPrepare {
+                    flags,
+                    pausing: current_mount.is_paused(),
+                    current_progress: current_progress.as_ref(),
+                    current_mount: Some(&current_mount),
+                    target: Some(&a),
+                    load_gen,
+                    quality: PreloadQuality {
+                        default_quality: &default_quality,
+                        track_quality: &track_quality,
+                        source_qualities: &source_qualities,
+                    },
                 },
-            }, |_| false,
-        ).expect("the real playing A must prepare its existing queue successor C");
+                |_| false,
+            )
+            .expect("the real playing A must prepare its existing queue successor C");
         assert_eq!(request_c.request.track.id, "C");
         assert_eq!(request_c.request.track.platform.as_str(), "source-c");
         assert_eq!(request_c.request.target.as_ref(), Some(&a));
-        assert!(request_c.request.port.is_none(), "speculation must not reserve a normal C mount");
+        assert!(
+            request_c.request.port.is_none(),
+            "speculation must not reserve a normal C mount"
+        );
         assert!(request_c.request.autoplay && request_c.request.start_ms == 0);
         assert_eq!(request_c.quality, Quality::new("flac"));
         let selected_quality = request_c.quality.clone();
@@ -6317,18 +8199,43 @@ mod command_channel_tests {
         assert!(Arc::ptr_eq(preload.original_mount().unwrap(), &port_a));
         assert_eq!(preload.original_stamp(), Some(&original_stamp));
         assert_eq!(preload.original_load_gen(), Some(original_load_gen));
-        assert!(Arc::ptr_eq(&engine.current_source_mount().unwrap(), &port_a));
+        assert!(Arc::ptr_eq(
+            &engine.current_source_mount().unwrap(),
+            &port_a
+        ));
         assert_eq!(load_gen, original_load_gen);
-        request_c.dispatch_local(&engine, path_c).expect("dispatch the real owned C local preload");
+        request_c
+            .dispatch_local(&engine, path_c)
+            .expect("dispatch the real owned C local preload");
         let AudioDelivery::Command(cmd) = inbox
-            .recv_timeout(Duration::from_secs(5), &mut load_gen).expect("receive the real C preload packet")
-            else { panic!("the actual preload must reach the ordinary command delivery"); };
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .expect("receive the real C preload packet")
+        else {
+            panic!("the actual preload must reach the ordinary command delivery");
+        };
         match &cmd {
-            AudioCmd::LoadReady { target, port, track, shared, duration_ms, start_at, autoplay,
-                is_local, url_fetched_at, play_url, size_bytes, gen, preload: true, .. } => {
+            AudioCmd::LoadReady {
+                target,
+                port,
+                track,
+                shared,
+                duration_ms,
+                start_at,
+                autoplay,
+                is_local,
+                url_fetched_at,
+                play_url,
+                size_bytes,
+                gen,
+                preload: true,
+                ..
+            } => {
                 assert_eq!(target.as_ref(), Some(&a));
                 assert!(port.is_none() && shared.is_none());
-                assert_eq!((track.platform.as_str(), track.id.as_str()), ("source-c", "C"));
+                assert_eq!(
+                    (track.platform.as_str(), track.id.as_str()),
+                    ("source-c", "C")
+                );
                 assert_eq!(*duration_ms, 384);
                 assert!(start_at.is_none() && *autoplay && *is_local);
                 assert!(url_fetched_at.is_none() && play_url.is_none());
@@ -6337,40 +8244,92 @@ mod command_channel_tests {
             }
             _ => panic!("dispatch_local must produce the actual preload:true LoadReady receipt"),
         }
-        assert!(matches!(engine.append_preloaded(
-            cmd, &mut preload, flags, PreloadRender { player: &player, fx: &fx, epoch }, || None,
-        ), Ok(true)), "the actual accepted preload receipt must append to the same real Player");
-        let c_progress = Arc::clone(preload.prepared_progress().expect("the actual prepared C slot"));
+        assert!(
+            matches!(
+                engine.append_preloaded(
+                    cmd,
+                    &mut preload,
+                    flags,
+                    PreloadRender {
+                        player: &player,
+                        fx: &fx,
+                        epoch
+                    },
+                    || None,
+                ),
+                Ok(true)
+            ),
+            "the actual accepted preload receipt must append to the same real Player"
+        );
+        let c_progress = Arc::clone(
+            preload
+                .prepared_progress()
+                .expect("the actual prepared C slot"),
+        );
         assert_eq!(c_progress.position_ms(), 0);
-        assert!(preload.take_started().is_none(), "no transition before normal C output");
+        assert!(
+            preload.take_started().is_none(),
+            "no transition before normal C output"
+        );
         // started() alone can precede decoder.next(); it is not first-Some proof.
         // Positive content position requires actual decoder Some through ordinary output.
         for _ in 0..2_048 {
             assert!(output.next().is_some(), "pull the ordinary software output");
-            if c_progress.position_ms() > 0 { break; }
+            if c_progress.position_ms() > 0 {
+                break;
+            }
         }
-        assert!(c_progress.position_ms() > 0, "owned C decoder never reached ordinary output");
-        assert!(port_a.position_ms() >= 384, "the original owned A really reached EOF");
+        assert!(
+            c_progress.position_ms() > 0,
+            "owned C decoder never reached ordinary output"
+        );
+        assert!(
+            port_a.position_ms() >= 384,
+            "the original owned A really reached EOF"
+        );
         assert!(!player.empty(), "C is still physically playing");
-        let started = preload.take_started().expect("take the actual C slot after real C content");
-        assert_eq!((started.track().platform.as_str(), started.track().id.as_str()), ("source-c", "C"));
+        let started = preload
+            .take_started()
+            .expect("take the actual C slot after real C content");
+        assert_eq!(
+            (
+                started.track().platform.as_str(),
+                started.track().id.as_str()
+            ),
+            ("source-c", "C")
+        );
         assert!(Arc::ptr_eq(started.progress(), &c_progress));
         assert!(Arc::ptr_eq(started.original_mount().unwrap(), &port_a));
         assert_eq!(started.original_stamp(), Some(&original_stamp));
         assert_eq!(started.original_load_gen(), original_load_gen);
-        let admitted = engine.admit_started_preload(
-            started, &preload, Some(&current_mount), current_progress.as_ref(), &mut load_gen,
-        ).expect("admit the actual C slot against A and the real inbox actor clock");
-        let metadata = engine.sync_preload_current(admitted, &load_gen, PreloadCurrent {
-            current_progress: &mut current_progress, current_shared: &mut current_shared,
-            failed_tracks: &mut recovery.failed_tracks, fail_streak: &mut recovery.fail_streak,
-            stall_retry: &mut stall_retry, watch: &mut watch,
-        }).expect("consume the original physical C admission at current/Queue sync");
+        let admitted = engine
+            .admit_started_preload(
+                started,
+                &preload,
+                Some(&current_mount),
+                current_progress.as_ref(),
+                &mut load_gen,
+            )
+            .expect("admit the actual C slot against A and the real inbox actor clock");
+        let metadata = engine
+            .sync_preload_current(
+                admitted,
+                &load_gen,
+                PreloadCurrent {
+                    current_progress: &mut current_progress,
+                    current_shared: &mut current_shared,
+                    failed_tracks: &mut recovery.failed_tracks,
+                    fail_streak: &mut recovery.fail_streak,
+                    stall_retry: &mut stall_retry,
+                    watch: &mut watch,
+                },
+            )
+            .expect("consume the original physical C admission at current/Queue sync");
         assert!(Arc::ptr_eq(current_progress.as_ref().unwrap(), &c_progress));
         let content_position_ms = current_progress.as_ref().unwrap().position_ms();
-        let _published = engine.sync_preload_metadata(
-            metadata, &load_gen, content_position_ms, selected_quality,
-        ).expect("publish the original C metadata under its actual advanced actor clock");
+        let _published = engine
+            .sync_preload_metadata(metadata, &load_gen, content_position_ms, selected_quality)
+            .expect("publish the original C metadata under its actual advanced actor clock");
         let snapshot = engine.snapshot();
         let queue = engine.queue_snapshot();
         assert_eq!(snapshot.track_id.as_deref(), Some("C"));
@@ -6380,7 +8339,9 @@ mod command_channel_tests {
         assert!(snapshot.position_ms > 0 && snapshot.is_local);
         assert_eq!((snapshot.queue_index, queue.index), (Some(1), Some(1)));
         assert_eq!(queue.current().unwrap().id, "C");
-        let physical = engine.current_source_mount().expect("current physical source after C output");
+        let physical = engine
+            .current_source_mount()
+            .expect("current physical source after C output");
 
         // First regression assertion: logical C must own the physical current-source boundary.
         assert_eq!(
@@ -6391,75 +8352,144 @@ mod command_channel_tests {
         assert_eq!(load_gen, original_load_gen.wrapping_add(1));
         let c = physical.stamp().target.clone();
         assert!(Arc::ptr_eq(&engine.source_mount(&c).unwrap(), &physical));
-        assert!(engine.begin_source_seek(&a, 120).is_err(), "old A cannot seek the actual C remainder");
+        assert!(
+            engine.begin_source_seek(&a, 120).is_err(),
+            "old A cannot seek the actual C remainder"
+        );
         let a_position = port_a.position_ms();
-        let mut pending_seek = engine.begin_source_seek(&c, 120)
+        let mut pending_seek = engine
+            .begin_source_seek(&c, 120)
             .expect("actual gapless C must retain its original source-bound seek entry");
         let mut seek_receipt = None;
         for _ in 0..64 {
             assert!(output.next().is_some());
             if let Ok(result) = pending_seek.try_recv() {
-                seek_receipt = Some(result.expect("the real C remainder must accept its original seek"));
+                seek_receipt =
+                    Some(result.expect("the real C remainder must accept its original seek"));
                 break;
             }
         }
-        let seek_receipt = seek_receipt.expect("ordinary output must finish the actual C bound seek");
+        let seek_receipt =
+            seek_receipt.expect("ordinary output must finish the actual C bound seek");
         assert_eq!(&seek_receipt.stamp, physical.stamp());
         assert_eq!(seek_receipt.content_position_ms, 120);
         assert_eq!(engine.snapshot().position_ms, 120);
         assert!(c_progress.position_ms() >= 120);
-        assert_eq!(port_a.position_ms(), a_position, "C seek cannot reset A's exhausted decoder");
-        assert!(Arc::ptr_eq(&engine.current_source_mount().unwrap(), &physical));
+        assert_eq!(
+            port_a.position_ms(),
+            a_position,
+            "C seek cannot reset A's exhausted decoder"
+        );
+        assert!(Arc::ptr_eq(
+            &engine.current_source_mount().unwrap(),
+            &physical
+        ));
         assert!(Arc::ptr_eq(&physical.progress(), &c_progress));
 
         let paused_c_position = c_progress.position_ms();
-        assert_eq!(engine.set_source_paused(&c, true).expect("pause the original gapless C"), *physical.stamp());
+        assert_eq!(
+            engine
+                .set_source_paused(&c, true)
+                .expect("pause the original gapless C"),
+            *physical.stamp()
+        );
         assert_eq!(engine.snapshot().status, PlaybackStatus::Paused);
-        for _ in 0..16 { assert!(output.next().is_some()); }
-        assert_eq!(c_progress.position_ms(), paused_c_position, "paused C must not pull its original decoder");
-        assert!(engine.set_source_paused(&a, false).is_err(), "exhausted A cannot resume C");
+        for _ in 0..16 {
+            assert!(output.next().is_some());
+        }
+        assert_eq!(
+            c_progress.position_ms(),
+            paused_c_position,
+            "paused C must not pull its original decoder"
+        );
+        assert!(
+            engine.set_source_paused(&a, false).is_err(),
+            "exhausted A cannot resume C"
+        );
         assert_eq!(engine.snapshot().status, PlaybackStatus::Paused);
-        assert_eq!(engine.set_source_paused(&c, false).expect("resume the original gapless C"), *physical.stamp());
+        assert_eq!(
+            engine
+                .set_source_paused(&c, false)
+                .expect("resume the original gapless C"),
+            *physical.stamp()
+        );
         assert_eq!(engine.snapshot().status, PlaybackStatus::Playing);
-        assert!(Arc::ptr_eq(&engine.current_source_mount().unwrap(), &physical));
+        assert!(Arc::ptr_eq(
+            &engine.current_source_mount().unwrap(),
+            &physical
+        ));
         assert_eq!(port_a.position_ms(), a_position);
 
         let speed_c_position = c_progress.position_ms();
-        assert_eq!(engine.set_source_speed(&c, 2.0).expect("speed the original gapless C"), *physical.stamp());
-        assert!(engine.set_source_speed(&a, 0.5).is_err(), "exhausted A cannot change C's rate");
+        assert_eq!(
+            engine
+                .set_source_speed(&c, 2.0)
+                .expect("speed the original gapless C"),
+            *physical.stamp()
+        );
+        assert!(
+            engine.set_source_speed(&a, 0.5).is_err(),
+            "exhausted A cannot change C's rate"
+        );
         assert_eq!(engine.snapshot().speed, 2.0);
-        for _ in 0..16 { assert!(output.next().is_some()); }
+        for _ in 0..16 {
+            assert!(output.next().is_some());
+        }
         let content_advance = c_progress.position_ms() - speed_c_position;
         assert!((24..=48).contains(&content_advance),
             "2x C must consume about 32 content ms through sixteen real 1000Hz mono output pulls, got {content_advance}");
-        assert!(Arc::ptr_eq(&engine.current_source_mount().unwrap(), &physical));
+        assert!(Arc::ptr_eq(
+            &engine.current_source_mount().unwrap(),
+            &physical
+        ));
         assert!(Arc::ptr_eq(&physical.progress(), &c_progress));
         assert_eq!(port_a.position_ms(), a_position);
 
         let mut sleep_after_c = engine.snapshot();
         sleep_after_c.sleep_after_track = true;
         assert!(engine.publish_source_state(&physical, sleep_after_c));
-        assert!(!engine.snapshot().sleep_after_track, "source metadata must preserve the actual user sleep scalar");
-        if no_next { assert_eq!(engine.remove_queue_indices(&[0, 1]), 2); }
+        assert!(
+            !engine.snapshot().sleep_after_track,
+            "source metadata must preserve the actual user sleep scalar"
+        );
+        if no_next {
+            assert_eq!(engine.remove_queue_indices(&[0, 1]), 2);
+        }
         assert_eq!(engine.snapshot().track_id.as_deref(), Some("C"));
         assert_eq!(engine.snapshot().status, PlaybackStatus::Playing);
         for _ in 0..2_048 {
-            if player.empty() { break; }
+            if player.empty() {
+                break;
+            }
             assert!(output.next().is_some());
         }
-        assert!(player.empty(), "the same Player must naturally drain C's actual remainder");
-        assert!(physical.has_drained_eof(), "only the actual outer None can qualify C EOF");
+        assert!(
+            player.empty(),
+            "the same Player must naturally drain C's actual remainder"
+        );
+        assert!(
+            physical.has_drained_eof(),
+            "only the actual outer None can qualify C EOF"
+        );
         assert!(c_progress.position_ms() >= 384);
         let c_eof_load_gen = load_gen;
         engine.source_finished(physical.clone());
-        let AudioDelivery::AutomaticPlayback { advance, request } =
-            inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap()
-            else { panic!("the same original C must commit its actual drained EOF"); };
+        let AudioDelivery::AutomaticPlayback { advance, request } = inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap()
+        else {
+            panic!("the same original C must commit its actual drained EOF");
+        };
         if no_next {
-            assert!(!advance.sleep_fired && advance.track.is_none() && request.is_none(),
-                "the actual empty queue stops at C EOF; metadata cannot arm sleep-after-track");
+            assert!(
+                !advance.sleep_fired && advance.track.is_none() && request.is_none(),
+                "the actual empty queue stops at C EOF; metadata cannot arm sleep-after-track"
+            );
             assert_eq!(advance.target, c);
-            assert_eq!(load_gen, c_eof_load_gen, "stopping at C EOF must not invent a successor load");
+            assert_eq!(
+                load_gen, c_eof_load_gen,
+                "stopping at C EOF must not invent a successor load"
+            );
             let stopped = serde_json::to_value(&advance.snapshot).unwrap();
             assert_eq!(stopped["trackId"], "C");
             assert_eq!(stopped["status"], "stopped");
@@ -6473,18 +8503,31 @@ mod command_channel_tests {
             assert_eq!(advance.track.as_ref().unwrap().id, "A");
             assert_eq!(load_gen, c_eof_load_gen.wrapping_add(1));
             assert_eq!(advance.target.generation, c.generation + 1);
-            assert_eq!((advance.target.platform.as_str(), advance.target.id.as_str()), ("source-a", "A"));
+            assert_eq!(
+                (advance.target.platform.as_str(), advance.target.id.as_str()),
+                ("source-a", "A")
+            );
             assert_eq!(engine.queue_snapshot().current().unwrap().id, "A");
             let request = request.expect("C's actual successor must retain its original loader");
             assert_eq!(request.target.as_ref(), Some(&advance.target));
-            let fresh_a = request.port.clone().expect("the actual successor reservation");
+            let fresh_a = request
+                .port
+                .clone()
+                .expect("the actual successor reservation");
             assert_eq!(fresh_a.stamp().target, advance.target);
             assert_ne!(fresh_a.stamp().mount_nonce, port_a.stamp().mount_nonce);
             assert!(!Arc::ptr_eq(&fresh_a, &port_a));
-            let decoder = request.decode_local_or_report(&engine, &path_a)
+            let decoder = request
+                .decode_local_or_report(&engine, &path_a)
                 .expect("decode the actual successor from the same owned A file");
-            player.append(engine.bind_source(fresh_a.clone(), Box::new(decoder), 0,
-                fx.clone(), epoch, None));
+            player.append(engine.bind_source(
+                fresh_a.clone(),
+                Box::new(decoder),
+                0,
+                fx.clone(),
+                epoch,
+                None,
+            ));
             assert!(engine.complete_source_mount(&fresh_a));
             let mut playing = engine.snapshot();
             playing.status = PlaybackStatus::Playing;
@@ -6493,12 +8536,23 @@ mod command_channel_tests {
             assert!(engine.publish_source_state(&fresh_a, playing));
             for _ in 0..2_048 {
                 assert!(output.next().is_some());
-                if fresh_a.position_ms() > 0 { break; }
+                if fresh_a.position_ms() > 0 {
+                    break;
+                }
             }
             assert!(fresh_a.position_ms() > 0);
-            assert!(Arc::ptr_eq(&engine.current_source_mount().unwrap(), &fresh_a));
-            assert!(engine.set_source_paused(&a, true).is_err(), "earlier same-identity A cannot pause the fresh A mount");
-            assert!(engine.set_source_speed(&c, 0.5).is_err(), "finished C cannot change its actual successor");
+            assert!(Arc::ptr_eq(
+                &engine.current_source_mount().unwrap(),
+                &fresh_a
+            ));
+            assert!(
+                engine.set_source_paused(&a, true).is_err(),
+                "earlier same-identity A cannot pause the fresh A mount"
+            );
+            assert!(
+                engine.set_source_speed(&c, 0.5).is_err(),
+                "finished C cannot change its actual successor"
+            );
             assert_eq!(fresh_a.stamp().target, advance.target);
         }
         assert_eq!(port_a.position_ms(), a_position);
@@ -6517,67 +8571,139 @@ mod command_channel_tests {
         let mut load_gen = 0;
         let z_ticket = engine.begin_play_intent();
         let mut z_reply = engine.send_queue(vec![track("source-z", "Z")], 0, Some(z_ticket));
-        let AudioDelivery::Playback(z_plan) = inbox.recv_timeout(Duration::from_secs(5), &mut load_gen)
-            .unwrap() else { panic!("the real predecessor queue must commit"); };
+        let AudioDelivery::Playback(z_plan) = inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap()
+        else {
+            panic!("the real predecessor queue must commit");
+        };
         let z = z_reply.try_recv().unwrap().target.unwrap();
         let port_z = z_plan.port.clone().unwrap();
         let wav = include_bytes!("../../tests/fixtures/self-authored-silence.wav");
         let decoder = rodio::Decoder::new(Cursor::new(wav.to_vec())).unwrap();
-        player.append(engine.bind_source(port_z.clone(), Box::new(decoder), 0,
-            Arc::new(AudioFx::new()), Instant::now(), None));
+        player.append(engine.bind_source(
+            port_z.clone(),
+            Box::new(decoder),
+            0,
+            Arc::new(AudioFx::new()),
+            Instant::now(),
+            None,
+        ));
         assert!(engine.complete_source_mount(&port_z));
         let mut metadata = engine.snapshot();
         metadata.status = PlaybackStatus::Playing;
         metadata.duration_ms = 384;
         assert!(engine.publish_source_state(&port_z, metadata));
-        for _ in 0..128 { assert!(output.next().is_some()); }
-        assert!(port_z.position_ms() > 0, "Z really plays before A starts loading");
+        for _ in 0..128 {
+            assert!(output.next().is_some());
+        }
+        assert!(
+            port_z.position_ms() > 0,
+            "Z really plays before A starts loading"
+        );
         assert!(!player.empty(), "the predecessor has not naturally drained");
 
         let a_ticket = engine.begin_play_intent();
-        let mut a_reply = engine.send_queue(vec![track("source-a", "A"), track("source-c", "C")],
-            0, Some(a_ticket));
-        let AudioDelivery::Playback(a_plan) = inbox.recv_timeout(Duration::from_secs(5), &mut load_gen)
-            .unwrap() else { panic!("A must commit its original loading request"); };
+        let mut a_reply = engine.send_queue(
+            vec![track("source-a", "A"), track("source-c", "C")],
+            0,
+            Some(a_ticket),
+        );
+        let AudioDelivery::Playback(a_plan) = inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap()
+        else {
+            panic!("A must commit its original loading request");
+        };
         let a = a_reply.try_recv().unwrap().target.unwrap();
         let port_a = a_plan.port.clone().unwrap();
         assert_eq!(load_gen, 2);
-        assert!(Arc::ptr_eq(&engine.current_source_mount().unwrap(), &port_z));
+        assert!(Arc::ptr_eq(
+            &engine.current_source_mount().unwrap(),
+            &port_z
+        ));
         assert!(!Arc::ptr_eq(&port_a, &port_z));
-        let request_a = engine.prepare_source_load(a_plan.track.clone().unwrap(), Some(a.clone()),
-            Some(port_a.clone()), load_gen, true, 0).expect("the original reserved A loader");
-        let bad_path = crate::public_test_fixture::root().join("failed-original-reserved-loader-invalid-audio.bin");
-        let mut bad = std::fs::OpenOptions::new().write(true).create_new(true).open(&bad_path).unwrap();
-        bad.write_all(b"owned fixture: this is deliberately not an audio container").unwrap();
+        let request_a = engine
+            .prepare_source_load(
+                a_plan.track.clone().unwrap(),
+                Some(a.clone()),
+                Some(port_a.clone()),
+                load_gen,
+                true,
+                0,
+            )
+            .expect("the original reserved A loader");
+        let bad_path = crate::public_test_fixture::root()
+            .join("failed-original-reserved-loader-invalid-audio.bin");
+        let mut bad = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&bad_path)
+            .unwrap();
+        bad.write_all(b"owned fixture: this is deliberately not an audio container")
+            .unwrap();
         bad.flush().unwrap();
         drop(bad);
-        let detail = request_a.decode_local_or_report(&engine, &bad_path).err()
+        let detail = request_a
+            .decode_local_or_report(&engine, &bad_path)
+            .err()
             .expect("the actual local decoder must reject the owned invalid bytes");
-        assert!(detail.contains("解码失败"), "File::open succeeded; the decoder really failed: {detail}");
-        let AudioDelivery::SourceFailure(input) = inbox.recv_timeout(Duration::from_secs(5), &mut load_gen)
-            .unwrap() else { panic!("the real failure packet must reach the production inbox"); };
+        assert!(
+            detail.contains("解码失败"),
+            "File::open succeeded; the decoder really failed: {detail}"
+        );
+        let AudioDelivery::SourceFailure(input) = inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap()
+        else {
+            panic!("the real failure packet must reach the production inbox");
+        };
         assert!(Arc::ptr_eq(&input.original, &port_a));
         assert_eq!(input.original.stamp().target, a);
-        assert_eq!((input.kind, input.track_id.as_str(), input.gen, input.autoplay, input.stalled),
-            ("load", "A", 2, true, false));
+        assert_eq!(
+            (
+                input.kind,
+                input.track_id.as_str(),
+                input.gen,
+                input.autoplay,
+                input.stalled
+            ),
+            ("load", "A", 2, true, false)
+        );
         assert!(input.message.contains(&detail));
-        assert!(Arc::ptr_eq(&engine.current_source_mount().unwrap(), &port_z));
+        assert!(Arc::ptr_eq(
+            &engine.current_source_mount().unwrap(),
+            &port_z
+        ));
         let mut recovery = SourceRecoveryContext {
-            auto_next: true, fail_streak: 0, failed_tracks: std::collections::HashSet::new(),
+            auto_next: true,
+            fail_streak: 0,
+            failed_tracks: std::collections::HashSet::new(),
         };
-        let applied = engine.apply_source_failure(*input, &mut recovery, &mut load_gen)
+        let applied = engine
+            .apply_source_failure(*input, &mut recovery, &mut load_gen)
             .expect("the original reserved A failure is valid even when physical current is Z");
         assert_eq!(engine.queue_snapshot().current().unwrap().id, "C");
         assert_eq!(engine.snapshot().track_id.as_deref(), Some("C"));
         assert_eq!(engine.snapshot().status, PlaybackStatus::Loading);
-        assert_eq!(load_gen, 3, "only one real loading generation is added for C");
+        assert_eq!(
+            load_gen, 3,
+            "only one real loading generation is added for C"
+        );
         assert_eq!(recovery.fail_streak, 1);
         assert!(recovery.failed_tracks.contains("A"));
         assert!(recovery.auto_next);
-        let SourceFailureEffect::Advance { track: selected, target, request } = applied.effect
-            else { panic!("ordinary original failure must recover to the real next candidate"); };
+        let SourceFailureEffect::Advance {
+            track: selected,
+            target,
+            request,
+        } = applied.effect
+        else {
+            panic!("ordinary original failure must recover to the real next candidate");
+        };
         assert_eq!(selected.id, "C");
-        let request = request.expect("actual failure-selected C has no valid original C loader/port");
+        let request =
+            request.expect("actual failure-selected C has no valid original C loader/port");
         let c = request.target.clone().unwrap();
         let port_c = request.port.clone().unwrap();
         assert_eq!((c.platform.as_str(), c.id.as_str()), ("source-c", "C"));
@@ -6587,19 +8713,39 @@ mod command_channel_tests {
         assert_ne!(port_c.stamp().mount_nonce, port_a.stamp().mount_nonce);
         assert_ne!(port_c.stamp().mount_nonce, port_z.stamp().mount_nonce);
         assert!(!Arc::ptr_eq(&port_c, &port_a) && !Arc::ptr_eq(&port_c, &port_z));
-        assert!(Arc::ptr_eq(&engine.current_source_mount().unwrap(), &port_z));
+        assert!(Arc::ptr_eq(
+            &engine.current_source_mount().unwrap(),
+            &port_z
+        ));
         let decoder = rodio::Decoder::new(Cursor::new(wav.to_vec())).unwrap();
-        player.append(engine.bind_source(port_c.clone(), Box::new(decoder), 0,
-            Arc::new(AudioFx::new()), Instant::now(), None));
-        assert!(engine.complete_source_mount(&port_c), "complete the same actual C reservation");
-        assert!(Arc::ptr_eq(&engine.current_source_mount().unwrap(), &port_c));
+        player.append(engine.bind_source(
+            port_c.clone(),
+            Box::new(decoder),
+            0,
+            Arc::new(AudioFx::new()),
+            Instant::now(),
+            None,
+        ));
+        assert!(
+            engine.complete_source_mount(&port_c),
+            "complete the same actual C reservation"
+        );
+        assert!(Arc::ptr_eq(
+            &engine.current_source_mount().unwrap(),
+            &port_c
+        ));
         assert!(engine.set_source_speed(&c, 2.0).is_ok());
         assert_eq!(port_c.speed(), 2.0);
         for _ in 0..8_192 {
             assert!(output.next().is_some());
-            if port_c.position_ms() > 0 { break; }
+            if port_c.position_ms() > 0 {
+                break;
+            }
         }
-        assert!(port_c.position_ms() > 0, "the actual failure-selected C reaches software output");
+        assert!(
+            port_c.position_ms() > 0,
+            "the actual failure-selected C reaches software output"
+        );
     }
 
     #[test]
@@ -6611,56 +8757,102 @@ mod command_channel_tests {
         let (engine, inbox) = AudioEngine::command_channel();
         let mut load_gen = 0;
         let a_ticket = engine.begin_play_intent();
-        let mut a_reply = engine.send_queue(vec![track("source-a", "A"), track("source-c", "C")],
-            0, Some(a_ticket));
-        let AudioDelivery::Playback(a_plan) = inbox.recv_timeout(Duration::from_secs(5), &mut load_gen)
-            .unwrap() else { panic!("the original A loading request must commit"); };
+        let mut a_reply = engine.send_queue(
+            vec![track("source-a", "A"), track("source-c", "C")],
+            0,
+            Some(a_ticket),
+        );
+        let AudioDelivery::Playback(a_plan) = inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap()
+        else {
+            panic!("the original A loading request must commit");
+        };
         let a = a_reply.try_recv().unwrap().target.unwrap();
         let port_a = a_plan.port.clone().unwrap();
-        let request_a = engine.prepare_source_load(a_plan.track.clone().unwrap(), Some(a.clone()),
-            Some(port_a.clone()), load_gen, true, 0).unwrap();
+        let request_a = engine
+            .prepare_source_load(
+                a_plan.track.clone().unwrap(),
+                Some(a.clone()),
+                Some(port_a.clone()),
+                load_gen,
+                true,
+                0,
+            )
+            .unwrap();
         let b = engine.begin_play_intent();
         let before = serde_json::to_value(engine.snapshot()).unwrap();
         let before_queue = engine.queue_snapshot();
         let before_tracks = serde_json::to_value(&before_queue.tracks).unwrap();
         let before_gen = load_gen;
         let mut recovery = SourceRecoveryContext {
-            auto_next: true, fail_streak: 0, failed_tracks: std::collections::HashSet::new(),
+            auto_next: true,
+            fail_streak: 0,
+            failed_tracks: std::collections::HashSet::new(),
         };
-        let bad_path = crate::public_test_fixture::root().join("pending-b-before-original-loader-failure.bin");
-        let mut bad = std::fs::OpenOptions::new().write(true).create_new(true).open(&bad_path).unwrap();
-        bad.write_all(b"owned invalid audio bytes for the original pending loader").unwrap();
+        let bad_path =
+            crate::public_test_fixture::root().join("pending-b-before-original-loader-failure.bin");
+        let mut bad = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&bad_path)
+            .unwrap();
+        bad.write_all(b"owned invalid audio bytes for the original pending loader")
+            .unwrap();
         bad.flush().unwrap();
         drop(bad);
-        let detail = request_a.decode_local_or_report(&engine, &bad_path).err().unwrap();
+        let detail = request_a
+            .decode_local_or_report(&engine, &bad_path)
+            .err()
+            .unwrap();
         assert!(detail.contains("解码失败"));
-        let AudioDelivery::SourceFailure(input) = inbox.recv_timeout(Duration::from_secs(5), &mut load_gen)
-            .unwrap() else { panic!("consume the actual original failure packet while B is still pending"); };
+        let AudioDelivery::SourceFailure(input) = inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap()
+        else {
+            panic!("consume the actual original failure packet while B is still pending");
+        };
         assert!(Arc::ptr_eq(&input.original, &port_a));
         assert_eq!(input.gen, before_gen);
-        assert!(engine.apply_source_failure(*input, &mut recovery, &mut load_gen).is_none());
+        assert!(engine
+            .apply_source_failure(*input, &mut recovery, &mut load_gen)
+            .is_none());
         // Assert before B is submitted, so its later commit cannot hide an A mutation.
         assert_eq!(serde_json::to_value(engine.snapshot()).unwrap(), before);
         let after_queue = engine.queue_snapshot();
         assert_eq!(after_queue.index, before_queue.index);
-        assert_eq!(serde_json::to_value(&after_queue.tracks).unwrap(), before_tracks);
+        assert_eq!(
+            serde_json::to_value(&after_queue.tracks).unwrap(),
+            before_tracks
+        );
         assert_eq!(load_gen, before_gen);
         assert!(recovery.auto_next);
         assert_eq!(recovery.fail_streak, 0);
         assert!(recovery.failed_tracks.is_empty());
         assert!(engine.current_source_mount().is_none());
         let mut b_reply = engine.send_queue(vec![track("source-b", "B")], 0, Some(b));
-        let AudioDelivery::Playback(b_plan) = inbox.recv_timeout(Duration::from_secs(5), &mut load_gen)
-            .unwrap() else { panic!("the same original pending B ticket must remain usable"); };
+        let AudioDelivery::Playback(b_plan) = inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap()
+        else {
+            panic!("the same original pending B ticket must remain usable");
+        };
         let ack = b_reply.try_recv().unwrap();
         assert!(ack.applied);
         let target_b = ack.target.unwrap();
         assert_eq!(target_b.generation, b);
-        assert_eq!((target_b.platform.as_str(), target_b.id.as_str()), ("source-b", "B"));
+        assert_eq!(
+            (target_b.platform.as_str(), target_b.id.as_str()),
+            ("source-b", "B")
+        );
         assert_eq!(b_plan.target.as_ref(), Some(&target_b));
         assert_eq!(b_plan.port.as_ref().unwrap().stamp().target, target_b);
         assert_eq!(engine.snapshot().track_id.as_deref(), Some("B"));
-        assert_eq!(load_gen, before_gen + 1, "only original B adds one loading generation");
+        assert_eq!(
+            load_gen,
+            before_gen + 1,
+            "only original B adds one loading generation"
+        );
     }
 
     #[test]
@@ -6672,20 +8864,44 @@ mod command_channel_tests {
         let (engine, inbox) = AudioEngine::command_channel();
         let mut load_gen = 0;
         let a_ticket = engine.begin_play_intent();
-        let mut a_reply = engine.send_queue(vec![track("source-a", "A"), track("source-c", "C")],
-            0, Some(a_ticket));
-        let AudioDelivery::Playback(a_plan) = inbox.recv_timeout(Duration::from_secs(5), &mut load_gen)
-            .unwrap() else { panic!("the original A loader must be prepared first"); };
+        let mut a_reply = engine.send_queue(
+            vec![track("source-a", "A"), track("source-c", "C")],
+            0,
+            Some(a_ticket),
+        );
+        let AudioDelivery::Playback(a_plan) = inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap()
+        else {
+            panic!("the original A loader must be prepared first");
+        };
         let a = a_reply.try_recv().unwrap().target.unwrap();
         let port_a = a_plan.port.clone().unwrap();
-        let request_a = engine.prepare_source_load(a_plan.track.clone().unwrap(), Some(a),
-            Some(port_a.clone()), load_gen, true, 0).unwrap();
-        let bad_path = crate::public_test_fixture::root().join("original-loader-failure-queued-before-pending-b.bin");
-        let mut bad = std::fs::OpenOptions::new().write(true).create_new(true).open(&bad_path).unwrap();
-        bad.write_all(b"owned invalid audio: A fails before the original B ticket begins").unwrap();
+        let request_a = engine
+            .prepare_source_load(
+                a_plan.track.clone().unwrap(),
+                Some(a),
+                Some(port_a.clone()),
+                load_gen,
+                true,
+                0,
+            )
+            .unwrap();
+        let bad_path = crate::public_test_fixture::root()
+            .join("original-loader-failure-queued-before-pending-b.bin");
+        let mut bad = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&bad_path)
+            .unwrap();
+        bad.write_all(b"owned invalid audio: A fails before the original B ticket begins")
+            .unwrap();
         bad.flush().unwrap();
         drop(bad);
-        let detail = request_a.decode_local_or_report(&engine, &bad_path).err().unwrap();
+        let detail = request_a
+            .decode_local_or_report(&engine, &bad_path)
+            .err()
+            .unwrap();
         assert!(detail.contains("解码失败"));
         // A's real failure is already queued. B then begins, but is not submitted yet.
         let b = engine.begin_play_intent();
@@ -6694,32 +8910,54 @@ mod command_channel_tests {
         let before_tracks = serde_json::to_value(&before_queue.tracks).unwrap();
         let before_gen = load_gen;
         let mut recovery = SourceRecoveryContext {
-            auto_next: true, fail_streak: 0, failed_tracks: std::collections::HashSet::new(),
+            auto_next: true,
+            fail_streak: 0,
+            failed_tracks: std::collections::HashSet::new(),
         };
-        let AudioDelivery::SourceFailure(input) = inbox.recv_timeout(Duration::from_secs(5), &mut load_gen)
-            .unwrap() else { panic!("receive the same A failure after original B begins"); };
+        let AudioDelivery::SourceFailure(input) = inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap()
+        else {
+            panic!("receive the same A failure after original B begins");
+        };
         assert!(Arc::ptr_eq(&input.original, &port_a));
         assert_eq!(input.gen, before_gen);
-        assert!(engine.apply_source_failure(*input, &mut recovery, &mut load_gen).is_none());
+        assert!(engine
+            .apply_source_failure(*input, &mut recovery, &mut load_gen)
+            .is_none());
         assert_eq!(serde_json::to_value(engine.snapshot()).unwrap(), before);
         let after_queue = engine.queue_snapshot();
         assert_eq!(after_queue.index, before_queue.index);
-        assert_eq!(serde_json::to_value(&after_queue.tracks).unwrap(), before_tracks);
+        assert_eq!(
+            serde_json::to_value(&after_queue.tracks).unwrap(),
+            before_tracks
+        );
         assert_eq!(load_gen, before_gen);
         assert!(recovery.auto_next && recovery.failed_tracks.is_empty());
         assert_eq!(recovery.fail_streak, 0);
         let mut b_reply = engine.send_queue(vec![track("source-b", "B")], 0, Some(b));
-        let AudioDelivery::Playback(b_plan) = inbox.recv_timeout(Duration::from_secs(5), &mut load_gen)
-            .unwrap() else { panic!("A's queued failure must not consume the original pending B ticket"); };
+        let AudioDelivery::Playback(b_plan) = inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap()
+        else {
+            panic!("A's queued failure must not consume the original pending B ticket");
+        };
         let ack = b_reply.try_recv().unwrap();
         assert!(ack.applied);
         let target_b = ack.target.unwrap();
         assert_eq!(target_b.generation, b);
-        assert_eq!((target_b.platform.as_str(), target_b.id.as_str()), ("source-b", "B"));
+        assert_eq!(
+            (target_b.platform.as_str(), target_b.id.as_str()),
+            ("source-b", "B")
+        );
         assert_eq!(b_plan.target.as_ref(), Some(&target_b));
         assert_eq!(b_plan.port.as_ref().unwrap().stamp().target, target_b);
         assert_eq!(engine.snapshot().track_id.as_deref(), Some("B"));
-        assert_eq!(load_gen, before_gen + 1, "only B starts a new loading generation");
+        assert_eq!(
+            load_gen,
+            before_gen + 1,
+            "only B starts a new loading generation"
+        );
     }
 
     #[test]
@@ -6734,50 +8972,100 @@ mod command_channel_tests {
         let (player, mut output) = engine.player_channel();
         let mut load_gen = 0;
         let ticket = engine.begin_play_intent();
-        let mut reply = engine.send_queue(vec![track("source-a", "A"), track("source-c", "C")],
-            0, Some(ticket));
-        let AudioDelivery::Playback(plan) = inbox.recv_timeout(Duration::from_secs(5), &mut load_gen)
-            .unwrap() else { panic!("prepare original A through the real channel"); };
+        let mut reply = engine.send_queue(
+            vec![track("source-a", "A"), track("source-c", "C")],
+            0,
+            Some(ticket),
+        );
+        let AudioDelivery::Playback(plan) = inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap()
+        else {
+            panic!("prepare original A through the real channel");
+        };
         let a = reply.try_recv().unwrap().target.unwrap();
         let old_port = plan.port.clone().unwrap();
-        let request = engine.prepare_source_load(plan.track.clone().unwrap(), Some(a.clone()),
-            Some(old_port.clone()), load_gen, true, 0).unwrap();
-        let path = crate::public_test_fixture::root().join("old-loader-failure-before-same-target-remount.bin");
-        let mut bad = std::fs::OpenOptions::new().write(true).create_new(true).open(&path).unwrap();
-        bad.write_all(b"owned invalid audio for the old physical incarnation of A").unwrap();
+        let request = engine
+            .prepare_source_load(
+                plan.track.clone().unwrap(),
+                Some(a.clone()),
+                Some(old_port.clone()),
+                load_gen,
+                true,
+                0,
+            )
+            .unwrap();
+        let path = crate::public_test_fixture::root()
+            .join("old-loader-failure-before-same-target-remount.bin");
+        let mut bad = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .unwrap();
+        bad.write_all(b"owned invalid audio for the old physical incarnation of A")
+            .unwrap();
         bad.flush().unwrap();
         drop(bad);
-        assert!(request.decode_local_or_report(&engine, &path).err().unwrap().contains("解码失败"));
+        assert!(request
+            .decode_local_or_report(&engine, &path)
+            .err()
+            .unwrap()
+            .contains("解码失败"));
         let replacement = engine.reserve_source_mount(a.clone()).unwrap();
         assert_eq!(replacement.stamp().target, old_port.stamp().target);
-        assert_ne!(replacement.stamp().mount_nonce, old_port.stamp().mount_nonce);
+        assert_ne!(
+            replacement.stamp().mount_nonce,
+            old_port.stamp().mount_nonce
+        );
         assert!(!Arc::ptr_eq(&replacement, &old_port));
         let wav = include_bytes!("../../tests/fixtures/self-authored-silence.wav");
         let decoder = rodio::Decoder::new(Cursor::new(wav.to_vec())).unwrap();
-        player.append(engine.bind_source(replacement.clone(), Box::new(decoder), 0,
-            Arc::new(AudioFx::new()), Instant::now(), None));
+        player.append(engine.bind_source(
+            replacement.clone(),
+            Box::new(decoder),
+            0,
+            Arc::new(AudioFx::new()),
+            Instant::now(),
+            None,
+        ));
         assert!(engine.complete_source_mount(&replacement));
         let mut playing = engine.snapshot();
         playing.status = PlaybackStatus::Playing;
         playing.duration_ms = 384;
         assert!(engine.publish_source_state(&replacement, playing));
-        for _ in 0..128 { assert!(output.next().is_some()); }
+        for _ in 0..128 {
+            assert!(output.next().is_some());
+        }
         assert!(replacement.position_ms() > 0 && !player.empty());
         engine.set_source_speed(&a, 0.5).unwrap();
-        assert_eq!(engine.set_source_paused(&a, true).unwrap(), *replacement.stamp());
+        assert_eq!(
+            engine.set_source_paused(&a, true).unwrap(),
+            *replacement.stamp()
+        );
         let before = serde_json::to_value(engine.snapshot()).unwrap();
         let queue_before = engine.queue_snapshot();
         let tracks_before = serde_json::to_value(&queue_before.tracks).unwrap();
         let before_gen = load_gen;
         let position_before = replacement.position_ms();
         let mut recovery = SourceRecoveryContext {
-            auto_next: true, fail_streak: 0, failed_tracks: std::collections::HashSet::new(),
+            auto_next: true,
+            fail_streak: 0,
+            failed_tracks: std::collections::HashSet::new(),
         };
-        let AudioDelivery::SourceFailure(input) = inbox.recv_timeout(Duration::from_secs(5), &mut load_gen)
-            .unwrap() else { panic!("receive the old A failure, not a replacement packet"); };
+        let AudioDelivery::SourceFailure(input) = inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap()
+        else {
+            panic!("receive the old A failure, not a replacement packet");
+        };
         assert!(Arc::ptr_eq(&input.original, &old_port));
-        assert_eq!(input.gen, before_gen, "a loading-generation mismatch must not conceal physical ABA");
-        assert!(engine.apply_source_failure(*input, &mut recovery, &mut load_gen).is_none());
+        assert_eq!(
+            input.gen, before_gen,
+            "a loading-generation mismatch must not conceal physical ABA"
+        );
+        assert!(engine
+            .apply_source_failure(*input, &mut recovery, &mut load_gen)
+            .is_none());
         assert_eq!(serde_json::to_value(engine.snapshot()).unwrap(), before);
         let after = engine.queue_snapshot();
         assert_eq!(after.index, queue_before.index);
@@ -6785,12 +9073,29 @@ mod command_channel_tests {
         assert_eq!(load_gen, before_gen);
         assert!(recovery.auto_next && recovery.failed_tracks.is_empty());
         assert_eq!(recovery.fail_streak, 0);
-        assert!(Arc::ptr_eq(&engine.current_source_mount().unwrap(), &replacement));
-        for _ in 0..128 { assert!(output.next().is_some()); }
-        assert_eq!(replacement.position_ms(), position_before, "the replacement remains paused");
-        assert_eq!(engine.set_source_paused(&a, false).unwrap(), *replacement.stamp());
-        for _ in 0..512 { assert!(output.next().is_some()); }
-        assert!(replacement.position_ms() > position_before, "the same replacement resumes real output");
+        assert!(Arc::ptr_eq(
+            &engine.current_source_mount().unwrap(),
+            &replacement
+        ));
+        for _ in 0..128 {
+            assert!(output.next().is_some());
+        }
+        assert_eq!(
+            replacement.position_ms(),
+            position_before,
+            "the replacement remains paused"
+        );
+        assert_eq!(
+            engine.set_source_paused(&a, false).unwrap(),
+            *replacement.stamp()
+        );
+        for _ in 0..512 {
+            assert!(output.next().is_some());
+        }
+        assert!(
+            replacement.position_ms() > position_before,
+            "the same replacement resumes real output"
+        );
         assert!(!player.empty());
     }
 
@@ -6806,48 +9111,91 @@ mod command_channel_tests {
         let (player, mut output) = engine.player_channel();
         let mut load_gen = 0;
         let ticket = engine.begin_play_intent();
-        let mut reply = engine.send_queue(vec![track("source-a", "A"), track("source-b", "B"),
-            track("source-c", "C")], 0, Some(ticket));
-        let AudioDelivery::Playback(plan) = inbox.recv_timeout(Duration::from_secs(5), &mut load_gen)
-            .unwrap() else { panic!("the original A queue must commit"); };
+        let mut reply = engine.send_queue(
+            vec![
+                track("source-a", "A"),
+                track("source-b", "B"),
+                track("source-c", "C"),
+            ],
+            0,
+            Some(ticket),
+        );
+        let AudioDelivery::Playback(plan) = inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap()
+        else {
+            panic!("the original A queue must commit");
+        };
         let a = reply.try_recv().unwrap().target.unwrap();
         let port_a = plan.port.clone().unwrap();
         let wav = include_bytes!("../../tests/fixtures/self-authored-silence.wav");
         let decoder = rodio::Decoder::new(Cursor::new(wav.to_vec())).unwrap();
-        player.append(engine.bind_source(port_a.clone(), Box::new(decoder), 0,
-            Arc::new(AudioFx::new()), Instant::now(), None));
+        player.append(engine.bind_source(
+            port_a.clone(),
+            Box::new(decoder),
+            0,
+            Arc::new(AudioFx::new()),
+            Instant::now(),
+            None,
+        ));
         assert!(engine.complete_source_mount(&port_a));
         let mut playing = engine.snapshot();
         playing.status = PlaybackStatus::Playing;
         playing.duration_ms = 384;
         assert!(engine.publish_source_state(&port_a, playing));
-        for _ in 0..128 { assert!(output.next().is_some()); }
+        for _ in 0..128 {
+            assert!(output.next().is_some());
+        }
         assert!(port_a.position_ms() > 0 && !player.empty());
         engine.send(AudioCmd::RemoveAt(0));
-        let AudioDelivery::Command(AudioCmd::RemoveAt(index)) =
-            inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap()
-            else { panic!("receive the actual deletion command"); };
+        let AudioDelivery::Command(AudioCmd::RemoveAt(index)) = inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap()
+        else {
+            panic!("receive the actual deletion command");
+        };
         assert_eq!(engine.remove_queue_indices(&[index]), 1);
         assert_eq!(engine.queue_snapshot().current().unwrap().id, "B");
         assert_eq!(engine.queue_snapshot().len(), 2);
         assert_eq!(engine.snapshot().track_id.as_deref(), Some("A"));
         assert_eq!(engine.snapshot().status, PlaybackStatus::Playing);
         assert_eq!(engine.snapshot().queue_len, 2);
-        assert_eq!(load_gen, 1, "deleting the queue entry does not select or reload B");
-        assert!(Arc::ptr_eq(&engine.current_source_mount().unwrap(), &port_a));
+        assert_eq!(
+            load_gen, 1,
+            "deleting the queue entry does not select or reload B"
+        );
+        assert!(Arc::ptr_eq(
+            &engine.current_source_mount().unwrap(),
+            &port_a
+        ));
         for _ in 0..8_192 {
-            if player.empty() { break; }
+            if player.empty() {
+                break;
+            }
             assert!(output.next().is_some());
         }
         assert!(player.empty());
-        assert!(port_a.position_ms() >= 384, "the deleted physical A really reaches EOF");
+        assert!(
+            port_a.position_ms() >= 384,
+            "the deleted physical A really reaches EOF"
+        );
         engine.source_finished(port_a.clone());
-        let AudioDelivery::AutomaticPlayback { advance, request } =
-            inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap()
-            else { panic!("advance the original deleted A through the shared EOF commit"); };
-        assert_eq!(advance.track.as_ref().unwrap().id, "B", "do not skip the existing successor to C");
+        let AudioDelivery::AutomaticPlayback { advance, request } = inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap()
+        else {
+            panic!("advance the original deleted A through the shared EOF commit");
+        };
+        assert_eq!(
+            advance.track.as_ref().unwrap().id,
+            "B",
+            "do not skip the existing successor to C"
+        );
         assert_eq!(advance.target.generation, a.generation + 1);
-        assert_eq!((advance.target.platform.as_str(), advance.target.id.as_str()), ("source-b", "B"));
+        assert_eq!(
+            (advance.target.platform.as_str(), advance.target.id.as_str()),
+            ("source-b", "B")
+        );
         assert_eq!(load_gen, 2);
         assert_eq!(engine.snapshot().track_id.as_deref(), Some("B"));
         assert_eq!(engine.snapshot().status, PlaybackStatus::Loading);
@@ -6858,17 +9206,28 @@ mod command_channel_tests {
         assert_ne!(port_b.stamp().mount_nonce, port_a.stamp().mount_nonce);
         assert_eq!(port_b.stamp().target, advance.target);
         let decoder = rodio::Decoder::new(Cursor::new(wav.to_vec())).unwrap();
-        player.append(engine.bind_source(port_b.clone(), Box::new(decoder), 0,
-            Arc::new(AudioFx::new()), Instant::now(), None));
+        player.append(engine.bind_source(
+            port_b.clone(),
+            Box::new(decoder),
+            0,
+            Arc::new(AudioFx::new()),
+            Instant::now(),
+            None,
+        ));
         assert!(engine.complete_source_mount(&port_b));
         engine.set_source_speed(&advance.target, 2.0).unwrap();
         // Player/render buffering is not an immediate 128-pull activation contract.
         // Use the same bounded normal-output budget as the existing genuine EOF loader test.
         for _ in 0..2_048 {
             assert!(output.next().is_some());
-            if port_b.position_ms() > 0 { break; }
+            if port_b.position_ms() > 0 {
+                break;
+            }
         }
-        assert!(port_b.position_ms() > 0, "the same selected successor B reaches actual output");
+        assert!(
+            port_b.position_ms() > 0,
+            "the same selected successor B reaches actual output"
+        );
     }
 
     #[test]
@@ -6883,30 +9242,53 @@ mod command_channel_tests {
         let (player, mut output) = engine.player_channel();
         let mut load_gen = 0;
         let ticket = engine.begin_play_intent();
-        let mut reply = engine.send_queue(vec![track("source-x", "X"), track("source-y", "Y"),
-            track("source-a", "A"), track("source-b", "B"), track("source-c", "C")],
-            2, Some(ticket));
-        let AudioDelivery::Playback(plan) = inbox.recv_timeout(Duration::from_secs(5), &mut load_gen)
-            .unwrap() else { panic!("the original middle A queue must commit"); };
+        let mut reply = engine.send_queue(
+            vec![
+                track("source-x", "X"),
+                track("source-y", "Y"),
+                track("source-a", "A"),
+                track("source-b", "B"),
+                track("source-c", "C"),
+            ],
+            2,
+            Some(ticket),
+        );
+        let AudioDelivery::Playback(plan) = inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap()
+        else {
+            panic!("the original middle A queue must commit");
+        };
         let a = reply.try_recv().unwrap().target.unwrap();
         let port_a = plan.port.clone().unwrap();
         let wav = include_bytes!("../../tests/fixtures/self-authored-silence.wav");
         let decoder = rodio::Decoder::new(Cursor::new(wav.to_vec())).unwrap();
-        player.append(engine.bind_source(port_a.clone(), Box::new(decoder), 0,
-            Arc::new(AudioFx::new()), Instant::now(), None));
+        player.append(engine.bind_source(
+            port_a.clone(),
+            Box::new(decoder),
+            0,
+            Arc::new(AudioFx::new()),
+            Instant::now(),
+            None,
+        ));
         assert!(engine.complete_source_mount(&port_a));
         let mut playing = engine.snapshot();
         playing.status = PlaybackStatus::Playing;
         playing.duration_ms = 384;
         assert!(engine.publish_source_state(&port_a, playing));
-        for _ in 0..128 { assert!(output.next().is_some()); }
+        for _ in 0..128 {
+            assert!(output.next().is_some());
+        }
         assert!(port_a.position_ms() > 0 && !player.empty());
         // Delete the tail, the physical-current middle A, and a predecessor;
         // duplicates and an out-of-range index must retain the original B choice.
         engine.send(AudioCmd::RemoveIndices(vec![4, 0, 2, 2, 99]));
-        let AudioDelivery::Command(AudioCmd::RemoveIndices(indices)) =
-            inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap()
-            else { panic!("receive the actual batch deletion command"); };
+        let AudioDelivery::Command(AudioCmd::RemoveIndices(indices)) = inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap()
+        else {
+            panic!("receive the actual batch deletion command");
+        };
         assert_eq!(engine.remove_queue_indices(&indices), 3);
         let remaining = engine.queue_snapshot();
         assert_eq!(remaining.len(), 2);
@@ -6915,20 +9297,38 @@ mod command_channel_tests {
         assert_eq!(engine.snapshot().status, PlaybackStatus::Playing);
         assert_eq!(engine.snapshot().queue_len, 2);
         assert_eq!(load_gen, 1, "batch deletion does not select or reload B");
-        assert!(Arc::ptr_eq(&engine.current_source_mount().unwrap(), &port_a));
+        assert!(Arc::ptr_eq(
+            &engine.current_source_mount().unwrap(),
+            &port_a
+        ));
         for _ in 0..8_192 {
-            if player.empty() { break; }
+            if player.empty() {
+                break;
+            }
             assert!(output.next().is_some());
         }
         assert!(player.empty());
-        assert!(port_a.position_ms() >= 384, "the deleted middle A actually finishes");
+        assert!(
+            port_a.position_ms() >= 384,
+            "the deleted middle A actually finishes"
+        );
         engine.source_finished(port_a.clone());
-        let AudioDelivery::AutomaticPlayback { advance, request } =
-            inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap()
-            else { panic!("advance the original batch-deleted A through the shared EOF commit"); };
-        assert_eq!(advance.track.as_ref().unwrap().id, "B", "retain B, not the preceding Y");
+        let AudioDelivery::AutomaticPlayback { advance, request } = inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap()
+        else {
+            panic!("advance the original batch-deleted A through the shared EOF commit");
+        };
+        assert_eq!(
+            advance.track.as_ref().unwrap().id,
+            "B",
+            "retain B, not the preceding Y"
+        );
         assert_eq!(advance.target.generation, a.generation + 1);
-        assert_eq!((advance.target.platform.as_str(), advance.target.id.as_str()), ("source-b", "B"));
+        assert_eq!(
+            (advance.target.platform.as_str(), advance.target.id.as_str()),
+            ("source-b", "B")
+        );
         assert_eq!(load_gen, 2);
         assert_eq!(engine.snapshot().track_id.as_deref(), Some("B"));
         assert_eq!(engine.snapshot().status, PlaybackStatus::Loading);
@@ -6938,15 +9338,26 @@ mod command_channel_tests {
         assert_ne!(port_b.stamp().mount_nonce, port_a.stamp().mount_nonce);
         assert_eq!(port_b.stamp().target, advance.target);
         let decoder = rodio::Decoder::new(Cursor::new(wav.to_vec())).unwrap();
-        player.append(engine.bind_source(port_b.clone(), Box::new(decoder), 0,
-            Arc::new(AudioFx::new()), Instant::now(), None));
+        player.append(engine.bind_source(
+            port_b.clone(),
+            Box::new(decoder),
+            0,
+            Arc::new(AudioFx::new()),
+            Instant::now(),
+            None,
+        ));
         assert!(engine.complete_source_mount(&port_b));
         engine.set_source_speed(&advance.target, 2.0).unwrap();
         for _ in 0..2_048 {
             assert!(output.next().is_some());
-            if port_b.position_ms() > 0 { break; }
+            if port_b.position_ms() > 0 {
+                break;
+            }
         }
-        assert!(port_b.position_ms() > 0, "the original batch successor B reaches actual output");
+        assert!(
+            port_b.position_ms() > 0,
+            "the original batch successor B reaches actual output"
+        );
     }
 
     #[test]
@@ -6959,40 +9370,76 @@ mod command_channel_tests {
         let (engine, inbox) = AudioEngine::command_channel();
         let (player, mut output) = engine.player_channel();
         let original_a = engine.begin_play_intent();
-        let mut reply = engine.send_queue(vec![track("source-a", "A"), track("source-c", "C")],
-            0, Some(original_a));
+        let mut reply = engine.send_queue(
+            vec![track("source-a", "A"), track("source-c", "C")],
+            0,
+            Some(original_a),
+        );
         let mut load_gen = 0;
-        let AudioDelivery::Playback(plan) = inbox.recv_timeout(Duration::from_secs(5), &mut load_gen)
-            .unwrap() else { panic!("the real A queue must commit"); };
+        let AudioDelivery::Playback(plan) = inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap()
+        else {
+            panic!("the real A queue must commit");
+        };
         let a = reply.try_recv().unwrap().target.unwrap();
-        let port_a = plan.port.clone().expect("A's actual reserved physical incarnation");
+        let port_a = plan
+            .port
+            .clone()
+            .expect("A's actual reserved physical incarnation");
         let wav = include_bytes!("../../tests/fixtures/self-authored-silence.wav");
         let decoder = rodio::Decoder::new(Cursor::new(wav.to_vec())).unwrap();
-        player.append(engine.bind_source(port_a.clone(), Box::new(decoder), 0,
-            Arc::new(AudioFx::new()), Instant::now(), None));
+        player.append(engine.bind_source(
+            port_a.clone(),
+            Box::new(decoder),
+            0,
+            Arc::new(AudioFx::new()),
+            Instant::now(),
+            None,
+        ));
         assert!(engine.complete_source_mount(&port_a));
         let mut metadata = engine.snapshot();
         metadata.status = PlaybackStatus::Playing;
         metadata.duration_ms = 384; // 3072 owned mono samples / 8000 Hz.
         assert!(engine.publish_source_state(&port_a, metadata));
         for _ in 0..8_192 {
-            if player.empty() { break; }
-            assert!(output.next().is_some(), "software output must be consumed normally");
+            if player.empty() {
+                break;
+            }
+            assert!(
+                output.next().is_some(),
+                "software output must be consumed normally"
+            );
         }
-        assert!(player.empty(), "finite owned WAV must naturally drain, without clear or retire");
-        assert!(port_a.position_ms() >= 384, "the original decoder's samples really played");
+        assert!(
+            player.empty(),
+            "finite owned WAV must naturally drain, without clear or retire"
+        );
+        assert!(
+            port_a.position_ms() >= 384,
+            "the original decoder's samples really played"
+        );
         assert_eq!(load_gen, 1);
 
         engine.source_finished(port_a.clone());
         let AudioDelivery::AutomaticPlayback { advance, request } = inbox
-            .recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap()
-            else { panic!("natural EOF must select C through the production inbox"); };
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap()
+        else {
+            panic!("natural EOF must select C through the production inbox");
+        };
         assert_eq!(engine.queue_snapshot().current().unwrap().id, "C");
         assert_eq!(engine.snapshot().track_id.as_deref(), Some("C"));
         assert_eq!(load_gen, 2, "one real loading generation for C");
         let request = request.expect("actual auto-selected C has no valid original C loader/port");
-        let c = request.target.clone().expect("C loader owns its logical target");
-        let port_c = request.port.clone().expect("C loader owns its physical reservation");
+        let c = request
+            .target
+            .clone()
+            .expect("C loader owns its logical target");
+        let port_c = request
+            .port
+            .clone()
+            .expect("C loader owns its physical reservation");
         assert_eq!((c.platform.as_str(), c.id.as_str()), ("source-c", "C"));
         assert!(c.generation > a.generation);
         assert_eq!(advance.target, c);
@@ -7000,17 +9447,37 @@ mod command_channel_tests {
         assert_ne!(port_c.stamp().mount_nonce, port_a.stamp().mount_nonce);
         assert!(!Arc::ptr_eq(&port_a, &port_c));
         let decoder = rodio::Decoder::new(Cursor::new(wav.to_vec())).unwrap();
-        player.append(engine.bind_source(port_c.clone(), Box::new(decoder), 0,
-            Arc::new(AudioFx::new()), Instant::now(), None));
-        assert!(engine.complete_source_mount(&port_c), "complete the same actual C request");
-        assert!(Arc::ptr_eq(&engine.current_source_mount().unwrap(), &port_c));
-        assert!(engine.set_source_speed(&c, 2.0).is_ok(), "Some(C) controls its own new port");
+        player.append(engine.bind_source(
+            port_c.clone(),
+            Box::new(decoder),
+            0,
+            Arc::new(AudioFx::new()),
+            Instant::now(),
+            None,
+        ));
+        assert!(
+            engine.complete_source_mount(&port_c),
+            "complete the same actual C request"
+        );
+        assert!(Arc::ptr_eq(
+            &engine.current_source_mount().unwrap(),
+            &port_c
+        ));
+        assert!(
+            engine.set_source_speed(&c, 2.0).is_ok(),
+            "Some(C) controls its own new port"
+        );
         assert_eq!(port_c.speed(), 2.0);
         for _ in 0..2_048 {
             output.next();
-            if port_c.position_ms() > 0 { break; }
+            if port_c.position_ms() > 0 {
+                break;
+            }
         }
-        assert!(port_c.position_ms() > 0, "the same C port reaches the real software output");
+        assert!(
+            port_c.position_ms() > 0,
+            "the same C port reaches the real software output"
+        );
     }
 
     fn assert_drained_a_does_not_consume_pending_b(event_before_b: bool) {
@@ -7022,57 +9489,103 @@ mod command_channel_tests {
         let (engine, inbox) = AudioEngine::command_channel();
         let (player, mut output) = engine.player_channel();
         let a = engine.begin_play_intent();
-        let mut a_reply = engine.send_queue(vec![track("source-a", "A"), track("source-c", "C")], 0, Some(a));
+        let mut a_reply = engine.send_queue(
+            vec![track("source-a", "A"), track("source-c", "C")],
+            0,
+            Some(a),
+        );
         let mut load_gen = 0;
-        let AudioDelivery::Playback(a_plan) = inbox.recv_timeout(Duration::from_secs(5), &mut load_gen)
-            .unwrap() else { panic!("actual original A queue"); };
+        let AudioDelivery::Playback(a_plan) = inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap()
+        else {
+            panic!("actual original A queue");
+        };
         assert_eq!(a_reply.try_recv().unwrap().target.unwrap().generation, a);
         let port = a_plan.port.clone().unwrap();
         let decoder = rodio::Decoder::new(Cursor::new(
-            include_bytes!("../../tests/fixtures/self-authored-silence.wav").to_vec())).unwrap();
-        player.append(engine.bind_source(port.clone(), Box::new(decoder), 0,
-            Arc::new(AudioFx::new()), Instant::now(), None));
+            include_bytes!("../../tests/fixtures/self-authored-silence.wav").to_vec(),
+        ))
+        .unwrap();
+        player.append(engine.bind_source(
+            port.clone(),
+            Box::new(decoder),
+            0,
+            Arc::new(AudioFx::new()),
+            Instant::now(),
+            None,
+        ));
         assert!(engine.complete_source_mount(&port));
         let mut metadata = engine.snapshot();
         metadata.status = PlaybackStatus::Playing;
         metadata.duration_ms = 384;
         assert!(engine.publish_source_state(&port, metadata));
         for _ in 0..8_192 {
-            if player.empty() { break; }
+            if player.empty() {
+                break;
+            }
             assert!(output.next().is_some());
         }
         assert!(player.empty());
-        assert!(port.position_ms() >= 384, "A genuinely drained before either pending ordering");
+        assert!(
+            port.position_ms() >= 384,
+            "A genuinely drained before either pending ordering"
+        );
 
-        if event_before_b { engine.source_finished(port.clone()); }
+        if event_before_b {
+            engine.source_finished(port.clone());
+        }
         let b = engine.begin_play_intent();
-        if !event_before_b { engine.source_finished(port.clone()); }
+        if !event_before_b {
+            engine.source_finished(port.clone());
+        }
         let before = serde_json::to_value(engine.snapshot()).unwrap();
         let before_queue = engine.queue_snapshot();
         let before_tracks = serde_json::to_value(&before_queue.tracks).unwrap();
         let before_gen = load_gen;
-        assert!(matches!(inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap(),
-            AudioDelivery::Rejected));
+        assert!(matches!(
+            inbox
+                .recv_timeout(Duration::from_secs(5), &mut load_gen)
+                .unwrap(),
+            AudioDelivery::Rejected
+        ));
         // Observe before submitting B: a later B commit cannot conceal an A mutation.
         assert_eq!(serde_json::to_value(engine.snapshot()).unwrap(), before);
         let after_queue = engine.queue_snapshot();
         assert_eq!(after_queue.index, before_queue.index);
-        assert_eq!(serde_json::to_value(&after_queue.tracks).unwrap(), before_tracks);
+        assert_eq!(
+            serde_json::to_value(&after_queue.tracks).unwrap(),
+            before_tracks
+        );
         assert_eq!(load_gen, before_gen);
         assert!(Arc::ptr_eq(&engine.current_source_mount().unwrap(), &port));
 
         let mut b_reply = engine.send_queue(vec![track("source-b", "B")], 0, Some(b));
-        let AudioDelivery::Playback(b_plan) = inbox.recv_timeout(Duration::from_secs(5), &mut load_gen)
-            .unwrap() else { panic!("the same original pending B ticket must still commit"); };
+        let AudioDelivery::Playback(b_plan) = inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap()
+        else {
+            panic!("the same original pending B ticket must still commit");
+        };
         let b_ack = b_reply.try_recv().unwrap();
         assert!(b_ack.applied);
         let b_target = b_ack.target.unwrap();
-        assert_eq!(b_target.generation, b, "A EOF must not consume or replace original B");
-        assert_eq!((b_target.platform.as_str(), b_target.id.as_str()), ("source-b", "B"));
+        assert_eq!(
+            b_target.generation, b,
+            "A EOF must not consume or replace original B"
+        );
+        assert_eq!(
+            (b_target.platform.as_str(), b_target.id.as_str()),
+            ("source-b", "B")
+        );
         assert_eq!(b_plan.target.as_ref(), Some(&b_target));
         assert_eq!(b_plan.port.as_ref().unwrap().stamp().target, b_target);
         assert_eq!(engine.snapshot().track_id.as_deref(), Some("B"));
-        assert_eq!(load_gen, before_gen + 1, "only B commits a new loading generation");
+        assert_eq!(
+            load_gen,
+            before_gen + 1,
+            "only B commits a new loading generation"
+        );
     }
 
     #[test]
@@ -7093,34 +9606,58 @@ mod command_channel_tests {
         let (filtered_tx, filtered_rx) = tokio::sync::oneshot::channel();
         let engine_a = engine.clone();
         let a_work = tokio::spawn(async move {
-            engine_a.queue_after_filter(
-                vec![track("source-a", "7")], 0, None,
-                move |tracks, index| async move {
-                    entered_tx.send(()).expect("A entered the fake DB adapter");
-                    release_rx.await.expect("the DB hold was released");
-                    filtered_tx.send(()).expect("A's filtered result was observed");
-                    Ok((tracks, index))
-                },
-            ).await
+            engine_a
+                .queue_after_filter(
+                    vec![track("source-a", "7")],
+                    0,
+                    None,
+                    move |tracks, index| async move {
+                        entered_tx.send(()).expect("A entered the fake DB adapter");
+                        release_rx.await.expect("the DB hold was released");
+                        filtered_tx
+                            .send(())
+                            .expect("A's filtered result was observed");
+                        Ok((tracks, index))
+                    },
+                )
+                .await
         });
-        entered_rx.await.expect("A is waiting in the production filtering boundary");
+        entered_rx
+            .await
+            .expect("A is waiting in the production filtering boundary");
 
         let original_b = engine.begin_play_intent();
         let mut b_reply = engine.send_queue(vec![track("source-b", "7")], 0, Some(original_b));
         let mut load_gen = 0;
-        let b_delivery = inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap();
-        let b_receipt = b_reply.try_recv().expect("B got its own production receipt");
+        let b_delivery = inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap();
+        let b_receipt = b_reply
+            .try_recv()
+            .expect("B got its own production receipt");
         assert!(b_receipt.applied && matches!(b_delivery, AudioDelivery::Playback(_)));
         let b_target = b_receipt.target.expect("B's accepted logical target");
-        assert_eq!((b_target.generation, b_target.platform.as_str(), b_target.id.as_str()),
-            (original_b, "source-b", "7"));
+        assert_eq!(
+            (
+                b_target.generation,
+                b_target.platform.as_str(),
+                b_target.id.as_str()
+            ),
+            (original_b, "source-b", "7")
+        );
         let before = serde_json::to_value(engine.snapshot()).unwrap();
         assert_eq!(load_gen, 1);
 
         release_tx.send(()).expect("release A's fake DB filter");
-        filtered_rx.await.expect("A's public queue operation reached the real sender");
-        let a_delivery = inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap();
-        let a_receipt = a_work.await.expect("A's native queue task completed")
+        filtered_rx
+            .await
+            .expect("A's public queue operation reached the real sender");
+        let a_delivery = inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap();
+        let a_receipt = a_work
+            .await
+            .expect("A's native queue task completed")
             .expect("a stale queue is a rejected receipt, not a DB error");
         let queue = engine.queue_snapshot();
         let current = queue.current().expect("the accepted B queue is retained");
@@ -7132,7 +9669,10 @@ mod command_channel_tests {
             "filtered native A registered too late and replaced accepted B: receipt={a_receipt:?}, track={:?}, load_gen={load_gen}",
             engine.snapshot().track_id,
         );
-        assert!(!engine.abandon_play_intent(original_b), "A must not revoke committed B");
+        assert!(
+            !engine.abandon_play_intent(original_b),
+            "A must not revoke committed B"
+        );
     }
 
     #[tokio::test]
@@ -7140,17 +9680,25 @@ mod command_channel_tests {
         let (engine, inbox) = AudioEngine::command_channel();
         let before = serde_json::to_value(engine.snapshot()).unwrap();
         let original_a = engine.begin_play_intent();
-        let error = engine.queue_after_filter(
-            vec![track("source-a", "7")], 0, Some(original_a),
-            |_, _| async { Err("synthetic-db-filter-failure".to_string()) },
-        ).await;
+        let error = engine
+            .queue_after_filter(
+                vec![track("source-a", "7")],
+                0,
+                Some(original_a),
+                |_, _| async { Err("synthetic-db-filter-failure".to_string()) },
+            )
+            .await;
         assert_eq!(error.unwrap_err(), "synthetic-db-filter-failure");
 
         // A failed action is finished: resending its original ticket cannot revive it.
         let mut late_a_reply = engine.send_queue(vec![track("source-a", "7")], 0, Some(original_a));
         let mut load_gen = 0;
-        let late_a_delivery = inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap();
-        let late_a_receipt = late_a_reply.try_recv().expect("the old A message was answered");
+        let late_a_delivery = inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap();
+        let late_a_receipt = late_a_reply
+            .try_recv()
+            .expect("the old A message was answered");
         assert!(
             !late_a_receipt.applied && matches!(late_a_delivery, AudioDelivery::Rejected)
                 && engine.queue_snapshot().is_empty()
@@ -7158,7 +9706,10 @@ mod command_channel_tests {
                 && load_gen == 0,
             "failed native DB filtering left A pending and revivable: receipt={late_a_receipt:?}, load_gen={load_gen}",
         );
-        assert!(!engine.abandon_play_intent(original_a), "A's finally already released its ticket");
+        assert!(
+            !engine.abandon_play_intent(original_a),
+            "A's finally already released its ticket"
+        );
 
         // A's late failure must not release a newer B that has not committed yet.
         let original_a2 = engine.begin_play_intent();
@@ -7166,28 +9717,48 @@ mod command_channel_tests {
         let (release_tx, release_rx) = tokio::sync::oneshot::channel();
         let engine_a2 = engine.clone();
         let a2_work = tokio::spawn(async move {
-            engine_a2.queue_after_filter(
-                vec![track("source-a2", "7")], 0, Some(original_a2),
-                move |_, _| async move {
-                    entered_tx.send(()).expect("A2 entered its DB hold");
-                    release_rx.await.expect("A2's hold was released");
-                    Err("synthetic-late-db-failure".to_string())
-                },
-            ).await
+            engine_a2
+                .queue_after_filter(
+                    vec![track("source-a2", "7")],
+                    0,
+                    Some(original_a2),
+                    move |_, _| async move {
+                        entered_tx.send(()).expect("A2 entered its DB hold");
+                        release_rx.await.expect("A2's hold was released");
+                        Err("synthetic-late-db-failure".to_string())
+                    },
+                )
+                .await
         });
         entered_rx.await.expect("A2 is waiting");
         let original_b = engine.begin_play_intent();
-        release_tx.send(()).expect("release A2 after B declares ownership");
-        assert_eq!(a2_work.await.unwrap().unwrap_err(), "synthetic-late-db-failure");
+        release_tx
+            .send(())
+            .expect("release A2 after B declares ownership");
+        assert_eq!(
+            a2_work.await.unwrap().unwrap_err(),
+            "synthetic-late-db-failure"
+        );
         let mut b_reply = engine.send_queue(vec![track("source-b", "7")], 0, Some(original_b));
-        let b_delivery = inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap();
+        let b_delivery = inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap();
         let b_receipt = b_reply.try_recv().expect("B still owns its pending ticket");
         assert!(b_receipt.applied && matches!(b_delivery, AudioDelivery::Playback(_)));
         let b_target = b_receipt.target.expect("B's real accepted target");
-        assert_eq!((b_target.generation, b_target.platform.as_str(), b_target.id.as_str()),
-            (original_b, "source-b", "7"));
+        assert_eq!(
+            (
+                b_target.generation,
+                b_target.platform.as_str(),
+                b_target.id.as_str()
+            ),
+            (original_b, "source-b", "7")
+        );
         assert_eq!(load_gen, 1);
-        assert!(!engine.abandon_play_intent(original_b), "finally does not revoke committed B");
+        assert!(
+            !engine.abandon_play_intent(original_b),
+            "finally does not revoke committed B"
+        );
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -7195,10 +9766,14 @@ mod command_channel_tests {
         use std::future::Future;
         let (engine, inbox) = AudioEngine::command_channel();
         let seed_receipt = engine.send_queue(
-            vec![track("source-seed", "0"), track("source-a", "7")], 0, None,
+            vec![track("source-seed", "0"), track("source-a", "7")],
+            0,
+            None,
         );
         let mut load_gen = 0;
-        let seed = inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap();
+        let seed = inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap();
         assert!(matches!(seed, AudioDelivery::Playback(_)));
         assert!(seed_receipt.await.unwrap().applied);
         assert_eq!(load_gen, 1);
@@ -7209,10 +9784,16 @@ mod command_channel_tests {
         tokio::pin!(a_work);
         let a_waiting = std::future::poll_fn(|cx| {
             std::task::Poll::Ready(a_work.as_mut().poll(cx).is_pending())
-        }).await;
-        assert!(a_waiting, "the real A index command is queued before B begins");
+        })
+        .await;
+        assert!(
+            a_waiting,
+            "the real A index command is queued before B begins"
+        );
         let original_b = engine.begin_play_intent();
-        let a_delivery = inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap();
+        let a_delivery = inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap();
         let a_receipt = a_work.await.unwrap();
         assert!(
             !a_receipt.applied && matches!(a_delivery, AudioDelivery::Rejected)
@@ -7224,15 +9805,26 @@ mod command_channel_tests {
 
         let b_work = engine.play_at_with_receipt(1, Some(original_b));
         tokio::pin!(b_work);
-        assert!(std::future::poll_fn(|cx| {
-            std::task::Poll::Ready(b_work.as_mut().poll(cx).is_pending())
-        }).await);
-        let b_delivery = inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap();
+        assert!(
+            std::future::poll_fn(|cx| {
+                std::task::Poll::Ready(b_work.as_mut().poll(cx).is_pending())
+            })
+            .await
+        );
+        let b_delivery = inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap();
         let b_receipt = b_work.await.unwrap();
         assert!(b_receipt.applied && matches!(b_delivery, AudioDelivery::ManualPlayback(_)));
         let target = b_receipt.target.unwrap();
-        assert_eq!((target.generation, target.platform.as_str(), target.id.as_str()),
-            (original_b, "source-a", "7"));
+        assert_eq!(
+            (
+                target.generation,
+                target.platform.as_str(),
+                target.id.as_str()
+            ),
+            (original_b, "source-a", "7")
+        );
         assert_eq!(engine.queue_snapshot().index, Some(1));
         assert_eq!(load_gen, 2);
         assert!(!engine.abandon_play_intent(original_b));
@@ -7242,24 +9834,41 @@ mod command_channel_tests {
     async fn queued_next_cannot_rebind_to_b_or_bypass_the_original_skip_rules() {
         use std::future::Future;
         let (engine, inbox) = AudioEngine::command_channel();
-        let seed_receipt = engine.send_queue(vec![
-            track("source-seed", "0"), track("source-a", "7"), track("source-b", "7"),
-        ], 0, None);
+        let seed_receipt = engine.send_queue(
+            vec![
+                track("source-seed", "0"),
+                track("source-a", "7"),
+                track("source-b", "7"),
+            ],
+            0,
+            None,
+        );
         let mut load_gen = 0;
-        assert!(matches!(inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap(),
-            AudioDelivery::Playback(_)));
+        assert!(matches!(
+            inbox
+                .recv_timeout(Duration::from_secs(5), &mut load_gen)
+                .unwrap(),
+            AudioDelivery::Playback(_)
+        ));
         assert!(seed_receipt.await.unwrap().applied);
         let before = serde_json::to_value(engine.snapshot()).unwrap();
 
         let original_a = engine.begin_play_intent();
         let a_work = engine.next_with_receipt(Some(original_a));
         tokio::pin!(a_work);
-        assert!(std::future::poll_fn(|cx| {
-            std::task::Poll::Ready(a_work.as_mut().poll(cx).is_pending())
-        }).await, "the actual Next message is queued before B begins");
+        assert!(
+            std::future::poll_fn(|cx| {
+                std::task::Poll::Ready(a_work.as_mut().poll(cx).is_pending())
+            })
+            .await,
+            "the actual Next message is queued before B begins"
+        );
         let original_b = engine.begin_play_intent();
-        let a_delivery = inbox.recv_timeout_skipping(Duration::from_secs(5), &mut load_gen,
-            |track| track.platform == SourceId::new("source-a")).unwrap();
+        let a_delivery = inbox
+            .recv_timeout_skipping(Duration::from_secs(5), &mut load_gen, |track| {
+                track.platform == SourceId::new("source-a")
+            })
+            .unwrap();
         let a_receipt = a_work.await.unwrap();
         assert!(
             !a_receipt.applied && matches!(a_delivery, AudioDelivery::Rejected)
@@ -7271,33 +9880,63 @@ mod command_channel_tests {
 
         let b_work = engine.next_with_receipt(Some(original_b));
         tokio::pin!(b_work);
-        assert!(std::future::poll_fn(|cx| {
-            std::task::Poll::Ready(b_work.as_mut().poll(cx).is_pending())
-        }).await);
-        let b_delivery = inbox.recv_timeout_skipping(Duration::from_secs(5), &mut load_gen,
-            |track| track.platform == SourceId::new("source-a")).unwrap();
+        assert!(
+            std::future::poll_fn(|cx| {
+                std::task::Poll::Ready(b_work.as_mut().poll(cx).is_pending())
+            })
+            .await
+        );
+        let b_delivery = inbox
+            .recv_timeout_skipping(Duration::from_secs(5), &mut load_gen, |track| {
+                track.platform == SourceId::new("source-a")
+            })
+            .unwrap();
         let b_receipt = b_work.await.unwrap();
         assert!(b_receipt.applied && matches!(b_delivery, AudioDelivery::NavigationPlayback(_)));
         let b_target = b_receipt.target.unwrap();
-        assert_eq!((b_target.generation, b_target.platform.as_str(), b_target.id.as_str()),
-            (original_b, "source-b", "7"));
-        assert_eq!(engine.queue_snapshot().index, Some(2), "Next skips A, not the other source's id 7");
+        assert_eq!(
+            (
+                b_target.generation,
+                b_target.platform.as_str(),
+                b_target.id.as_str()
+            ),
+            (original_b, "source-b", "7")
+        );
+        assert_eq!(
+            engine.queue_snapshot().index,
+            Some(2),
+            "Next skips A, not the other source's id 7"
+        );
         assert_eq!(load_gen, 2);
         assert!(!engine.abandon_play_intent(original_b));
 
         let native_work = engine.next_with_receipt(None);
         tokio::pin!(native_work);
-        assert!(std::future::poll_fn(|cx| {
-            std::task::Poll::Ready(native_work.as_mut().poll(cx).is_pending())
-        }).await);
-        assert!(matches!(inbox.recv_timeout_skipping(Duration::from_secs(5), &mut load_gen,
-            |track| track.platform == SourceId::new("source-a")).unwrap(),
-            AudioDelivery::NavigationPlayback(_)));
+        assert!(
+            std::future::poll_fn(|cx| {
+                std::task::Poll::Ready(native_work.as_mut().poll(cx).is_pending())
+            })
+            .await
+        );
+        assert!(matches!(
+            inbox
+                .recv_timeout_skipping(Duration::from_secs(5), &mut load_gen, |track| track
+                    .platform
+                    == SourceId::new("source-a"))
+                .unwrap(),
+            AudioDelivery::NavigationPlayback(_)
+        ));
         let native_receipt = native_work.await.unwrap();
-        assert!(native_receipt.applied, "native/lyrics None begins its own legitimate ticket");
+        assert!(
+            native_receipt.applied,
+            "native/lyrics None begins its own legitimate ticket"
+        );
         let native_target = native_receipt.target.unwrap();
         assert!(native_target.generation > original_b);
-        assert_eq!((native_target.platform.as_str(), native_target.id.as_str()), ("source-seed", "0"));
+        assert_eq!(
+            (native_target.platform.as_str(), native_target.id.as_str()),
+            ("source-seed", "0")
+        );
         assert_eq!(load_gen, 3);
     }
 
@@ -7308,12 +9947,21 @@ mod command_channel_tests {
         let (engine, inbox) = AudioEngine::command_channel();
         let seed = engine.begin_play_intent();
         let seed_receipt = engine.send_queue(
-            vec![track("source-seed", "0"), track("source-a", "7"), track("source-b", "7")],
-            0, Some(seed),
+            vec![
+                track("source-seed", "0"),
+                track("source-a", "7"),
+                track("source-b", "7"),
+            ],
+            0,
+            Some(seed),
         );
         let mut load_gen = 0;
-        assert!(matches!(inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap(),
-            AudioDelivery::Playback(_)));
+        assert!(matches!(
+            inbox
+                .recv_timeout(Duration::from_secs(5), &mut load_gen)
+                .unwrap(),
+            AudioDelivery::Playback(_)
+        ));
         assert!(seed_receipt.await.unwrap().applied);
         let before = serde_json::to_value(engine.snapshot()).unwrap();
         assert_eq!(load_gen, 1);
@@ -7321,12 +9969,16 @@ mod command_channel_tests {
         let original_a = engine.begin_play_intent();
         let a_work = engine.previous_with_receipt(Some(original_a));
         tokio::pin!(a_work);
-        assert!(std::future::poll_fn(|cx| {
-            std::task::Poll::Ready(a_work.as_mut().poll(cx).is_pending())
-        }).await);
+        assert!(
+            std::future::poll_fn(|cx| {
+                std::task::Poll::Ready(a_work.as_mut().poll(cx).is_pending())
+            })
+            .await
+        );
         let original_b = engine.begin_play_intent();
-        let a_delivery = inbox.recv_timeout_skipping(Duration::from_secs(5), &mut load_gen,
-            |_| true).unwrap();
+        let a_delivery = inbox
+            .recv_timeout_skipping(Duration::from_secs(5), &mut load_gen, |_| true)
+            .unwrap();
         let a_receipt = a_work.await.unwrap();
         assert!(
             !a_receipt.applied && a_receipt.target.is_none()
@@ -7340,32 +9992,61 @@ mod command_channel_tests {
 
         let b_work = engine.previous_with_receipt(Some(original_b));
         tokio::pin!(b_work);
-        assert!(std::future::poll_fn(|cx| {
-            std::task::Poll::Ready(b_work.as_mut().poll(cx).is_pending())
-        }).await);
-        assert!(matches!(inbox.recv_timeout_skipping(Duration::from_secs(5), &mut load_gen,
-            |_| true).unwrap(), AudioDelivery::PreviousPlayback(_)));
+        assert!(
+            std::future::poll_fn(|cx| {
+                std::task::Poll::Ready(b_work.as_mut().poll(cx).is_pending())
+            })
+            .await
+        );
+        assert!(matches!(
+            inbox
+                .recv_timeout_skipping(Duration::from_secs(5), &mut load_gen, |_| true)
+                .unwrap(),
+            AudioDelivery::PreviousPlayback(_)
+        ));
         let b_receipt = b_work.await.unwrap();
-        assert!(b_receipt.applied, "Previous must retain B and must not skip every disliked track");
+        assert!(
+            b_receipt.applied,
+            "Previous must retain B and must not skip every disliked track"
+        );
         let b_target = b_receipt.target.unwrap();
-        assert_eq!((b_target.generation, b_target.platform.as_str(), b_target.id.as_str()),
-            (original_b, "source-b", "7"));
+        assert_eq!(
+            (
+                b_target.generation,
+                b_target.platform.as_str(),
+                b_target.id.as_str()
+            ),
+            (original_b, "source-b", "7")
+        );
         assert_eq!(engine.queue_snapshot().index, Some(2));
         assert_eq!(load_gen, 2);
         assert!(!engine.abandon_play_intent(original_b));
 
         let native_work = engine.previous_with_receipt(None);
         tokio::pin!(native_work);
-        assert!(std::future::poll_fn(|cx| {
-            std::task::Poll::Ready(native_work.as_mut().poll(cx).is_pending())
-        }).await);
-        assert!(matches!(inbox.recv_timeout_skipping(Duration::from_secs(5), &mut load_gen,
-            |_| true).unwrap(), AudioDelivery::PreviousPlayback(_)));
+        assert!(
+            std::future::poll_fn(|cx| {
+                std::task::Poll::Ready(native_work.as_mut().poll(cx).is_pending())
+            })
+            .await
+        );
+        assert!(matches!(
+            inbox
+                .recv_timeout_skipping(Duration::from_secs(5), &mut load_gen, |_| true)
+                .unwrap(),
+            AudioDelivery::PreviousPlayback(_)
+        ));
         let native_receipt = native_work.await.unwrap();
-        assert!(native_receipt.applied, "native/lyrics Previous begins its own legitimate ticket");
+        assert!(
+            native_receipt.applied,
+            "native/lyrics Previous begins its own legitimate ticket"
+        );
         let native_target = native_receipt.target.unwrap();
         assert!(native_target.generation > original_b);
-        assert_eq!((native_target.platform.as_str(), native_target.id.as_str()), ("source-a", "7"));
+        assert_eq!(
+            (native_target.platform.as_str(), native_target.id.as_str()),
+            ("source-a", "7")
+        );
         assert_eq!(engine.queue_snapshot().index, Some(1));
         assert_eq!(load_gen, 3);
     }
@@ -7375,131 +10056,234 @@ mod command_channel_tests {
         let (engine, inbox) = AudioEngine::command_channel();
         let mut load_gen = 0;
         let mut seed = engine.send_queue(
-            vec![track("seed-source", "seed"), track("source-a", "7")], 0, None,
+            vec![track("seed-source", "seed"), track("source-a", "7")],
+            0,
+            None,
         );
-        assert!(matches!(inbox.recv_timeout(Duration::from_secs(5), &mut load_gen)
-            .unwrap(), AudioDelivery::Playback(_)));
+        assert!(matches!(
+            inbox
+                .recv_timeout(Duration::from_secs(5), &mut load_gen)
+                .unwrap(),
+            AudioDelivery::Playback(_)
+        ));
         assert!(seed.try_recv().unwrap().applied);
         let original_a = engine.begin_play_intent();
         let mut old = engine.send_play_track(track("source-a", "7"), Some(original_a));
         let original_b = engine.begin_play_intent();
         let before = serde_json::to_value(engine.snapshot()).unwrap();
-        assert!(matches!(inbox.recv_timeout(Duration::from_secs(5), &mut load_gen)
-            .unwrap(), AudioDelivery::Rejected));
+        assert!(matches!(
+            inbox
+                .recv_timeout(Duration::from_secs(5), &mut load_gen)
+                .unwrap(),
+            AudioDelivery::Rejected
+        ));
         assert!(!old.try_recv().unwrap().applied);
         assert_eq!(serde_json::to_value(engine.snapshot()).unwrap(), before);
         assert_eq!(load_gen, 1);
 
         let mut current = engine.send_play_track(track("source-b", "7"), Some(original_b));
-        let delivery = inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap();
+        let delivery = inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap();
         let receipt = current.try_recv().unwrap();
-        assert!(receipt.applied && matches!(delivery, AudioDelivery::ManualPlayback(_)),
-            "current original B single-track play was not committed: {receipt:?}");
+        assert!(
+            receipt.applied && matches!(delivery, AudioDelivery::ManualPlayback(_)),
+            "current original B single-track play was not committed: {receipt:?}"
+        );
         let target = receipt.target.unwrap();
-        assert_eq!((target.generation, target.platform.as_str(), target.id.as_str()),
-            (original_b, "source-b", "7"));
+        assert_eq!(
+            (
+                target.generation,
+                target.platform.as_str(),
+                target.id.as_str()
+            ),
+            (original_b, "source-b", "7")
+        );
         let queue = engine.queue_snapshot();
-        assert_eq!(queue.len(), 3, "different sources with the same id must not alias");
+        assert_eq!(
+            queue.len(),
+            3,
+            "different sources with the same id must not alias"
+        );
         assert_eq!(queue.index, Some(2));
-        assert_eq!(engine.snapshot().source_id.as_ref().map(|id| id.as_str()), Some("source-b"));
+        assert_eq!(
+            engine.snapshot().source_id.as_ref().map(|id| id.as_str()),
+            Some("source-b")
+        );
         assert_eq!(load_gen, 2);
         assert!(!engine.abandon_play_intent(original_b));
 
         let mut native = engine.send_play_track(track("source-a", "7"), None);
-        assert!(matches!(inbox.recv_timeout(Duration::from_secs(5), &mut load_gen)
-            .unwrap(), AudioDelivery::ManualPlayback(_)));
+        assert!(matches!(
+            inbox
+                .recv_timeout(Duration::from_secs(5), &mut load_gen)
+                .unwrap(),
+            AudioDelivery::ManualPlayback(_)
+        ));
         let native_target = native.try_recv().unwrap().target.unwrap();
         assert!(native_target.generation > original_b);
         assert_eq!(native_target.platform, "source-a");
         assert_eq!(engine.queue_snapshot().index, Some(1));
-        assert_eq!(engine.queue_snapshot().len(), 3, "existing same-identity track is reused");
+        assert_eq!(
+            engine.queue_snapshot().len(),
+            3,
+            "existing same-identity track is reused"
+        );
         assert_eq!(load_gen, 3);
     }
 
     #[test]
     fn native_resume_releases_source_pause_and_old_metadata_cannot_pause_it_again() {
         use crate::audio::AudioFx;
-        use std::sync::{Arc, atomic::{AtomicU64, Ordering}};
-        use std::time::Instant;
         use rodio::{ChannelCount, SampleRate, Source};
+        use std::sync::{
+            atomic::{AtomicU64, Ordering},
+            Arc,
+        };
+        use std::time::Instant;
         struct Probe(Arc<AtomicU64>);
-        impl Iterator for Probe { type Item = f32;
-            fn next(&mut self) -> Option<f32> { self.0.fetch_add(1, Ordering::SeqCst); Some(0.25) }
+        impl Iterator for Probe {
+            type Item = f32;
+            fn next(&mut self) -> Option<f32> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Some(0.25)
+            }
         }
         impl Source for Probe {
-            fn current_span_len(&self) -> Option<usize> { None }
-            fn channels(&self) -> ChannelCount { ChannelCount::new(1).unwrap() }
-            fn sample_rate(&self) -> SampleRate { SampleRate::new(1_000).unwrap() }
-            fn total_duration(&self) -> Option<Duration> { None }
+            fn current_span_len(&self) -> Option<usize> {
+                None
+            }
+            fn channels(&self) -> ChannelCount {
+                ChannelCount::new(1).unwrap()
+            }
+            fn sample_rate(&self) -> SampleRate {
+                SampleRate::new(1_000).unwrap()
+            }
+            fn total_duration(&self) -> Option<Duration> {
+                None
+            }
         }
         let (engine, inbox) = AudioEngine::command_channel();
         let mut load_gen = 0;
         let mut seed = engine.send_queue(vec![track("source-a", "7")], 0, None);
-        inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap();
+        inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap();
         let a = seed.try_recv().unwrap().target.unwrap();
         let port = engine.source_mount(&a).unwrap();
         let reads = Arc::new(AtomicU64::new(0));
         let (player, mut output) = engine.player_channel();
-        player.append(engine.bind_source(port.clone(), Box::new(Probe(reads.clone())), 0,
-            Arc::new(AudioFx::new()), Instant::now(), None));
+        player.append(engine.bind_source(
+            port.clone(),
+            Box::new(Probe(reads.clone())),
+            0,
+            Arc::new(AudioFx::new()),
+            Instant::now(),
+            None,
+        ));
         assert!(engine.complete_source_mount(&port));
-        for _ in 0..16 { output.next(); }
+        for _ in 0..16 {
+            output.next();
+        }
         engine.set_source_paused(&a, true).unwrap();
         let old_metadata = engine.snapshot();
         let frozen = reads.load(Ordering::SeqCst);
-        for _ in 0..16 { assert_eq!(output.next(), Some(0.0)); }
+        for _ in 0..16 {
+            assert_eq!(output.next(), Some(0.0));
+        }
         engine.send(crate::audio::AudioCmd::Play);
-        inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap();
-        for _ in 0..16 { output.next(); }
-        assert!(reads.load(Ordering::SeqCst) > frozen,
-            "ordinary native resume left the original source permanently paused");
+        inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap();
+        for _ in 0..16 {
+            output.next();
+        }
+        assert!(
+            reads.load(Ordering::SeqCst) > frozen,
+            "ordinary native resume left the original source permanently paused"
+        );
         assert_eq!(engine.snapshot().status, super::PlaybackStatus::Playing);
         assert!(engine.publish_source_state(&port, old_metadata));
-        assert_eq!(engine.snapshot().status, super::PlaybackStatus::Playing,
-            "old same-source paused metadata overrode the later native resume");
+        assert_eq!(
+            engine.snapshot().status,
+            super::PlaybackStatus::Playing,
+            "old same-source paused metadata overrode the later native resume"
+        );
         let playing_metadata = engine.snapshot();
         engine.set_source_paused(&a, true).unwrap();
         assert!(engine.publish_source_state(&port, playing_metadata));
         assert_eq!(engine.snapshot().status, super::PlaybackStatus::Paused);
         let frozen_again = reads.load(Ordering::SeqCst);
-        for _ in 0..16 { assert_eq!(output.next(), Some(0.0)); }
+        for _ in 0..16 {
+            assert_eq!(output.next(), Some(0.0));
+        }
         assert_eq!(reads.load(Ordering::SeqCst), frozen_again);
     }
 
     #[test]
     fn original_pause_cue_and_status_survive_late_original_load_metadata() {
         use crate::audio::AudioFx;
+        use rodio::{ChannelCount, SampleRate, Source};
         use std::sync::Arc;
         use std::time::Instant;
-        use rodio::{ChannelCount, SampleRate, Source};
         struct Probe;
-        impl Iterator for Probe { type Item = f32; fn next(&mut self) -> Option<f32> { Some(0.25) } }
+        impl Iterator for Probe {
+            type Item = f32;
+            fn next(&mut self) -> Option<f32> {
+                Some(0.25)
+            }
+        }
         impl Source for Probe {
-            fn current_span_len(&self) -> Option<usize> { None }
-            fn channels(&self) -> ChannelCount { ChannelCount::new(1).unwrap() }
-            fn sample_rate(&self) -> SampleRate { SampleRate::new(1_000).unwrap() }
-            fn total_duration(&self) -> Option<Duration> { None }
+            fn current_span_len(&self) -> Option<usize> {
+                None
+            }
+            fn channels(&self) -> ChannelCount {
+                ChannelCount::new(1).unwrap()
+            }
+            fn sample_rate(&self) -> SampleRate {
+                SampleRate::new(1_000).unwrap()
+            }
+            fn total_duration(&self) -> Option<Duration> {
+                None
+            }
         }
         let (engine, inbox) = AudioEngine::command_channel();
         let mut load_gen = 0;
         let mut seed = engine.send_queue(vec![track("source-a", "7")], 0, None);
-        inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap();
+        inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap();
         let a = seed.try_recv().unwrap().target.unwrap();
         let mut metadata = engine.snapshot();
         metadata.status = super::PlaybackStatus::Playing;
         let port = engine.source_mount(&a).unwrap();
         let (player, mut output) = engine.player_channel();
-        player.append(engine.bind_source(port.clone(), Box::new(Probe), 0,
-            Arc::new(AudioFx::new()), Instant::now(), None));
+        player.append(engine.bind_source(
+            port.clone(),
+            Box::new(Probe),
+            0,
+            Arc::new(AudioFx::new()),
+            Instant::now(),
+            None,
+        ));
         assert!(engine.complete_source_mount(&port));
-        for _ in 0..64 { output.next(); }
+        for _ in 0..64 {
+            output.next();
+        }
         engine.set_source_paused(&a, true).unwrap();
-        assert!(engine.snapshot().position_ms >= 64,
-            "original pause exposed the old cue instead of its frozen content position");
+        assert!(
+            engine.snapshot().position_ms >= 64,
+            "original pause exposed the old cue instead of its frozen content position"
+        );
         assert!(engine.publish_source_state(&port, metadata));
-        assert_eq!(engine.snapshot().status, super::PlaybackStatus::Paused,
-            "late original LoadReady replaced the original pause state");
-        for _ in 0..16 { assert_eq!(output.next(), Some(0.0)); }
+        assert_eq!(
+            engine.snapshot().status,
+            super::PlaybackStatus::Paused,
+            "late original LoadReady replaced the original pause state"
+        );
+        for _ in 0..16 {
+            assert_eq!(output.next(), Some(0.0));
+        }
         assert!(engine.snapshot().position_ms >= 64);
     }
 
@@ -7511,7 +10295,9 @@ mod command_channel_tests {
         let (engine, inbox) = AudioEngine::command_channel();
         let mut load_gen = 0;
         let mut seed = engine.send_queue(vec![track("local", "sleep")], 0, None);
-        inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap();
+        inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap();
         let target = seed.try_recv().unwrap().target.unwrap();
         let port = engine.source_mount(&target).unwrap();
         let mut late_metadata = engine.snapshot();
@@ -7520,12 +10306,20 @@ mod command_channel_tests {
         assert!(port.is_paused());
         let (player, mut output) = engine.player_channel();
         let source = rodio::source::SineWave::new(440.0);
-        player.append(engine.bind_source(port.clone(), Box::new(source), 0,
-            Arc::new(AudioFx::new()), Instant::now(), None));
+        player.append(engine.bind_source(
+            port.clone(),
+            Box::new(source),
+            0,
+            Arc::new(AudioFx::new()),
+            Instant::now(),
+            None,
+        ));
         assert!(engine.complete_source_mount(&port));
         assert!(engine.publish_source_state(&port, late_metadata));
         player.play();
-        for _ in 0..32 { assert_eq!(output.next(), Some(0.0)); }
+        for _ in 0..32 {
+            assert_eq!(output.next(), Some(0.0));
+        }
         assert_eq!(engine.snapshot().status, super::PlaybackStatus::Paused);
     }
 
@@ -7538,16 +10332,26 @@ mod command_channel_tests {
         let (player, mut output) = engine.player_channel();
         let mut load_gen = 0;
         let mut initial = engine.send_queue(vec![track("local", "fm-current")], 0, None);
-        inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap();
+        inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap();
         let initial_target = initial.try_recv().unwrap().target.unwrap();
         let current = engine.source_mount(&initial_target).unwrap();
-        player.append(engine.bind_source(current.clone(), Box::new(rodio::source::SineWave::new(440.0)),
-            0, engine.fx().clone(), Instant::now(), None));
+        player.append(engine.bind_source(
+            current.clone(),
+            Box::new(rodio::source::SineWave::new(440.0)),
+            0,
+            engine.fx().clone(),
+            Instant::now(),
+            None,
+        ));
         assert!(engine.complete_source_mount(&current));
         assert!((0..64).any(|_| output.next().is_some_and(|sample| sample.abs() > 0.001)));
 
         let mut next = engine.send_queue(vec![track("local", "fm-loading")], 0, None);
-        inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap();
+        inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap();
         let next_target = next.try_recv().unwrap().target.unwrap();
         let loading = engine.source_mount(&next_target).unwrap();
         let mut late_snapshot = engine.snapshot();
@@ -7556,21 +10360,33 @@ mod command_channel_tests {
         engine.pause_source_transport();
         assert!(current.is_paused());
         assert!(loading.is_paused());
-        for _ in 0..64 { assert_eq!(output.next(), Some(0.0)); }
+        for _ in 0..64 {
+            assert_eq!(output.next(), Some(0.0));
+        }
 
-        player.append(engine.bind_source(loading.clone(), Box::new(rodio::source::SineWave::new(880.0)),
-            0, engine.fx().clone(), Instant::now(), None));
+        player.append(engine.bind_source(
+            loading.clone(),
+            Box::new(rodio::source::SineWave::new(880.0)),
+            0,
+            engine.fx().clone(),
+            Instant::now(),
+            None,
+        ));
         assert!(engine.complete_source_mount(&loading));
         assert!(!current.is_live());
         assert!(loading.is_paused());
         assert!(engine.publish_source_state(&loading, late_snapshot));
         player.play();
-        for _ in 0..64 { assert_eq!(output.next(), Some(0.0)); }
+        for _ in 0..64 {
+            assert_eq!(output.next(), Some(0.0));
+        }
         assert_eq!(engine.snapshot().status, PlaybackStatus::Paused);
         assert_eq!(engine.queue_snapshot().current().unwrap().id, "fm-loading");
 
         engine.send(AudioCmd::Play);
-        inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap();
+        inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap();
         assert!((0..64).any(|_| output.next().is_some_and(|sample| sample.abs() > 0.001)));
         assert_eq!(engine.snapshot().status, PlaybackStatus::Playing);
     }
@@ -7586,153 +10402,272 @@ mod command_channel_tests {
         let (player, output) = engine.player_channel();
         let mut load_gen = 0;
         // 和真实设备一样，输出转换器先建立，再异步挂载节目。
-        let mut output = super::DeviceSource::new(output,
-            ChannelCount::new(2).unwrap(), SampleRate::new(48_000).unwrap());
-        for _ in 0..4_800 { output.next(); }
+        let mut output = super::DeviceSource::new(
+            output,
+            ChannelCount::new(2).unwrap(),
+            SampleRate::new(48_000).unwrap(),
+        );
+        for _ in 0..4_800 {
+            output.next();
+        }
 
         let mut first = engine.send_queue(vec![track("local", "stereo")], 0, None);
-        inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap();
+        inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap();
         let first = first.try_recv().unwrap().target.unwrap();
         let first_port = engine.source_mount(&first).unwrap();
-        let stereo = rodio::buffer::SamplesBuffer::new(ChannelCount::new(2).unwrap(),
-            SampleRate::new(44_100).unwrap(), vec![0.2; 44_100 * 2 * 20]);
-        player.append(engine.bind_source(first_port.clone(), Box::new(stereo), 0,
-            Arc::new(AudioFx::new()), Instant::now(), None));
+        let stereo = rodio::buffer::SamplesBuffer::new(
+            ChannelCount::new(2).unwrap(),
+            SampleRate::new(44_100).unwrap(),
+            vec![0.2; 44_100 * 2 * 20],
+        );
+        player.append(engine.bind_source(
+            first_port.clone(),
+            Box::new(stereo),
+            0,
+            Arc::new(AudioFx::new()),
+            Instant::now(),
+            None,
+        ));
         assert!(engine.complete_source_mount(&first_port));
-        for _ in 0..96_000 { output.next(); }
+        for _ in 0..96_000 {
+            output.next();
+        }
 
         let mut next = engine.send_queue(vec![track("podcast", "mono-32k")], 0, None);
-        inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap();
+        inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap();
         let next = next.try_recv().unwrap().target.unwrap();
         let port = engine.source_mount(&next).unwrap();
         // send_queue retires the previous source; let the render iterator
         // consume that boundary without blocking on Player::clear().
-        let mono = rodio::buffer::SamplesBuffer::new(ChannelCount::new(1).unwrap(),
-            SampleRate::new(32_000).unwrap(), vec![0.3; 32_000 * 20]);
-        player.append(engine.bind_source(port.clone(), Box::new(mono), 0,
-            Arc::new(AudioFx::new()), Instant::now(), None));
+        let mono = rodio::buffer::SamplesBuffer::new(
+            ChannelCount::new(1).unwrap(),
+            SampleRate::new(32_000).unwrap(),
+            vec![0.3; 32_000 * 20],
+        );
+        player.append(engine.bind_source(
+            port.clone(),
+            Box::new(mono),
+            0,
+            Arc::new(AudioFx::new()),
+            Instant::now(),
+            None,
+        ));
         assert!(engine.complete_source_mount(&port));
         assert_eq!(engine.snapshot().speed, 1.0);
         assert_eq!(player.speed(), 1.0);
         assert_eq!(port.speed(), 1.0);
         // 切换过渡结束后，输出 1 秒立体声，内容时间也必须只前进 1 秒。
-        for _ in 0..9_600 { output.next(); }
+        for _ in 0..9_600 {
+            output.next();
+        }
         let before = port.position_ms();
-        for _ in 0..96_000 { assert!(output.next().is_some()); }
+        for _ in 0..96_000 {
+            assert!(output.next().is_some());
+        }
         let advanced = port.position_ms() - before;
-        assert!((980..=1020).contains(&advanced),
-            "1.0x mono podcast advanced {advanced}ms during 1000ms device output");
+        assert!(
+            (980..=1020).contains(&advanced),
+            "1.0x mono podcast advanced {advanced}ms during 1000ms device output"
+        );
     }
 
     #[test]
     fn original_fractional_source_speed_preserves_content_across_render_spans() {
         use crate::audio::AudioFx;
-        use std::sync::{Arc, atomic::{AtomicU64, Ordering}};
-        use std::time::Instant;
         use rodio::{ChannelCount, SampleRate, Source};
+        use std::sync::{
+            atomic::{AtomicU64, Ordering},
+            Arc,
+        };
+        use std::time::Instant;
         struct Probe(Arc<AtomicU64>);
         impl Iterator for Probe {
             type Item = f32;
-            fn next(&mut self) -> Option<f32> { self.0.fetch_add(1, Ordering::SeqCst); Some(0.25) }
+            fn next(&mut self) -> Option<f32> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Some(0.25)
+            }
         }
         impl Source for Probe {
-            fn current_span_len(&self) -> Option<usize> { None }
-            fn channels(&self) -> ChannelCount { ChannelCount::new(1).unwrap() }
-            fn sample_rate(&self) -> SampleRate { SampleRate::new(1_000).unwrap() }
-            fn total_duration(&self) -> Option<Duration> { None }
+            fn current_span_len(&self) -> Option<usize> {
+                None
+            }
+            fn channels(&self) -> ChannelCount {
+                ChannelCount::new(1).unwrap()
+            }
+            fn sample_rate(&self) -> SampleRate {
+                SampleRate::new(1_000).unwrap()
+            }
+            fn total_duration(&self) -> Option<Duration> {
+                None
+            }
         }
         let (engine, inbox) = AudioEngine::command_channel();
         let (player, output) = engine.player_channel();
         let mut load_gen = 0;
         let mut seed = engine.send_queue(vec![track("source-a", "7")], 0, None);
-        inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap();
+        inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap();
         let a = seed.try_recv().unwrap().target.unwrap();
         let port = engine.source_mount(&a).unwrap();
         let reads = Arc::new(AtomicU64::new(0));
         engine.set_source_speed(&a, 1.25).unwrap();
-        player.append(engine.bind_source(port.clone(), Box::new(Probe(reads.clone())), 0,
-            Arc::new(AudioFx::new()), Instant::now(), None));
+        player.append(engine.bind_source(
+            port.clone(),
+            Box::new(Probe(reads.clone())),
+            0,
+            Arc::new(AudioFx::new()),
+            Instant::now(),
+            None,
+        ));
         assert!(engine.complete_source_mount(&port));
-        let mut output = rodio::source::UniformSourceIterator::new(output,
-            ChannelCount::new(1).unwrap(), SampleRate::new(1_000).unwrap());
-        for _ in 0..128 { output.next(); }
+        let mut output = rodio::source::UniformSourceIterator::new(
+            output,
+            ChannelCount::new(1).unwrap(),
+            SampleRate::new(1_000).unwrap(),
+        );
+        for _ in 0..128 {
+            output.next();
+        }
         let before = reads.load(Ordering::SeqCst);
-        for _ in 0..4_096 { assert_eq!(output.next(), Some(0.25)); }
+        for _ in 0..4_096 {
+            assert_eq!(output.next(), Some(0.25));
+        }
         let rendered = reads.load(Ordering::SeqCst) - before;
-        assert!((5_118..=5_122).contains(&rendered),
-            "fractional source rate lost content at artificial span boundaries: {rendered}");
+        assert!(
+            (5_118..=5_122).contains(&rendered),
+            "fractional source rate lost content at artificial span boundaries: {rendered}"
+        );
     }
 
     #[test]
     fn native_speed_control_updates_original_render_rate_without_waiting_for_actor() {
         use crate::audio::{AudioCmd, AudioFx};
-        use std::sync::{Arc, atomic::{AtomicU64, Ordering}};
-        use std::time::Instant;
         use rodio::{ChannelCount, SampleRate, Source};
+        use std::sync::{
+            atomic::{AtomicU64, Ordering},
+            Arc,
+        };
+        use std::time::Instant;
         struct Probe(Arc<AtomicU64>);
         impl Iterator for Probe {
             type Item = f32;
-            fn next(&mut self) -> Option<f32> { self.0.fetch_add(1, Ordering::SeqCst); Some(0.25) }
+            fn next(&mut self) -> Option<f32> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Some(0.25)
+            }
         }
         impl Source for Probe {
-            fn current_span_len(&self) -> Option<usize> { None }
-            fn channels(&self) -> ChannelCount { ChannelCount::new(1).unwrap() }
-            fn sample_rate(&self) -> SampleRate { SampleRate::new(1_000).unwrap() }
-            fn total_duration(&self) -> Option<Duration> { None }
+            fn current_span_len(&self) -> Option<usize> {
+                None
+            }
+            fn channels(&self) -> ChannelCount {
+                ChannelCount::new(1).unwrap()
+            }
+            fn sample_rate(&self) -> SampleRate {
+                SampleRate::new(1_000).unwrap()
+            }
+            fn total_duration(&self) -> Option<Duration> {
+                None
+            }
         }
         let (engine, inbox) = AudioEngine::command_channel();
         let (player, output) = engine.player_channel();
         let mut load_gen = 0;
         let mut seed = engine.send_queue(vec![track("source-a", "7")], 0, None);
-        inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap();
+        inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap();
         let a = seed.try_recv().unwrap().target.unwrap();
         let port = engine.source_mount(&a).unwrap();
         let reads = Arc::new(AtomicU64::new(0));
-        player.append(engine.bind_source(port.clone(), Box::new(Probe(reads.clone())), 0,
-            Arc::new(AudioFx::new()), Instant::now(), None));
+        player.append(engine.bind_source(
+            port.clone(),
+            Box::new(Probe(reads.clone())),
+            0,
+            Arc::new(AudioFx::new()),
+            Instant::now(),
+            None,
+        ));
         assert!(engine.complete_source_mount(&port));
         engine.set_source_speed(&a, 2.0).unwrap();
-        let mut output = rodio::source::UniformSourceIterator::new(output,
-            ChannelCount::new(1).unwrap(), SampleRate::new(1_000).unwrap());
-        for _ in 0..128 { output.next(); }
+        let mut output = rodio::source::UniformSourceIterator::new(
+            output,
+            ChannelCount::new(1).unwrap(),
+            SampleRate::new(1_000).unwrap(),
+        );
+        for _ in 0..128 {
+            output.next();
+        }
         let original_cue = port.position_ms();
         engine.send(AudioCmd::SetSpeed(0.5));
-        assert_eq!(port.position_ms(), original_cue,
-            "native rate change sought or reset original content before rendering");
+        assert_eq!(
+            port.position_ms(),
+            original_cue,
+            "native rate change sought or reset original content before rendering"
+        );
         // Exercise the sender, deliberately before the actor receives the packet.
-        for _ in 0..128 { output.next(); }
+        for _ in 0..128 {
+            output.next();
+        }
         let before = reads.load(Ordering::SeqCst);
-        for _ in 0..4_096 { assert!(output.next().is_some()); }
+        for _ in 0..4_096 {
+            assert!(output.next().is_some());
+        }
         let rendered = reads.load(Ordering::SeqCst) - before;
-        assert!((1_920..=2_176).contains(&rendered),
-            "ordinary native speed left the original 2x source unchanged: {rendered}");
+        assert!(
+            (1_920..=2_176).contains(&rendered),
+            "ordinary native speed left the original 2x source unchanged: {rendered}"
+        );
         assert_eq!(engine.snapshot().speed, 0.5);
-        inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap();
+        inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap();
     }
 
     #[test]
     fn targeted_speed_command_persists_captured_original_speed_through_public_settings() {
-        use crate::{db::Database, audio::AudioCmd};
+        use crate::{audio::AudioCmd, db::Database};
         let db = Database::open_in_memory().unwrap();
         let (engine, inbox) = AudioEngine::command_channel();
         let mut load_gen = 0;
         let mut seed = engine.send_queue(vec![track("source-a", "7")], 0, None);
-        inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap();
+        inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap();
         let target = seed.try_recv().unwrap().target.unwrap();
         let original = engine.source_mount(&target).unwrap();
-        assert_eq!(crate::commands::read_public_setting(&db, "playback.speed").unwrap(), None);
-        let mut pending = crate::commands::set_speed_for_target(&engine, 1.25, Some(&target)).unwrap().expect("source persistence receipt");
+        assert_eq!(
+            crate::commands::read_public_setting(&db, "playback.speed").unwrap(),
+            None
+        );
+        let mut pending = crate::commands::set_speed_for_target(&engine, 1.25, Some(&target))
+            .unwrap()
+            .expect("source persistence receipt");
         assert_eq!(original.speed(), 1.25);
         assert_eq!(engine.snapshot().speed, 1.25);
-        let delivery = inbox.recv_timeout(Duration::ZERO, &mut load_gen)
+        let delivery = inbox
+            .recv_timeout(Duration::ZERO, &mut load_gen)
             .expect("bound speed commit disappeared before its captured persistence delivery");
-        assert!(!matches!(&delivery, AudioDelivery::Command(AudioCmd::SetSpeed(_))),
-            "bound persistence escaped through the unbound transport");
+        assert!(
+            !matches!(&delivery, AudioDelivery::Command(AudioCmd::SetSpeed(_))),
+            "bound persistence escaped through the unbound transport"
+        );
         assert!(delivery.persist_speed(Some(&db)).unwrap());
         let receipt = pending.try_recv().unwrap().unwrap();
         assert_eq!(receipt.stamp, *original.stamp());
         assert_eq!(receipt.speed, 1.25);
-        assert_eq!(crate::commands::read_public_setting(&db, "playback.speed").unwrap().as_deref(), Some("1.25"));
+        assert_eq!(
+            crate::commands::read_public_setting(&db, "playback.speed")
+                .unwrap()
+                .as_deref(),
+            Some("1.25")
+        );
         assert_eq!(original.speed(), 1.25);
         assert_eq!(load_gen, 1);
     }
@@ -7745,11 +10680,14 @@ mod command_channel_tests {
             let (engine, inbox) = AudioEngine::command_channel();
             let mut load_gen = 0;
             let mut seed = engine.send_queue(vec![track("source-a", "7")], 0, None);
-            inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap();
+            inbox
+                .recv_timeout(Duration::from_secs(5), &mut load_gen)
+                .unwrap();
             let target = seed.try_recv().unwrap().target.unwrap();
             let original = engine.source_mount(&target).unwrap();
             let mut pending = crate::commands::set_speed_for_target(&engine, 1.25, Some(&target))
-                .unwrap().unwrap();
+                .unwrap()
+                .unwrap();
             // Retain B's pending receipt until the obsolete A delivery has been checked.
             let mut newer = None;
             let replacement = if physical_aba {
@@ -7766,7 +10704,10 @@ mod command_channel_tests {
             let delivery = inbox.recv_timeout(Duration::ZERO, &mut load_gen).unwrap();
             assert!(!delivery.persist_speed(Some(&db)).unwrap());
             assert!(pending.try_recv().unwrap().is_err());
-            assert_eq!(crate::commands::read_public_setting(&db, "playback.speed").unwrap(), None);
+            assert_eq!(
+                crate::commands::read_public_setting(&db, "playback.speed").unwrap(),
+                None
+            );
             assert_eq!(engine.snapshot().speed, before.speed);
             assert_eq!(engine.snapshot().position_ms, before.position_ms);
             assert_eq!(engine.snapshot().status, before.status);
@@ -7778,8 +10719,13 @@ mod command_channel_tests {
                 assert_eq!(replacement.speed(), 1.25);
             }
             if let Some(mut newer) = newer {
-                inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap();
-                assert_eq!(newer.try_recv().unwrap().target.unwrap().platform, "source-b");
+                inbox
+                    .recv_timeout(Duration::from_secs(5), &mut load_gen)
+                    .unwrap();
+                assert_eq!(
+                    newer.try_recv().unwrap().target.unwrap().platform,
+                    "source-b"
+                );
                 assert_eq!(load_gen, 2);
             }
         }
@@ -7793,27 +10739,42 @@ mod command_channel_tests {
             let (engine, inbox) = AudioEngine::command_channel();
             let mut load_gen = 0;
             let mut seed = engine.send_queue(vec![track("source-a", "7")], 0, None);
-            inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap();
+            inbox
+                .recv_timeout(Duration::from_secs(5), &mut load_gen)
+                .unwrap();
             let target = seed.try_recv().unwrap().target.unwrap();
             let original = engine.source_mount(&target).unwrap();
-            let pending: Vec<_> = speeds.iter().map(|speed| {
-                crate::commands::set_speed_for_target(&engine, *speed, Some(&target)).unwrap().unwrap()
-            }).collect();
+            let pending: Vec<_> = speeds
+                .iter()
+                .map(|speed| {
+                    crate::commands::set_speed_for_target(&engine, *speed, Some(&target))
+                        .unwrap()
+                        .unwrap()
+                })
+                .collect();
             let last_index = pending.len() - 1;
             let last_speed = *speeds.last().unwrap();
             for (index, mut pending) in pending.into_iter().enumerate() {
                 let delivery = inbox.recv_timeout(Duration::ZERO, &mut load_gen).unwrap();
-                assert_eq!(delivery.persist_speed(Some(&db)).unwrap(), index == last_index);
+                assert_eq!(
+                    delivery.persist_speed(Some(&db)).unwrap(),
+                    index == last_index
+                );
                 let receipt = pending.try_recv().unwrap();
                 if index == last_index {
                     let receipt = receipt.unwrap();
                     assert_eq!(receipt.stamp, *original.stamp());
                     assert_eq!(receipt.speed, last_speed);
-                    assert_eq!(crate::commands::read_public_setting(&db, "playback.speed").unwrap(),
-                        Some(last_speed.to_string()));
+                    assert_eq!(
+                        crate::commands::read_public_setting(&db, "playback.speed").unwrap(),
+                        Some(last_speed.to_string())
+                    );
                 } else {
                     assert!(receipt.is_err());
-                    assert_eq!(crate::commands::read_public_setting(&db, "playback.speed").unwrap(), None);
+                    assert_eq!(
+                        crate::commands::read_public_setting(&db, "playback.speed").unwrap(),
+                        None
+                    );
                 }
                 assert_eq!(original.speed(), last_speed);
                 assert_eq!(engine.snapshot().speed, last_speed);
@@ -7833,15 +10794,34 @@ mod command_channel_tests {
             let (engine, inbox) = AudioEngine::command_channel();
             let mut load_gen = 0;
             let mut seed = engine.send_queue(vec![track("source-a", "7")], 0, None);
-            inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap();
+            inbox
+                .recv_timeout(Duration::from_secs(5), &mut load_gen)
+                .unwrap();
             let target = seed.try_recv().unwrap().target.unwrap();
             let original = engine.source_mount(&target).unwrap();
-            let pending = crate::commands::set_speed_for_target(&engine, 1.25, Some(&target)).unwrap().unwrap();
+            let pending = crate::commands::set_speed_for_target(&engine, 1.25, Some(&target))
+                .unwrap()
+                .unwrap();
             let delivery = inbox.recv_timeout(Duration::ZERO, &mut load_gen).unwrap();
-            let expected_error = if missing_database { "database unavailable" } else { "bound_speed_write_denied" };
-            assert!(delivery.persist_speed((!missing_database).then_some(&db)).unwrap_err().contains(expected_error));
-            assert!(pending.wait().await.err().expect("failed persistence returned caller success").contains(expected_error));
-            assert_eq!(crate::commands::read_public_setting(&db, "playback.speed").unwrap(), None);
+            let expected_error = if missing_database {
+                "database unavailable"
+            } else {
+                "bound_speed_write_denied"
+            };
+            assert!(delivery
+                .persist_speed((!missing_database).then_some(&db))
+                .unwrap_err()
+                .contains(expected_error));
+            assert!(pending
+                .wait()
+                .await
+                .err()
+                .expect("failed persistence returned caller success")
+                .contains(expected_error));
+            assert_eq!(
+                crate::commands::read_public_setting(&db, "playback.speed").unwrap(),
+                None
+            );
             assert_eq!(original.speed(), 1.25);
             assert_eq!(engine.snapshot().speed, 1.25);
             assert_eq!(load_gen, 1);
@@ -7849,7 +10829,8 @@ mod command_channel_tests {
     }
 
     #[tokio::test]
-    async fn completed_source_speed_receipt_rejects_new_intent_and_physical_aba_at_both_caller_entries() {
+    async fn completed_source_speed_receipt_rejects_new_intent_and_physical_aba_at_both_caller_entries(
+    ) {
         use crate::db::Database;
         for physical_aba in [false, true] {
             for wait_for_receipt in [false, true] {
@@ -7857,10 +10838,15 @@ mod command_channel_tests {
                 let (engine, inbox) = AudioEngine::command_channel();
                 let mut load_gen = 0;
                 let mut seed = engine.send_queue(vec![track("source-a", "7")], 0, None);
-                inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap();
+                inbox
+                    .recv_timeout(Duration::from_secs(5), &mut load_gen)
+                    .unwrap();
                 let target = seed.try_recv().unwrap().target.unwrap();
                 let original = engine.source_mount(&target).unwrap();
-                let mut pending = crate::commands::set_speed_for_target(&engine, 1.25, Some(&target)).unwrap().unwrap();
+                let mut pending =
+                    crate::commands::set_speed_for_target(&engine, 1.25, Some(&target))
+                        .unwrap()
+                        .unwrap();
                 let delivery = inbox.recv_timeout(Duration::ZERO, &mut load_gen).unwrap();
                 assert!(delivery.persist_speed(Some(&db)).unwrap());
                 // The write and ACK are complete before source authority is superseded.
@@ -7876,10 +10862,22 @@ mod command_channel_tests {
                     None
                 };
                 let before = engine.snapshot();
-                let result = if wait_for_receipt { pending.wait().await } else { pending.try_recv().unwrap() };
-                assert!(result.is_err(), "completed obsolete persistence was exposed as current success");
+                let result = if wait_for_receipt {
+                    pending.wait().await
+                } else {
+                    pending.try_recv().unwrap()
+                };
+                assert!(
+                    result.is_err(),
+                    "completed obsolete persistence was exposed as current success"
+                );
                 // Revocation cannot undo a previously committed SQL write.
-                assert_eq!(crate::commands::read_public_setting(&db, "playback.speed").unwrap().as_deref(), Some("1.25"));
+                assert_eq!(
+                    crate::commands::read_public_setting(&db, "playback.speed")
+                        .unwrap()
+                        .as_deref(),
+                    Some("1.25")
+                );
                 assert_eq!(engine.snapshot().speed, before.speed);
                 assert_eq!(engine.snapshot().position_ms, before.position_ms);
                 assert_eq!(engine.snapshot().status, before.status);
@@ -7891,8 +10889,13 @@ mod command_channel_tests {
                     assert_eq!(replacement.speed(), 1.25);
                 }
                 if let Some(mut newer) = newer {
-                    inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap();
-                    assert_eq!(newer.try_recv().unwrap().target.unwrap().platform, "source-b");
+                    inbox
+                        .recv_timeout(Duration::from_secs(5), &mut load_gen)
+                        .unwrap();
+                    assert_eq!(
+                        newer.try_recv().unwrap().target.unwrap().platform,
+                        "source-b"
+                    );
                 }
             }
         }
@@ -7906,26 +10909,41 @@ mod command_channel_tests {
             let (engine, inbox) = AudioEngine::command_channel();
             let mut load_gen = 0;
             let mut seed = engine.send_queue(vec![track("source-a", "7")], 0, None);
-            inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap();
+            inbox
+                .recv_timeout(Duration::from_secs(5), &mut load_gen)
+                .unwrap();
             let target = seed.try_recv().unwrap().target.unwrap();
             let original = engine.source_mount(&target).unwrap();
             if mode == "closed_inbox" {
                 drop(inbox);
-                assert!(crate::commands::set_speed_for_target(&engine, 1.25, Some(&target))
-                    .err().expect("closed actor returned source persistence success").contains("audio actor exited"));
+                assert!(
+                    crate::commands::set_speed_for_target(&engine, 1.25, Some(&target))
+                        .err()
+                        .expect("closed actor returned source persistence success")
+                        .contains("audio actor exited")
+                );
             } else {
-                let pending = crate::commands::set_speed_for_target(&engine, 1.25, Some(&target)).unwrap().unwrap();
+                let pending = crate::commands::set_speed_for_target(&engine, 1.25, Some(&target))
+                    .unwrap()
+                    .unwrap();
                 let delivery = inbox.recv_timeout(Duration::ZERO, &mut load_gen).unwrap();
                 if mode == "drop_pending" {
                     drop(pending);
                     assert!(!delivery.persist_speed(Some(&db)).unwrap());
                 } else {
                     drop(delivery);
-                    assert!(pending.wait().await.err().expect("dropped writer returned caller success")
+                    assert!(pending
+                        .wait()
+                        .await
+                        .err()
+                        .expect("dropped writer returned caller success")
                         .contains("audio actor exited"));
                 }
             }
-            assert_eq!(crate::commands::read_public_setting(&db, "playback.speed").unwrap(), None);
+            assert_eq!(
+                crate::commands::read_public_setting(&db, "playback.speed").unwrap(),
+                None
+            );
             assert!(original.is_live());
             assert_eq!(original.speed(), 1.25);
             assert_eq!(engine.snapshot().speed, 1.25);
@@ -7940,20 +10958,31 @@ mod command_channel_tests {
         let (engine, inbox) = AudioEngine::command_channel();
         let mut load_gen = 0;
         let mut seed = engine.send_queue(vec![track("source-a", "7")], 0, None);
-        inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap();
+        inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap();
         let target = seed.try_recv().unwrap().target.unwrap();
         let original = engine.source_mount(&target).unwrap();
-        let mut pending = crate::commands::set_speed_for_target(&engine, 1.25, Some(&target)).unwrap().unwrap();
-        assert!(crate::commands::set_speed_for_target(&engine, 0.5, None).unwrap().is_none());
+        let mut pending = crate::commands::set_speed_for_target(&engine, 1.25, Some(&target))
+            .unwrap()
+            .unwrap();
+        assert!(crate::commands::set_speed_for_target(&engine, 0.5, None)
+            .unwrap()
+            .is_none());
         let old_bound_delivery = inbox.recv_timeout(Duration::ZERO, &mut load_gen).unwrap();
         assert!(!old_bound_delivery.persist_speed(Some(&db)).unwrap());
         assert!(pending.try_recv().unwrap().is_err());
-        assert_eq!(crate::commands::read_public_setting(&db, "playback.speed").unwrap(), None);
+        assert_eq!(
+            crate::commands::read_public_setting(&db, "playback.speed").unwrap(),
+            None
+        );
         assert_eq!(original.speed(), 0.5);
         assert_eq!(engine.snapshot().speed, 0.5);
         // Native remains an explicit global packet, never a source-qualified receipt.
-        assert!(matches!(inbox.recv_timeout(Duration::ZERO, &mut load_gen).unwrap(),
-            AudioDelivery::NativeSpeedSetting(setting) if setting.speed() == 0.5));
+        assert!(
+            matches!(inbox.recv_timeout(Duration::ZERO, &mut load_gen).unwrap(),
+            AudioDelivery::NativeSpeedSetting(setting) if setting.speed() == 0.5)
+        );
         assert_eq!(load_gen, 1);
     }
 
@@ -7964,16 +10993,26 @@ mod command_channel_tests {
         let (engine, inbox) = AudioEngine::command_channel();
         let mut load_gen = 0;
         let mut seed = engine.send_queue(vec![track("source-a", "7")], 0, None);
-        inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap();
+        inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap();
         let target = seed.try_recv().unwrap().target.unwrap();
         let original = engine.source_mount(&target).unwrap();
-        assert!(crate::commands::set_speed_for_target(&engine, 0.5, None).unwrap().is_none());
+        assert!(crate::commands::set_speed_for_target(&engine, 0.5, None)
+            .unwrap()
+            .is_none());
         let mut latest = crate::commands::set_speed_for_target(&engine, 1.25, Some(&target))
-            .unwrap().unwrap();
+            .unwrap()
+            .unwrap();
         let obsolete = inbox.recv_timeout(Duration::ZERO, &mut load_gen).unwrap();
-        assert!(!obsolete.persist_speed(Some(&db)).unwrap(),
-            "obsolete Native speed message wrote a setting after a newer source control");
-        assert_eq!(crate::commands::read_public_setting(&db, "playback.speed").unwrap(), None);
+        assert!(
+            !obsolete.persist_speed(Some(&db)).unwrap(),
+            "obsolete Native speed message wrote a setting after a newer source control"
+        );
+        assert_eq!(
+            crate::commands::read_public_setting(&db, "playback.speed").unwrap(),
+            None
+        );
         assert_eq!(original.speed(), 1.25);
         assert_eq!(engine.snapshot().speed, 1.25);
         let current = inbox.recv_timeout(Duration::ZERO, &mut load_gen).unwrap();
@@ -7981,7 +11020,12 @@ mod command_channel_tests {
         let receipt = latest.try_recv().unwrap().unwrap();
         assert_eq!(receipt.stamp, *original.stamp());
         assert_eq!(receipt.speed, 1.25);
-        assert_eq!(crate::commands::read_public_setting(&db, "playback.speed").unwrap().as_deref(), Some("1.25"));
+        assert_eq!(
+            crate::commands::read_public_setting(&db, "playback.speed")
+                .unwrap()
+                .as_deref(),
+            Some("1.25")
+        );
         assert_eq!(load_gen, 1);
     }
 
@@ -7993,23 +11037,43 @@ mod command_channel_tests {
             let (engine, inbox) = AudioEngine::command_channel();
             let mut load_gen = 0;
             let mut seed = engine.send_queue(vec![track("source-a", "7")], 0, None);
-            inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap();
+            inbox
+                .recv_timeout(Duration::from_secs(5), &mut load_gen)
+                .unwrap();
             let target = seed.try_recv().unwrap().target.unwrap();
             let original = engine.source_mount(&target).unwrap();
-            assert!(crate::commands::set_speed_for_target(&engine, 1.25, None).unwrap().is_none());
-            let mut middle = crate::commands::set_speed_for_target(&engine, 0.5,
-                source_control.then_some(&target)).unwrap();
-            assert!(crate::commands::set_speed_for_target(&engine, 1.25, None).unwrap().is_none());
+            assert!(crate::commands::set_speed_for_target(&engine, 1.25, None)
+                .unwrap()
+                .is_none());
+            let mut middle = crate::commands::set_speed_for_target(
+                &engine,
+                0.5,
+                source_control.then_some(&target),
+            )
+            .unwrap();
+            assert!(crate::commands::set_speed_for_target(&engine, 1.25, None)
+                .unwrap()
+                .is_none());
             // Equal values do not restore the first message's authority.
             for _ in 0..2 {
                 let old = inbox.recv_timeout(Duration::ZERO, &mut load_gen).unwrap();
                 assert!(!old.persist_speed(Some(&db)).unwrap());
-                assert_eq!(crate::commands::read_public_setting(&db, "playback.speed").unwrap(), None);
+                assert_eq!(
+                    crate::commands::read_public_setting(&db, "playback.speed").unwrap(),
+                    None
+                );
             }
-            if let Some(pending) = &mut middle { assert!(pending.try_recv().unwrap().is_err()); }
+            if let Some(pending) = &mut middle {
+                assert!(pending.try_recv().unwrap().is_err());
+            }
             let current = inbox.recv_timeout(Duration::ZERO, &mut load_gen).unwrap();
             assert!(current.persist_speed(Some(&db)).unwrap());
-            assert_eq!(crate::commands::read_public_setting(&db, "playback.speed").unwrap().as_deref(), Some("1.25"));
+            assert_eq!(
+                crate::commands::read_public_setting(&db, "playback.speed")
+                    .unwrap()
+                    .as_deref(),
+                Some("1.25")
+            );
             assert!(original.is_live());
             assert_eq!(original.speed(), 1.25);
             assert_eq!(engine.snapshot().speed, 1.25);
@@ -8020,28 +11084,35 @@ mod command_channel_tests {
     #[test]
     fn native_speed_waiting_for_database_rejects_superseded_controls_without_locking_playback() {
         use crate::db::Database;
-        use std::sync::{Arc, mpsc};
+        use std::sync::{mpsc, Arc};
         for source_control in [false, true] {
             let db = Arc::new(Database::open_in_memory().unwrap());
             let (engine, inbox) = AudioEngine::command_channel();
             let mut load_gen = 0;
             let mut seed = engine.send_queue(vec![track("source-a", "7")], 0, None);
-            inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap();
+            inbox
+                .recv_timeout(Duration::from_secs(5), &mut load_gen)
+                .unwrap();
             let target = seed.try_recv().unwrap().target.unwrap();
             let original = engine.source_mount(&target).unwrap();
             crate::commands::set_speed_for_target(&engine, 2.0, None).unwrap();
-            assert!(inbox.recv_timeout(Duration::ZERO, &mut load_gen).unwrap()
-                .persist_speed(Some(&db)).unwrap());
+            assert!(inbox
+                .recv_timeout(Duration::ZERO, &mut load_gen)
+                .unwrap()
+                .persist_speed(Some(&db))
+                .unwrap());
             crate::commands::set_speed_for_target(&engine, 0.5, None).unwrap();
             let old = inbox.recv_timeout(Duration::ZERO, &mut load_gen).unwrap();
             let (held_tx, held_rx) = mpsc::channel();
             let (release_tx, release_rx) = mpsc::channel();
             let holder_db = Arc::clone(&db);
-            let holder = std::thread::spawn(move || holder_db.with(|_| {
-                held_tx.send(()).unwrap();
-                release_rx.recv_timeout(Duration::from_secs(5)).unwrap();
-                Ok(())
-            }));
+            let holder = std::thread::spawn(move || {
+                holder_db.with(|_| {
+                    held_tx.send(()).unwrap();
+                    release_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                    Ok(())
+                })
+            });
             held_rx.recv_timeout(Duration::from_secs(5)).unwrap();
             let (started_tx, started_rx) = mpsc::channel();
             let (done_tx, done_rx) = mpsc::channel();
@@ -8051,34 +11122,67 @@ mod command_channel_tests {
                 done_tx.send(old.persist_speed(Some(&writer_db))).unwrap();
             });
             started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
-            assert!(matches!(done_rx.recv_timeout(Duration::from_millis(50)),
-                Err(mpsc::RecvTimeoutError::Timeout)), "writer escaped held database serialization");
+            assert!(
+                matches!(
+                    done_rx.recv_timeout(Duration::from_millis(50)),
+                    Err(mpsc::RecvTimeoutError::Timeout)
+                ),
+                "writer escaped held database serialization"
+            );
             // The real DB mutex stays held while a public playback control completes.
             let control_engine = engine.clone();
             let control_target = target.clone();
             let (control_tx, control_rx) = mpsc::channel();
             let controller = std::thread::spawn(move || {
-                control_tx.send(crate::commands::set_speed_for_target(&control_engine, 1.25,
-                    source_control.then_some(&control_target))).unwrap();
+                control_tx
+                    .send(crate::commands::set_speed_for_target(
+                        &control_engine,
+                        1.25,
+                        source_control.then_some(&control_target),
+                    ))
+                    .unwrap();
             });
             let control = control_rx.recv_timeout(Duration::from_secs(1));
             // Always release external blocking work before asserting a failed lock order.
             release_tx.send(()).unwrap();
             holder.join().unwrap().unwrap();
-            let mut latest = control.expect("database wait held playback State or Gate").unwrap();
+            let mut latest = control
+                .expect("database wait held playback State or Gate")
+                .unwrap();
             controller.join().unwrap();
-            assert!(!done_rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap(),
-                "obsolete speed passed admission before waiting for database");
+            assert!(
+                !done_rx
+                    .recv_timeout(Duration::from_secs(5))
+                    .unwrap()
+                    .unwrap(),
+                "obsolete speed passed admission before waiting for database"
+            );
             writer.join().unwrap();
-            assert_eq!(crate::commands::read_public_setting(&db, "playback.speed").unwrap().as_deref(), Some("2"));
+            assert_eq!(
+                crate::commands::read_public_setting(&db, "playback.speed")
+                    .unwrap()
+                    .as_deref(),
+                Some("2")
+            );
             assert_eq!(original.speed(), 1.25);
             assert_eq!(engine.snapshot().speed, 1.25);
-            assert!(inbox.recv_timeout(Duration::ZERO, &mut load_gen).unwrap()
-                .persist_speed(Some(&db)).unwrap());
+            assert!(inbox
+                .recv_timeout(Duration::ZERO, &mut load_gen)
+                .unwrap()
+                .persist_speed(Some(&db))
+                .unwrap());
             if let Some(pending) = &mut latest {
-                assert_eq!(pending.try_recv().unwrap().unwrap().stamp, *original.stamp());
+                assert_eq!(
+                    pending.try_recv().unwrap().unwrap().stamp,
+                    *original.stamp()
+                );
             }
-            assert_eq!(crate::commands::read_public_setting(&db, "playback.speed").unwrap().as_deref(), Some("1.25"));
+            assert_eq!(
+                crate::commands::read_public_setting(&db, "playback.speed")
+                    .unwrap()
+                    .as_deref(),
+                Some("1.25")
+            );
             assert_eq!(load_gen, 1);
         }
     }
@@ -8086,49 +11190,86 @@ mod command_channel_tests {
     #[test]
     fn targeted_speed_command_does_not_change_the_live_predecessor_or_enqueue_global_effects() {
         use crate::audio::AudioFx;
-        use std::sync::{Arc, atomic::{AtomicU64, Ordering}};
-        use std::time::Instant;
         use rodio::{ChannelCount, SampleRate, Source};
+        use std::sync::{
+            atomic::{AtomicU64, Ordering},
+            Arc,
+        };
+        use std::time::Instant;
         struct Probe(Arc<AtomicU64>);
         impl Iterator for Probe {
             type Item = f32;
-            fn next(&mut self) -> Option<f32> { self.0.fetch_add(1, Ordering::SeqCst); Some(0.25) }
+            fn next(&mut self) -> Option<f32> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Some(0.25)
+            }
         }
         impl Source for Probe {
-            fn current_span_len(&self) -> Option<usize> { None }
-            fn channels(&self) -> ChannelCount { ChannelCount::new(1).unwrap() }
-            fn sample_rate(&self) -> SampleRate { SampleRate::new(1_000).unwrap() }
-            fn total_duration(&self) -> Option<Duration> { None }
+            fn current_span_len(&self) -> Option<usize> {
+                None
+            }
+            fn channels(&self) -> ChannelCount {
+                ChannelCount::new(1).unwrap()
+            }
+            fn sample_rate(&self) -> SampleRate {
+                SampleRate::new(1_000).unwrap()
+            }
+            fn total_duration(&self) -> Option<Duration> {
+                None
+            }
         }
         let (engine, inbox) = AudioEngine::command_channel();
         let (player, output) = engine.player_channel();
-        let mut output = rodio::source::UniformSourceIterator::new(output,
-            ChannelCount::new(1).unwrap(), SampleRate::new(1_000).unwrap());
+        let mut output = rodio::source::UniformSourceIterator::new(
+            output,
+            ChannelCount::new(1).unwrap(),
+            SampleRate::new(1_000).unwrap(),
+        );
         let mut load_gen = 0;
         let mut seed = engine.send_queue(vec![track("source-a", "7")], 0, None);
-        inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap();
+        inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap();
         let a = seed.try_recv().unwrap().target.unwrap();
         let a_port = engine.source_mount(&a).unwrap();
         let reads = Arc::new(AtomicU64::new(0));
-        player.append(engine.bind_source(a_port.clone(), Box::new(Probe(reads.clone())), 0,
-            Arc::new(AudioFx::new()), Instant::now(), None));
+        player.append(engine.bind_source(
+            a_port.clone(),
+            Box::new(Probe(reads.clone())),
+            0,
+            Arc::new(AudioFx::new()),
+            Instant::now(),
+            None,
+        ));
         assert!(engine.complete_source_mount(&a_port));
         crate::commands::set_speed_for_target(&engine, 0.5, None).unwrap();
-        inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap();
-        for _ in 0..128 { output.next(); }
+        inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap();
+        for _ in 0..128 {
+            output.next();
+        }
 
         // B is accepted/reserved, while the physical predecessor A is still rendering.
         let mut next = engine.send_queue(vec![track("source-b", "7")], 0, None);
-        inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap();
+        inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap();
         let b = next.try_recv().unwrap().target.unwrap();
         let b_port = engine.source_mount(&b).unwrap();
         let _pending = crate::commands::set_speed_for_target(&engine, 2.0, Some(&b)).unwrap();
-        for _ in 0..128 { output.next(); }
+        for _ in 0..128 {
+            output.next();
+        }
         let before = reads.load(Ordering::SeqCst);
-        for _ in 0..4_096 { assert!(output.next().is_some()); }
+        for _ in 0..4_096 {
+            assert!(output.next().is_some());
+        }
         let rendered = reads.load(Ordering::SeqCst) - before;
-        assert!((1_920..=2_176).contains(&rendered),
-            "targeted B speed escaped into the live predecessor A: {rendered}");
+        assert!(
+            (1_920..=2_176).contains(&rendered),
+            "targeted B speed escaped into the live predecessor A: {rendered}"
+        );
         assert_eq!(a_port.speed(), 0.5);
         assert_eq!(b_port.speed(), 2.0);
         assert_eq!(engine.snapshot().speed, 2.0);
@@ -8141,196 +11282,360 @@ mod command_channel_tests {
         }
         assert!(crate::commands::set_speed_for_target(&engine, 1.25, Some(&a)).is_err());
         assert_eq!(b_port.speed(), 2.0);
-        assert!(matches!(inbox.recv_timeout(Duration::ZERO, &mut load_gen),
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout)));
+        assert!(matches!(
+            inbox.recv_timeout(Duration::ZERO, &mut load_gen),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        ));
     }
 
     #[test]
     fn original_source_speed_changes_rendered_content_and_late_a_cannot_speed_up_b() {
         use crate::audio::AudioFx;
-        use std::sync::{Arc, atomic::{AtomicU64, Ordering}};
-        use std::time::Instant;
         use rodio::{ChannelCount, SampleRate, Source};
+        use std::sync::{
+            atomic::{AtomicU64, Ordering},
+            Arc,
+        };
+        use std::time::Instant;
         struct Probe(Arc<AtomicU64>);
         impl Iterator for Probe {
             type Item = f32;
-            fn next(&mut self) -> Option<f32> { self.0.fetch_add(1, Ordering::SeqCst); Some(0.25) }
+            fn next(&mut self) -> Option<f32> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Some(0.25)
+            }
         }
         impl Source for Probe {
-            fn current_span_len(&self) -> Option<usize> { Some(16) }
-            fn channels(&self) -> ChannelCount { ChannelCount::new(1).unwrap() }
-            fn sample_rate(&self) -> SampleRate { SampleRate::new(1_000).unwrap() }
-            fn total_duration(&self) -> Option<Duration> { None }
+            fn current_span_len(&self) -> Option<usize> {
+                Some(16)
+            }
+            fn channels(&self) -> ChannelCount {
+                ChannelCount::new(1).unwrap()
+            }
+            fn sample_rate(&self) -> SampleRate {
+                SampleRate::new(1_000).unwrap()
+            }
+            fn total_duration(&self) -> Option<Duration> {
+                None
+            }
         }
         let (engine, inbox) = AudioEngine::command_channel();
         let (player, output) = engine.player_channel();
         // The actual software queue is rendered at a fixed device-format rate.
-        let mut output = rodio::source::UniformSourceIterator::new(output,
-            ChannelCount::new(1).unwrap(), SampleRate::new(1_000).unwrap());
+        let mut output = rodio::source::UniformSourceIterator::new(
+            output,
+            ChannelCount::new(1).unwrap(),
+            SampleRate::new(1_000).unwrap(),
+        );
         let mut load_gen = 0;
         let mut seed = engine.send_queue(vec![track("source-a", "7")], 0, None);
-        inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap();
+        inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap();
         let a = seed.try_recv().unwrap().target.unwrap();
         let a_port = engine.source_mount(&a).unwrap();
         let a_reads = Arc::new(AtomicU64::new(0));
-        engine.set_source_speed(&a, 2.0).expect("qualified original source speed was unavailable");
-        player.append(engine.bind_source(a_port.clone(), Box::new(Probe(a_reads.clone())), 0,
-            Arc::new(AudioFx::new()), Instant::now(), None));
+        engine
+            .set_source_speed(&a, 2.0)
+            .expect("qualified original source speed was unavailable");
+        player.append(engine.bind_source(
+            a_port.clone(),
+            Box::new(Probe(a_reads.clone())),
+            0,
+            Arc::new(AudioFx::new()),
+            Instant::now(),
+            None,
+        ));
         assert!(engine.complete_source_mount(&a_port));
-        for _ in 0..64 { output.next(); }
+        for _ in 0..64 {
+            output.next();
+        }
         let before = a_reads.load(Ordering::SeqCst);
-        for _ in 0..4_096 { assert!(output.next().is_some()); }
+        for _ in 0..4_096 {
+            assert!(output.next().is_some());
+        }
         let rendered = a_reads.load(Ordering::SeqCst) - before;
-        assert!((8_064..=8_320).contains(&rendered),
-            "2x source speed did not render twice the original content: {rendered}");
+        assert!(
+            (8_064..=8_320).contains(&rendered),
+            "2x source speed did not render twice the original content: {rendered}"
+        );
 
         let mut next = engine.send_queue(vec![track("source-b", "7")], 0, None);
-        inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap();
+        inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap();
         let b = next.try_recv().unwrap().target.unwrap();
         let b_port = engine.source_mount(&b).unwrap();
         let b_reads = Arc::new(AtomicU64::new(0));
         engine.set_source_speed(&b, 0.5).unwrap();
-        player.append(engine.bind_source(b_port.clone(), Box::new(Probe(b_reads.clone())), 0,
-            Arc::new(AudioFx::new()), Instant::now(), None));
+        player.append(engine.bind_source(
+            b_port.clone(),
+            Box::new(Probe(b_reads.clone())),
+            0,
+            Arc::new(AudioFx::new()),
+            Instant::now(),
+            None,
+        ));
         assert!(engine.complete_source_mount(&b_port));
         assert!(engine.set_source_speed(&a, 2.0).is_err());
-        for _ in 0..128 { output.next(); }
+        for _ in 0..128 {
+            output.next();
+        }
         let before = b_reads.load(Ordering::SeqCst);
         let a_frozen = a_reads.load(Ordering::SeqCst);
-        for _ in 0..4_096 { assert!(output.next().is_some()); }
+        for _ in 0..4_096 {
+            assert!(output.next().is_some());
+        }
         let rendered = b_reads.load(Ordering::SeqCst) - before;
-        assert!((1_920..=2_176).contains(&rendered),
-            "late A speed changed B's independently selected 0.5x content: {rendered}");
+        assert!(
+            (1_920..=2_176).contains(&rendered),
+            "late A speed changed B's independently selected 0.5x content: {rendered}"
+        );
         assert_eq!(a_reads.load(Ordering::SeqCst), a_frozen);
     }
 
     #[test]
     fn source_pause_freezes_original_decoder_and_late_a_cannot_resume_or_pause_b() {
         use crate::audio::AudioFx;
-        use std::sync::{Arc, atomic::{AtomicU64, Ordering}};
-        use std::time::Instant;
         use rodio::{ChannelCount, SampleRate, Source};
+        use std::sync::{
+            atomic::{AtomicU64, Ordering},
+            Arc,
+        };
+        use std::time::Instant;
         struct Probe(Arc<AtomicU64>);
         impl Iterator for Probe {
             type Item = f32;
-            fn next(&mut self) -> Option<f32> { self.0.fetch_add(1, Ordering::SeqCst); Some(0.25) }
+            fn next(&mut self) -> Option<f32> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Some(0.25)
+            }
         }
         impl Source for Probe {
-            fn current_span_len(&self) -> Option<usize> { None }
-            fn channels(&self) -> ChannelCount { ChannelCount::new(1).unwrap() }
-            fn sample_rate(&self) -> SampleRate { SampleRate::new(1_000).unwrap() }
-            fn total_duration(&self) -> Option<Duration> { None }
+            fn current_span_len(&self) -> Option<usize> {
+                None
+            }
+            fn channels(&self) -> ChannelCount {
+                ChannelCount::new(1).unwrap()
+            }
+            fn sample_rate(&self) -> SampleRate {
+                SampleRate::new(1_000).unwrap()
+            }
+            fn total_duration(&self) -> Option<Duration> {
+                None
+            }
         }
         let (engine, inbox) = AudioEngine::command_channel();
         let (player, mut output) = engine.player_channel();
         let mut load_gen = 0;
         let mut seed = engine.send_queue(vec![track("source-a", "7")], 0, None);
-        inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap();
+        inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap();
         let a = seed.try_recv().unwrap().target.unwrap();
         let a_port = engine.source_mount(&a).unwrap();
         let a_reads = Arc::new(AtomicU64::new(0));
-        player.append(engine.bind_source(a_port.clone(), Box::new(Probe(a_reads.clone())), 0,
-            Arc::new(AudioFx::new()), Instant::now(), None));
+        player.append(engine.bind_source(
+            a_port.clone(),
+            Box::new(Probe(a_reads.clone())),
+            0,
+            Arc::new(AudioFx::new()),
+            Instant::now(),
+            None,
+        ));
         assert!(engine.complete_source_mount(&a_port));
-        for _ in 0..16 { output.next(); }
+        for _ in 0..16 {
+            output.next();
+        }
         assert_eq!(engine.set_source_paused(&a, true).unwrap(), *a_port.stamp());
         let a_before = a_reads.load(Ordering::SeqCst);
         let a_pos = a_port.position_ms();
-        for _ in 0..16 { assert_eq!(output.next(), Some(0.0)); }
-        assert_eq!(a_reads.load(Ordering::SeqCst), a_before, "paused original A entered DSP/decoder");
-        assert_eq!(a_port.position_ms(), a_pos, "paused original A advanced content");
+        for _ in 0..16 {
+            assert_eq!(output.next(), Some(0.0));
+        }
+        assert_eq!(
+            a_reads.load(Ordering::SeqCst),
+            a_before,
+            "paused original A entered DSP/decoder"
+        );
+        assert_eq!(
+            a_port.position_ms(),
+            a_pos,
+            "paused original A advanced content"
+        );
         let mut next = engine.send_queue(vec![track("source-b", "7")], 0, None);
-        inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap();
+        inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap();
         let b = next.try_recv().unwrap().target.unwrap();
         let b_port = engine.source_mount(&b).unwrap();
         let b_reads = Arc::new(AtomicU64::new(0));
-        player.append(engine.bind_source(b_port.clone(), Box::new(Probe(b_reads.clone())), 0,
-            Arc::new(AudioFx::new()), Instant::now(), None));
+        player.append(engine.bind_source(
+            b_port.clone(),
+            Box::new(Probe(b_reads.clone())),
+            0,
+            Arc::new(AudioFx::new()),
+            Instant::now(),
+            None,
+        ));
         assert!(engine.complete_source_mount(&b_port));
         assert!(engine.set_source_paused(&a, true).is_err());
         assert!(engine.set_source_paused(&a, false).is_err());
         assert_eq!(engine.set_source_paused(&b, true).unwrap(), *b_port.stamp());
-        for _ in 0..16 { assert_eq!(output.next(), Some(0.0)); }
-        assert_eq!(b_reads.load(Ordering::SeqCst), 0, "late A control or paused B entered B decoder");
+        for _ in 0..16 {
+            assert_eq!(output.next(), Some(0.0));
+        }
+        assert_eq!(
+            b_reads.load(Ordering::SeqCst),
+            0,
+            "late A control or paused B entered B decoder"
+        );
         assert_eq!(engine.snapshot().status, super::PlaybackStatus::Paused);
-        assert_eq!(engine.set_source_paused(&b, false).unwrap(), *b_port.stamp());
-        for _ in 0..16 { output.next(); }
-        assert!(b_reads.load(Ordering::SeqCst) > 0, "original B did not resume");
+        assert_eq!(
+            engine.set_source_paused(&b, false).unwrap(),
+            *b_port.stamp()
+        );
+        for _ in 0..16 {
+            output.next();
+        }
+        assert!(
+            b_reads.load(Ordering::SeqCst) > 0,
+            "original B did not resume"
+        );
         assert_eq!(a_reads.load(Ordering::SeqCst), a_before);
     }
 
     #[test]
     fn late_original_load_metadata_preserves_successful_source_seek_cue() {
         use crate::audio::AudioFx;
+        use rodio::source::SeekError;
+        use rodio::{ChannelCount, SampleRate, Source};
         use std::sync::Arc;
         use std::time::Instant;
-        use rodio::{ChannelCount, SampleRate, Source};
-        use rodio::source::SeekError;
         struct Probe;
-        impl Iterator for Probe { type Item = f32; fn next(&mut self) -> Option<f32> { Some(0.25) } }
+        impl Iterator for Probe {
+            type Item = f32;
+            fn next(&mut self) -> Option<f32> {
+                Some(0.25)
+            }
+        }
         impl Source for Probe {
-            fn current_span_len(&self) -> Option<usize> { None }
-            fn channels(&self) -> ChannelCount { ChannelCount::new(1).unwrap() }
-            fn sample_rate(&self) -> SampleRate { SampleRate::new(1_000).unwrap() }
-            fn total_duration(&self) -> Option<Duration> { Some(Duration::from_secs(60)) }
-            fn try_seek(&mut self, _: Duration) -> Result<(), SeekError> { Ok(()) }
+            fn current_span_len(&self) -> Option<usize> {
+                None
+            }
+            fn channels(&self) -> ChannelCount {
+                ChannelCount::new(1).unwrap()
+            }
+            fn sample_rate(&self) -> SampleRate {
+                SampleRate::new(1_000).unwrap()
+            }
+            fn total_duration(&self) -> Option<Duration> {
+                Some(Duration::from_secs(60))
+            }
+            fn try_seek(&mut self, _: Duration) -> Result<(), SeekError> {
+                Ok(())
+            }
         }
         let (engine, inbox) = AudioEngine::command_channel();
         let mut load_gen = 0;
         let mut seed = engine.send_queue(vec![track("source-a", "7")], 0, None);
-        inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap();
+        inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap();
         let a = seed.try_recv().unwrap().target.unwrap();
         let prepared_metadata = engine.snapshot();
         let port = engine.source_mount(&a).unwrap();
         let (player, mut output) = engine.player_channel();
-        player.append(engine.bind_source(port.clone(), Box::new(Probe), 0,
-            Arc::new(AudioFx::new()), Instant::now(), None));
+        player.append(engine.bind_source(
+            port.clone(),
+            Box::new(Probe),
+            0,
+            Arc::new(AudioFx::new()),
+            Instant::now(),
+            None,
+        ));
         assert!(engine.complete_source_mount(&port));
-        for _ in 0..16 { output.next(); }
+        for _ in 0..16 {
+            output.next();
+        }
         let mut pending = engine.begin_source_seek(&a, 790).unwrap();
         output.next();
-        assert_eq!(pending.try_recv().unwrap().unwrap().content_position_ms, 790);
+        assert_eq!(
+            pending.try_recv().unwrap().unwrap().content_position_ms,
+            790
+        );
         assert!(engine.publish_source_state(&port, prepared_metadata));
-        assert!(engine.snapshot().position_ms >= 790,
-            "late original LoadReady metadata reset the successfully sought original source cue");
+        assert!(
+            engine.snapshot().position_ms >= 790,
+            "late original LoadReady metadata reset the successfully sought original source cue"
+        );
     }
 
     #[test]
     fn source_seek_ack_publishes_original_cue_before_post_seek_decoder_pull() {
         use crate::audio::AudioFx;
+        use rodio::source::SeekError;
+        use rodio::{ChannelCount, SampleRate, Source};
         use std::sync::Arc;
         use std::time::Instant;
-        use rodio::{ChannelCount, SampleRate, Source};
-        use rodio::source::SeekError;
-        struct Probe { engine: AudioEngine, sought: bool }
+        struct Probe {
+            engine: AudioEngine,
+            sought: bool,
+        }
         impl Iterator for Probe {
             type Item = f32;
             fn next(&mut self) -> Option<f32> {
                 if self.sought {
-                    assert!(self.engine.snapshot().position_ms >= 790,
-                        "decoder continued before the original successful seek cue became visible");
+                    assert!(
+                        self.engine.snapshot().position_ms >= 790,
+                        "decoder continued before the original successful seek cue became visible"
+                    );
                 }
                 Some(0.25)
             }
         }
         impl Source for Probe {
-            fn current_span_len(&self) -> Option<usize> { None }
-            fn channels(&self) -> ChannelCount { ChannelCount::new(1).unwrap() }
-            fn sample_rate(&self) -> SampleRate { SampleRate::new(1_000).unwrap() }
-            fn total_duration(&self) -> Option<Duration> { Some(Duration::from_secs(60)) }
-            fn try_seek(&mut self, _: Duration) -> Result<(), SeekError> { self.sought = true; Ok(()) }
+            fn current_span_len(&self) -> Option<usize> {
+                None
+            }
+            fn channels(&self) -> ChannelCount {
+                ChannelCount::new(1).unwrap()
+            }
+            fn sample_rate(&self) -> SampleRate {
+                SampleRate::new(1_000).unwrap()
+            }
+            fn total_duration(&self) -> Option<Duration> {
+                Some(Duration::from_secs(60))
+            }
+            fn try_seek(&mut self, _: Duration) -> Result<(), SeekError> {
+                self.sought = true;
+                Ok(())
+            }
         }
         let (engine, inbox) = AudioEngine::command_channel();
         let mut load_gen = 0;
         let mut seed = engine.send_queue(vec![track("source-a", "7")], 0, None);
-        inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap();
+        inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap();
         let a = seed.try_recv().unwrap().target.unwrap();
         let port = engine.source_mount(&a).unwrap();
         let (player, mut output) = engine.player_channel();
-        player.append(engine.bind_source(port.clone(), Box::new(Probe { engine: engine.clone(), sought: false }),
-            0, Arc::new(AudioFx::new()), Instant::now(), None));
+        player.append(engine.bind_source(
+            port.clone(),
+            Box::new(Probe {
+                engine: engine.clone(),
+                sought: false,
+            }),
+            0,
+            Arc::new(AudioFx::new()),
+            Instant::now(),
+            None,
+        ));
         assert!(engine.complete_source_mount(&port));
-        for _ in 0..16 { output.next(); }
+        for _ in 0..16 {
+            output.next();
+        }
         let mut pending = engine.begin_source_seek(&a, 790).unwrap();
         output.next();
         let receipt = pending.try_recv().unwrap().unwrap();
@@ -8342,52 +11647,96 @@ mod command_channel_tests {
     #[test]
     fn loading_source_seek_survives_preceding_physical_source_until_original_selection() {
         use crate::audio::AudioFx;
-        use rodio::{ChannelCount, SampleRate, Source};
         use rodio::source::SeekError;
-        use std::sync::Arc;
+        use rodio::{ChannelCount, SampleRate, Source};
         use std::sync::atomic::{AtomicU64, Ordering};
+        use std::sync::Arc;
         use std::time::Instant;
-        struct Probe { seeks: Arc<AtomicU64> }
+        struct Probe {
+            seeks: Arc<AtomicU64>,
+        }
         impl Iterator for Probe {
             type Item = f32;
-            fn next(&mut self) -> Option<f32> { Some(0.25) }
+            fn next(&mut self) -> Option<f32> {
+                Some(0.25)
+            }
         }
         impl Source for Probe {
-            fn current_span_len(&self) -> Option<usize> { None }
-            fn channels(&self) -> ChannelCount { ChannelCount::new(1).unwrap() }
-            fn sample_rate(&self) -> SampleRate { SampleRate::new(1_000).unwrap() }
-            fn total_duration(&self) -> Option<Duration> { Some(Duration::from_secs(60)) }
+            fn current_span_len(&self) -> Option<usize> {
+                None
+            }
+            fn channels(&self) -> ChannelCount {
+                ChannelCount::new(1).unwrap()
+            }
+            fn sample_rate(&self) -> SampleRate {
+                SampleRate::new(1_000).unwrap()
+            }
+            fn total_duration(&self) -> Option<Duration> {
+                Some(Duration::from_secs(60))
+            }
             fn try_seek(&mut self, _: Duration) -> Result<(), SeekError> {
-                self.seeks.fetch_add(1, Ordering::Relaxed); Ok(())
+                self.seeks.fetch_add(1, Ordering::Relaxed);
+                Ok(())
             }
         }
         let (engine, inbox) = AudioEngine::command_channel();
         let mut load_gen = 0;
         let mut seed = engine.send_queue(vec![track("source-a", "7")], 0, None);
-        inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap();
+        inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap();
         let a = seed.try_recv().unwrap().target.unwrap();
         let a_port = engine.source_mount(&a).unwrap();
         let (player, mut output) = engine.player_channel();
         let a_seeks = Arc::new(AtomicU64::new(0));
         let b_seeks = Arc::new(AtomicU64::new(0));
-        player.append(engine.bind_source(a_port.clone(), Box::new(Probe { seeks: a_seeks.clone() }),
-            0, Arc::new(AudioFx::new()), Instant::now(), None));
+        player.append(engine.bind_source(
+            a_port.clone(),
+            Box::new(Probe {
+                seeks: a_seeks.clone(),
+            }),
+            0,
+            Arc::new(AudioFx::new()),
+            Instant::now(),
+            None,
+        ));
         assert!(engine.complete_source_mount(&a_port));
-        for _ in 0..16 { output.next(); }
+        for _ in 0..16 {
+            output.next();
+        }
         let mut seed = engine.send_queue(vec![track("source-b", "7")], 0, None);
-        inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap();
+        inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap();
         let b = seed.try_recv().unwrap().target.unwrap();
         let b_port = engine.source_mount(&b).unwrap();
         let mut pending = engine.begin_source_seek(&b, 740).unwrap();
-        player.append(engine.bind_source(b_port.clone(), Box::new(Probe { seeks: b_seeks.clone() }),
-            0, Arc::new(AudioFx::new()), Instant::now(), None));
-        for _ in 0..16 { output.next(); }
+        player.append(engine.bind_source(
+            b_port.clone(),
+            Box::new(Probe {
+                seeks: b_seeks.clone(),
+            }),
+            0,
+            Arc::new(AudioFx::new()),
+            Instant::now(),
+            None,
+        ));
+        for _ in 0..16 {
+            output.next();
+        }
         assert_eq!(a_seeks.load(Ordering::Relaxed), 0);
         assert_eq!(b_seeks.load(Ordering::Relaxed), 0);
-        assert!(matches!(pending.try_recv(), Err(tokio::sync::oneshot::error::TryRecvError::Empty)));
+        assert!(matches!(
+            pending.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+        ));
         assert!(engine.complete_source_mount(&b_port));
-        for _ in 0..16 { output.next(); }
-        let receipt = pending.try_recv().unwrap()
+        for _ in 0..16 {
+            output.next();
+        }
+        let receipt = pending
+            .try_recv()
+            .unwrap()
             .expect("original loading B seek must survive the preceding A output tail");
         assert_eq!(receipt.stamp, *b_port.stamp());
         assert_eq!(receipt.content_position_ms, 740);
@@ -8398,45 +11747,83 @@ mod command_channel_tests {
     #[test]
     fn source_seek_before_load_ready_retains_original_port_and_content_until_mount() {
         use crate::audio::AudioFx;
-        use rodio::{ChannelCount, SampleRate, Source};
         use rodio::source::SeekError;
-        use std::sync::Arc;
+        use rodio::{ChannelCount, SampleRate, Source};
         use std::sync::atomic::{AtomicU64, Ordering};
+        use std::sync::Arc;
         use std::time::Instant;
-        struct Probe { pulls: Arc<AtomicU64>, seeks: Arc<std::sync::Mutex<Vec<Duration>>> }
+        struct Probe {
+            pulls: Arc<AtomicU64>,
+            seeks: Arc<std::sync::Mutex<Vec<Duration>>>,
+        }
         impl Iterator for Probe {
             type Item = f32;
-            fn next(&mut self) -> Option<f32> { self.pulls.fetch_add(1, Ordering::Relaxed); Some(0.25) }
+            fn next(&mut self) -> Option<f32> {
+                self.pulls.fetch_add(1, Ordering::Relaxed);
+                Some(0.25)
+            }
         }
         impl Source for Probe {
-            fn current_span_len(&self) -> Option<usize> { None }
-            fn channels(&self) -> ChannelCount { ChannelCount::new(1).unwrap() }
-            fn sample_rate(&self) -> SampleRate { SampleRate::new(1_000).unwrap() }
-            fn total_duration(&self) -> Option<Duration> { Some(Duration::from_secs(60)) }
+            fn current_span_len(&self) -> Option<usize> {
+                None
+            }
+            fn channels(&self) -> ChannelCount {
+                ChannelCount::new(1).unwrap()
+            }
+            fn sample_rate(&self) -> SampleRate {
+                SampleRate::new(1_000).unwrap()
+            }
+            fn total_duration(&self) -> Option<Duration> {
+                Some(Duration::from_secs(60))
+            }
             fn try_seek(&mut self, position: Duration) -> Result<(), SeekError> {
-                self.seeks.lock().unwrap().push(position); Ok(())
+                self.seeks.lock().unwrap().push(position);
+                Ok(())
             }
         }
         let (engine, inbox) = AudioEngine::command_channel();
         let mut load_gen = 0;
         let mut seed = engine.send_queue(vec![track("source-a", "7")], 0, None);
-        inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap();
+        inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap();
         let original = seed.try_recv().unwrap().target.unwrap();
         let (player, mut output) = engine.player_channel();
-        let mut pending = engine.begin_source_seek(&original, 790)
+        let mut pending = engine
+            .begin_source_seek(&original, 790)
             .expect("accepted A seek must retain its loading source, not fail before LoadReady");
-        let port = engine.source_mount(&original).expect("loading A has an original source lease");
+        let port = engine
+            .source_mount(&original)
+            .expect("loading A has an original source lease");
         let pulls = Arc::new(AtomicU64::new(0));
         let seeks = Arc::new(std::sync::Mutex::new(Vec::new()));
-        player.append(engine.bind_source(port.clone(),
-            Box::new(Probe { pulls: pulls.clone(), seeks: seeks.clone() }), 0,
-            Arc::new(AudioFx::new()), Instant::now(), None));
-        for _ in 0..16 { output.next(); }
+        player.append(engine.bind_source(
+            port.clone(),
+            Box::new(Probe {
+                pulls: pulls.clone(),
+                seeks: seeks.clone(),
+            }),
+            0,
+            Arc::new(AudioFx::new()),
+            Instant::now(),
+            None,
+        ));
+        for _ in 0..16 {
+            output.next();
+        }
         assert_eq!(pulls.load(Ordering::Relaxed), 0);
-        assert!(seeks.lock().unwrap().is_empty(), "unarmed original seek crossed DSP into decoder");
-        assert!(matches!(pending.try_recv(), Err(tokio::sync::oneshot::error::TryRecvError::Empty)));
+        assert!(
+            seeks.lock().unwrap().is_empty(),
+            "unarmed original seek crossed DSP into decoder"
+        );
+        assert!(matches!(
+            pending.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+        ));
         assert!(engine.complete_source_mount(&port));
-        for _ in 0..16 { output.next(); }
+        for _ in 0..16 {
+            output.next();
+        }
         let receipt = pending.try_recv().unwrap().unwrap();
         assert_eq!(receipt.stamp, *port.stamp());
         assert_eq!(receipt.content_position_ms, 790);
@@ -8445,44 +11832,81 @@ mod command_channel_tests {
     }
 
     #[test]
-    fn reserved_source_outputs_silence_until_original_completion_and_then_continues_while_b_loads() {
+    fn reserved_source_outputs_silence_until_original_completion_and_then_continues_while_b_loads()
+    {
         use crate::audio::AudioFx;
         use rodio::{ChannelCount, SampleRate, Source};
         use std::sync::atomic::{AtomicU64, Ordering};
         use std::sync::Arc;
         use std::time::Instant;
-        struct Probe { pulls: Arc<AtomicU64> }
+        struct Probe {
+            pulls: Arc<AtomicU64>,
+        }
         impl Iterator for Probe {
             type Item = f32;
-            fn next(&mut self) -> Option<f32> { self.pulls.fetch_add(1, Ordering::Relaxed); Some(0.25) }
+            fn next(&mut self) -> Option<f32> {
+                self.pulls.fetch_add(1, Ordering::Relaxed);
+                Some(0.25)
+            }
         }
         impl Source for Probe {
-            fn current_span_len(&self) -> Option<usize> { None }
-            fn channels(&self) -> ChannelCount { ChannelCount::new(1).unwrap() }
-            fn sample_rate(&self) -> SampleRate { SampleRate::new(1_000).unwrap() }
-            fn total_duration(&self) -> Option<Duration> { Some(Duration::from_secs(60)) }
+            fn current_span_len(&self) -> Option<usize> {
+                None
+            }
+            fn channels(&self) -> ChannelCount {
+                ChannelCount::new(1).unwrap()
+            }
+            fn sample_rate(&self) -> SampleRate {
+                SampleRate::new(1_000).unwrap()
+            }
+            fn total_duration(&self) -> Option<Duration> {
+                Some(Duration::from_secs(60))
+            }
         }
         let (engine, inbox) = AudioEngine::command_channel();
         let mut load_gen = 0;
         let mut seed = engine.send_queue(vec![track("source-a", "7")], 0, None);
-        inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap();
-        let port = engine.reserve_source_mount(seed.try_recv().unwrap().target.unwrap()).unwrap();
+        inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap();
+        let port = engine
+            .reserve_source_mount(seed.try_recv().unwrap().target.unwrap())
+            .unwrap();
         let pulls = Arc::new(AtomicU64::new(0));
         let (player, mut output) = engine.player_channel();
-        player.append(engine.bind_source(port.clone(), Box::new(Probe { pulls: pulls.clone() }), 0,
-            Arc::new(AudioFx::new()), Instant::now(), None));
+        player.append(engine.bind_source(
+            port.clone(),
+            Box::new(Probe {
+                pulls: pulls.clone(),
+            }),
+            0,
+            Arc::new(AudioFx::new()),
+            Instant::now(),
+            None,
+        ));
         let held: Vec<_> = (0..32).filter_map(|_| output.next()).collect();
-        assert_eq!(pulls.load(Ordering::Relaxed), 0,
-            "uncompleted candidate entered DSP/decoder before its original mount was armed");
+        assert_eq!(
+            pulls.load(Ordering::Relaxed),
+            0,
+            "uncompleted candidate entered DSP/decoder before its original mount was armed"
+        );
         assert!(held.iter().all(|sample| *sample == 0.0));
         assert!(engine.complete_source_mount(&port));
         let original_b = engine.begin_play_intent();
         let playing: Vec<_> = (0..32).filter_map(|_| output.next()).collect();
-        assert!(pulls.load(Ordering::Relaxed) > 0, "completed A was silenced by B merely becoming pending");
+        assert!(
+            pulls.load(Ordering::Relaxed) > 0,
+            "completed A was silenced by B merely becoming pending"
+        );
         assert!(playing.iter().any(|sample| *sample != 0.0));
         let mut b_reply = engine.send_queue(vec![track("source-b", "7")], 0, Some(original_b));
-        inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap();
-        assert_eq!(b_reply.try_recv().unwrap().target.unwrap().generation, original_b);
+        inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap();
+        assert_eq!(
+            b_reply.try_recv().unwrap().target.unwrap().generation,
+            original_b
+        );
         assert_eq!(load_gen, 2);
     }
 
@@ -8493,7 +11917,9 @@ mod command_channel_tests {
         use std::sync::atomic::{AtomicU64, Ordering};
         use std::sync::Arc;
         use std::time::Instant;
-        struct Probe { pulls: Arc<AtomicU64> }
+        struct Probe {
+            pulls: Arc<AtomicU64>,
+        }
         impl Iterator for Probe {
             type Item = f32;
             fn next(&mut self) -> Option<f32> {
@@ -8502,31 +11928,64 @@ mod command_channel_tests {
             }
         }
         impl Source for Probe {
-            fn current_span_len(&self) -> Option<usize> { None }
-            fn channels(&self) -> ChannelCount { ChannelCount::new(1).unwrap() }
-            fn sample_rate(&self) -> SampleRate { SampleRate::new(1_000).unwrap() }
-            fn total_duration(&self) -> Option<Duration> { Some(Duration::from_secs(60)) }
+            fn current_span_len(&self) -> Option<usize> {
+                None
+            }
+            fn channels(&self) -> ChannelCount {
+                ChannelCount::new(1).unwrap()
+            }
+            fn sample_rate(&self) -> SampleRate {
+                SampleRate::new(1_000).unwrap()
+            }
+            fn total_duration(&self) -> Option<Duration> {
+                Some(Duration::from_secs(60))
+            }
         }
         let (engine, inbox) = AudioEngine::command_channel();
         let mut load_gen = 0;
         let mut seed = engine.send_queue(vec![track("source-a", "7")], 0, None);
-        inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap();
-        let port = engine.reserve_source_mount(seed.try_recv().unwrap().target.unwrap()).unwrap();
+        inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap();
+        let port = engine
+            .reserve_source_mount(seed.try_recv().unwrap().target.unwrap())
+            .unwrap();
         let pulls = Arc::new(AtomicU64::new(0));
         let (player, mut output) = engine.player_channel();
-        player.append(engine.bind_source(port.clone(), Box::new(Probe { pulls: pulls.clone() }), 0,
-            Arc::new(AudioFx::new()), Instant::now(), None));
+        player.append(engine.bind_source(
+            port.clone(),
+            Box::new(Probe {
+                pulls: pulls.clone(),
+            }),
+            0,
+            Arc::new(AudioFx::new()),
+            Instant::now(),
+            None,
+        ));
         let before = engine.snapshot();
         let original_b = engine.begin_play_intent();
         assert!(!engine.complete_source_mount(&port));
         assert!(!engine.publish_source_state(&port, before.clone()));
-        for _ in 0..64 { output.next(); }
-        assert_eq!(pulls.load(Ordering::Relaxed), 0,
-            "retired original A crossed the physical outer guard and entered DSP/decoder");
-        assert_eq!(serde_json::to_value(engine.snapshot()).unwrap(), serde_json::to_value(before).unwrap());
+        for _ in 0..64 {
+            output.next();
+        }
+        assert_eq!(
+            pulls.load(Ordering::Relaxed),
+            0,
+            "retired original A crossed the physical outer guard and entered DSP/decoder"
+        );
+        assert_eq!(
+            serde_json::to_value(engine.snapshot()).unwrap(),
+            serde_json::to_value(before).unwrap()
+        );
         let mut b_reply = engine.send_queue(vec![track("source-b", "7")], 0, Some(original_b));
-        inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap();
-        assert_eq!(b_reply.try_recv().unwrap().target.unwrap().generation, original_b);
+        inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap();
+        assert_eq!(
+            b_reply.try_recv().unwrap().target.unwrap().generation,
+            original_b
+        );
         assert_eq!(load_gen, 2);
     }
 
@@ -8536,7 +11995,9 @@ mod command_channel_tests {
         let (engine, inbox) = AudioEngine::command_channel();
         let mut load_gen = 0;
         let mut seed = engine.send_queue(vec![track("source-a", "7")], 0, None);
-        inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap();
+        inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap();
         let target_a = seed.try_recv().unwrap().target.unwrap();
         let first_a = engine.reserve_source_mount(target_a.clone()).unwrap();
         assert!(engine.complete_source_mount(&first_a));
@@ -8544,22 +12005,38 @@ mod command_channel_tests {
         assert_ne!(first_a.stamp().mount_nonce, reloaded_a.stamp().mount_nonce);
         let before = serde_json::to_value(engine.snapshot()).unwrap();
         let original_b = engine.begin_play_intent();
-        assert!(!engine.complete_source_mount(&reloaded_a),
-            "old A source completed after original B began and replaced the physical mount");
-        assert!(!reloaded_a.is_live(), "a rejected original candidate must be retired");
-        assert!(first_a.is_live(), "rejecting a candidate must not retire another physical source");
-        assert!(Arc::ptr_eq(&engine.current_source_mount().unwrap(), &first_a));
+        assert!(
+            !engine.complete_source_mount(&reloaded_a),
+            "old A source completed after original B began and replaced the physical mount"
+        );
+        assert!(
+            !reloaded_a.is_live(),
+            "a rejected original candidate must be retired"
+        );
+        assert!(
+            first_a.is_live(),
+            "rejecting a candidate must not retire another physical source"
+        );
+        assert!(Arc::ptr_eq(
+            &engine.current_source_mount().unwrap(),
+            &first_a
+        ));
         assert_eq!(serde_json::to_value(engine.snapshot()).unwrap(), before);
         assert_eq!(load_gen, 1);
         let mut b_reply = engine.send_queue(vec![track("source-b", "7")], 0, Some(original_b));
-        inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap();
+        inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap();
         let b_target = b_reply.try_recv().unwrap().target.unwrap();
         assert_eq!(b_target.generation, original_b);
         let original_b_mount = engine.reserve_source_mount(b_target).unwrap();
         assert!(engine.complete_source_mount(&original_b_mount));
         assert!(!first_a.is_live());
         assert!(!engine.complete_source_mount(&reloaded_a));
-        assert!(Arc::ptr_eq(&engine.current_source_mount().unwrap(), &original_b_mount));
+        assert!(Arc::ptr_eq(
+            &engine.current_source_mount().unwrap(),
+            &original_b_mount
+        ));
         assert!(original_b_mount.is_live());
         assert_eq!(load_gen, 2);
     }
@@ -8569,30 +12046,55 @@ mod command_channel_tests {
         let (engine, inbox) = AudioEngine::command_channel();
         let mut load_gen = 0;
         let mut seed = engine.send_queue(vec![track("source-a", "7")], 0, None);
-        assert!(matches!(inbox.recv_timeout(Duration::from_secs(5), &mut load_gen)
-            .unwrap(), AudioDelivery::Playback(_)));
+        assert!(matches!(
+            inbox
+                .recv_timeout(Duration::from_secs(5), &mut load_gen)
+                .unwrap(),
+            AudioDelivery::Playback(_)
+        ));
         let original_a = seed.try_recv().unwrap().target.unwrap();
         let before = serde_json::to_value(engine.snapshot()).unwrap();
         let original_b = engine.begin_play_intent();
         engine.send(super::AudioCmd::LoadReady {
-            target: Some(original_a), port: None, track: Box::new(track("source-a", "7")),
+            target: Some(original_a),
+            port: None,
+            track: Box::new(track("source-a", "7")),
             decoder: Box::new(rodio::source::Zero::new(
-                rodio::ChannelCount::new(1).unwrap(), rodio::SampleRate::new(1_000).unwrap(),
+                rodio::ChannelCount::new(1).unwrap(),
+                rodio::SampleRate::new(1_000).unwrap(),
             )),
-            shared: None, duration_ms: 60_000, start_at: Some(61_000), autoplay: false,
-            is_local: false, url_fetched_at: None, play_url: None, size_bytes: None,
-            gen: load_gen, preload: false,
+            shared: None,
+            duration_ms: 60_000,
+            start_at: Some(61_000),
+            autoplay: false,
+            is_local: false,
+            url_fetched_at: None,
+            play_url: None,
+            size_bytes: None,
+            gen: load_gen,
+            preload: false,
         });
-        let delivery = inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap();
-        assert!(matches!(delivery, AudioDelivery::Rejected),
-            "the real production inbox delivered an old A decoder for mounting after B began");
+        let delivery = inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap();
+        assert!(
+            matches!(delivery, AudioDelivery::Rejected),
+            "the real production inbox delivered an old A decoder for mounting after B began"
+        );
         assert_eq!(serde_json::to_value(engine.snapshot()).unwrap(), before);
         assert_eq!(load_gen, 1);
         let mut b_reply = engine.send_queue(vec![track("source-b", "7")], 0, Some(original_b));
-        assert!(matches!(inbox.recv_timeout(Duration::from_secs(5), &mut load_gen)
-            .unwrap(), AudioDelivery::Playback(_)));
+        assert!(matches!(
+            inbox
+                .recv_timeout(Duration::from_secs(5), &mut load_gen)
+                .unwrap(),
+            AudioDelivery::Playback(_)
+        ));
         let b_target = b_reply.try_recv().unwrap().target.unwrap();
-        assert_eq!(b_target.generation, original_b, "rejecting old A must not consume pending B");
+        assert_eq!(
+            b_target.generation, original_b,
+            "rejecting old A must not consume pending B"
+        );
         assert_eq!(b_target.platform, "source-b");
         assert_eq!(load_gen, 2);
     }
@@ -8602,17 +12104,34 @@ mod command_channel_tests {
         use crate::audio::AudioFx;
         use rodio::source::SeekError;
         use rodio::{ChannelCount, SampleRate, Source};
-        use std::sync::{Arc, Mutex, atomic::{AtomicU64, Ordering}};
-        struct Decoder { seeks: Arc<Mutex<Vec<Duration>>>, reads: Arc<AtomicU64> }
+        use std::sync::{
+            atomic::{AtomicU64, Ordering},
+            Arc, Mutex,
+        };
+        struct Decoder {
+            seeks: Arc<Mutex<Vec<Duration>>>,
+            reads: Arc<AtomicU64>,
+        }
         impl Iterator for Decoder {
             type Item = f32;
-            fn next(&mut self) -> Option<f32> { self.reads.fetch_add(1, Ordering::SeqCst); Some(0.1) }
+            fn next(&mut self) -> Option<f32> {
+                self.reads.fetch_add(1, Ordering::SeqCst);
+                Some(0.1)
+            }
         }
         impl Source for Decoder {
-            fn current_span_len(&self) -> Option<usize> { None }
-            fn channels(&self) -> ChannelCount { ChannelCount::new(1).unwrap() }
-            fn sample_rate(&self) -> SampleRate { SampleRate::new(1_000).unwrap() }
-            fn total_duration(&self) -> Option<Duration> { Some(Duration::from_secs(60)) }
+            fn current_span_len(&self) -> Option<usize> {
+                None
+            }
+            fn channels(&self) -> ChannelCount {
+                ChannelCount::new(1).unwrap()
+            }
+            fn sample_rate(&self) -> SampleRate {
+                SampleRate::new(1_000).unwrap()
+            }
+            fn total_duration(&self) -> Option<Duration> {
+                Some(Duration::from_secs(60))
+            }
             fn try_seek(&mut self, pos: Duration) -> Result<(), SeekError> {
                 self.seeks.lock().unwrap().push(pos);
                 Ok(())
@@ -8622,14 +12141,24 @@ mod command_channel_tests {
         let (player, mut output) = engine.player_channel();
         let mut load_gen = 0;
         let mut seed = engine.send_queue(vec![track("source-a", "7")], 0, None);
-        inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap();
+        inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap();
         let target = seed.try_recv().unwrap().target.unwrap();
         let old = engine.source_mount(&target).unwrap();
         let old_seeks = Arc::new(Mutex::new(Vec::new()));
         let old_reads = Arc::new(AtomicU64::new(0));
-        player.append(engine.bind_source(old.clone(), Box::new(Decoder {
-            seeks: old_seeks.clone(), reads: old_reads.clone(),
-        }), 0, Arc::new(AudioFx::new()), std::time::Instant::now(), None));
+        player.append(engine.bind_source(
+            old.clone(),
+            Box::new(Decoder {
+                seeks: old_seeks.clone(),
+                reads: old_reads.clone(),
+            }),
+            0,
+            Arc::new(AudioFx::new()),
+            std::time::Instant::now(),
+            None,
+        ));
         assert!(engine.complete_source_mount(&old));
         output.next();
         let mut first = engine.begin_source_seek(&target, 80).unwrap();
@@ -8637,7 +12166,10 @@ mod command_channel_tests {
         let second = engine.begin_source_seek(&target, 120).unwrap();
         output.next();
         // Both decoder ACKs are already queued, but neither caller consumed one yet.
-        assert_eq!(*old_seeks.lock().unwrap(), vec![Duration::from_millis(80), Duration::from_millis(120)]);
+        assert_eq!(
+            *old_seeks.lock().unwrap(),
+            vec![Duration::from_millis(80), Duration::from_millis(120)]
+        );
         assert_eq!(engine.snapshot().position_ms, 120);
 
         let new = engine.reserve_source_mount(target.clone()).unwrap();
@@ -8645,16 +12177,38 @@ mod command_channel_tests {
         assert!(!Arc::ptr_eq(&new, &old));
         let new_seeks = Arc::new(Mutex::new(Vec::new()));
         let new_reads = Arc::new(AtomicU64::new(0));
-        player.append(engine.bind_source(new.clone(), Box::new(Decoder {
-            seeks: new_seeks.clone(), reads: new_reads.clone(),
-        }), 900, Arc::new(AudioFx::new()), std::time::Instant::now(), None));
+        player.append(engine.bind_source(
+            new.clone(),
+            Box::new(Decoder {
+                seeks: new_seeks.clone(),
+                reads: new_reads.clone(),
+            }),
+            900,
+            Arc::new(AudioFx::new()),
+            std::time::Instant::now(),
+            None,
+        ));
         assert!(engine.complete_source_mount(&new));
         engine.set_source_speed(&target, 0.5).unwrap();
         engine.set_source_paused(&target, true).unwrap();
         let before = serde_json::to_value(engine.snapshot()).unwrap();
-        assert!(first.try_recv().unwrap().expect_err("try_recv accepted an old physical source ACK").source_intact);
-        assert!(second.wait().await.expect_err("wait accepted an old physical source ACK").source_intact);
-        for _ in 0..32 { output.next(); }
+        assert!(
+            first
+                .try_recv()
+                .unwrap()
+                .expect_err("try_recv accepted an old physical source ACK")
+                .source_intact
+        );
+        assert!(
+            second
+                .wait()
+                .await
+                .expect_err("wait accepted an old physical source ACK")
+                .source_intact
+        );
+        for _ in 0..32 {
+            output.next();
+        }
         assert_eq!(new.position_ms(), 900);
         assert_eq!(new.speed(), 0.5);
         assert!(new.is_paused());
@@ -8663,26 +12217,44 @@ mod command_channel_tests {
         assert_eq!(serde_json::to_value(engine.snapshot()).unwrap(), before);
         assert_eq!(new.stamp().target, target);
         assert_eq!(load_gen, 1);
-        assert_eq!(engine.begin_play_intent(), 2, "physical ABA unexpectedly advanced logical authority");
+        assert_eq!(
+            engine.begin_play_intent(),
+            2,
+            "physical ABA unexpectedly advanced logical authority"
+        );
     }
 
     #[tokio::test]
     async fn caller_does_not_expose_completed_a_source_receipt_after_original_b_begins() {
-        use crate::audio::render_control::{BoundSeekRequest, MountStamp, RenderSeekOutput, SeekTargetGuard};
+        use crate::audio::render_control::{
+            BoundSeekRequest, MountStamp, RenderSeekOutput, SeekTargetGuard,
+        };
         use crate::audio::{AudioFx, DspSource};
         use rodio::source::SeekError;
         use rodio::{ChannelCount, Player, SampleRate, Source};
         use std::sync::{Arc, Mutex};
-        struct Decoder { seeks: Arc<Mutex<Vec<Duration>>> }
+        struct Decoder {
+            seeks: Arc<Mutex<Vec<Duration>>>,
+        }
         impl Iterator for Decoder {
             type Item = f32;
-            fn next(&mut self) -> Option<f32> { Some(0.1) }
+            fn next(&mut self) -> Option<f32> {
+                Some(0.1)
+            }
         }
         impl Source for Decoder {
-            fn current_span_len(&self) -> Option<usize> { None }
-            fn channels(&self) -> ChannelCount { ChannelCount::new(1).unwrap() }
-            fn sample_rate(&self) -> SampleRate { SampleRate::new(1_000).unwrap() }
-            fn total_duration(&self) -> Option<Duration> { Some(Duration::from_secs(60)) }
+            fn current_span_len(&self) -> Option<usize> {
+                None
+            }
+            fn channels(&self) -> ChannelCount {
+                ChannelCount::new(1).unwrap()
+            }
+            fn sample_rate(&self) -> SampleRate {
+                SampleRate::new(1_000).unwrap()
+            }
+            fn total_duration(&self) -> Option<Duration> {
+                Some(Duration::from_secs(60))
+            }
             fn try_seek(&mut self, pos: Duration) -> Result<(), SeekError> {
                 self.seeks.lock().unwrap().push(pos);
                 Ok(())
@@ -8691,14 +12263,28 @@ mod command_channel_tests {
         let (engine, inbox) = AudioEngine::command_channel();
         let mut load_gen = 0;
         let mut seed = engine.send_queue(vec![track("source-a", "7")], 0, None);
-        inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap();
-        let stamp = MountStamp { target: seed.try_recv().unwrap().target.unwrap(), mount_nonce: 1 };
+        inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap();
+        let stamp = MountStamp {
+            target: seed.try_recv().unwrap().target.unwrap(),
+            mount_nonce: 1,
+        };
         let port = engine.source_seek_port(stamp.clone());
         let seeks = Arc::new(Mutex::new(Vec::new()));
         let (player, output) = Player::new();
         let (mut output, sender) = RenderSeekOutput::new(output);
-        let dsp = DspSource::new(port.tracked_source(Box::new(Decoder { seeks: seeks.clone() }), 0),
-            Arc::new(AudioFx::new()), std::time::Instant::now(), None);
+        let dsp = DspSource::new(
+            port.tracked_source(
+                Box::new(Decoder {
+                    seeks: seeks.clone(),
+                }),
+                0,
+            ),
+            Arc::new(AudioFx::new()),
+            std::time::Instant::now(),
+            None,
+        );
         player.append(SeekTargetGuard::new(Box::new(dsp), port.clone()));
         output.next();
         let (original_a, a_reply) = BoundSeekRequest::new(stamp, port, 80, 1.0).unwrap();
@@ -8708,11 +12294,16 @@ mod command_channel_tests {
         assert_eq!(*seeks.lock().unwrap(), vec![Duration::from_millis(80)]);
         let original_b = engine.begin_play_intent();
         assert_eq!(original_b, 2);
-        let error = a_reply.wait().await.expect_err("caller exposed an already completed A ACK after B began");
+        let error = a_reply
+            .wait()
+            .await
+            .expect_err("caller exposed an already completed A ACK after B began");
         assert!(error.source_intact);
         assert_eq!(serde_json::to_value(engine.snapshot()).unwrap(), before);
         let mut b_reply = engine.send_queue(vec![track("source-b", "7")], 0, Some(original_b));
-        inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap();
+        inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap();
         let b_reply = b_reply.try_recv().unwrap();
         assert!(b_reply.applied);
         assert_eq!(b_reply.target.unwrap().generation, original_b);
@@ -8724,7 +12315,10 @@ mod command_channel_tests {
         use crate::audio::AudioFx;
         use rodio::source::SeekError;
         use rodio::{ChannelCount, SampleRate, Source};
-        use std::sync::{Arc, Condvar, Mutex, atomic::{AtomicU64, Ordering}};
+        use std::sync::{
+            atomic::{AtomicU64, Ordering},
+            Arc, Condvar, Mutex,
+        };
         struct Decoder {
             entered: Option<std::sync::mpsc::Sender<()>>,
             release: Arc<(Mutex<bool>, Condvar)>,
@@ -8733,20 +12327,33 @@ mod command_channel_tests {
         }
         impl Iterator for Decoder {
             type Item = f32;
-            fn next(&mut self) -> Option<f32> { self.reads.fetch_add(1, Ordering::SeqCst); Some(0.1) }
+            fn next(&mut self) -> Option<f32> {
+                self.reads.fetch_add(1, Ordering::SeqCst);
+                Some(0.1)
+            }
         }
         impl Source for Decoder {
-            fn current_span_len(&self) -> Option<usize> { None }
-            fn channels(&self) -> ChannelCount { ChannelCount::new(1).unwrap() }
-            fn sample_rate(&self) -> SampleRate { SampleRate::new(1_000).unwrap() }
-            fn total_duration(&self) -> Option<Duration> { Some(Duration::from_secs(60)) }
+            fn current_span_len(&self) -> Option<usize> {
+                None
+            }
+            fn channels(&self) -> ChannelCount {
+                ChannelCount::new(1).unwrap()
+            }
+            fn sample_rate(&self) -> SampleRate {
+                SampleRate::new(1_000).unwrap()
+            }
+            fn total_duration(&self) -> Option<Duration> {
+                Some(Duration::from_secs(60))
+            }
             fn try_seek(&mut self, pos: Duration) -> Result<(), SeekError> {
                 self.seeks.lock().unwrap().push(pos);
                 if let Some(entered) = &self.entered {
                     entered.send(()).unwrap();
                     let (lock, wake) = &*self.release;
                     let mut released = lock.lock().unwrap();
-                    while !*released { released = wake.wait(released).unwrap(); }
+                    while !*released {
+                        released = wake.wait(released).unwrap();
+                    }
                 }
                 Ok(())
             }
@@ -8768,7 +12375,9 @@ mod command_channel_tests {
                 let (lock, wake) = &*self.release;
                 *lock.lock().unwrap() = true;
                 wake.notify_all();
-                if let Some(thread) = self.thread.take() { let _ = thread.join(); }
+                if let Some(thread) = self.thread.take() {
+                    let _ = thread.join();
+                }
             }
         }
         let (engine, inbox) = AudioEngine::command_channel();
@@ -8777,22 +12386,41 @@ mod command_channel_tests {
         let player = Arc::new(player);
         let mut load_gen = 0;
         let mut seed = engine.send_queue(vec![track("source-a", "7")], 0, None);
-        inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap();
+        inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap();
         let target = seed.try_recv().unwrap().target.unwrap();
         let old = engine.source_mount(&target).unwrap();
         let release = Arc::new((Mutex::new(false), Condvar::new()));
         let (entered_tx, entered_rx) = std::sync::mpsc::channel();
         let old_seeks = Arc::new(Mutex::new(Vec::new()));
-        player.append(engine.bind_source(old.clone(), Box::new(Decoder {
-            entered: Some(entered_tx), release: release.clone(), seeks: old_seeks.clone(),
-            reads: Arc::new(AtomicU64::new(0)),
-        }), 0, Arc::new(AudioFx::new()), std::time::Instant::now(), None));
+        player.append(engine.bind_source(
+            old.clone(),
+            Box::new(Decoder {
+                entered: Some(entered_tx),
+                release: release.clone(),
+                seeks: old_seeks.clone(),
+                reads: Arc::new(AtomicU64::new(0)),
+            }),
+            0,
+            Arc::new(AudioFx::new()),
+            std::time::Instant::now(),
+            None,
+        ));
         assert!(engine.complete_source_mount(&old));
         output.next();
         let mut pending = engine.begin_source_seek(&target, 80).unwrap();
-        let mut worker = AbaPullWorker { release: release.clone(),
-            thread: Some(std::thread::spawn(move || { output.next(); output })) };
-        assert!(entered_rx.recv_timeout(Duration::from_secs(5)).is_ok(), "old decoder seek was not entered");
+        let mut worker = AbaPullWorker {
+            release: release.clone(),
+            thread: Some(std::thread::spawn(move || {
+                output.next();
+                output
+            })),
+        };
+        assert!(
+            entered_rx.recv_timeout(Duration::from_secs(5)).is_ok(),
+            "old decoder seek was not entered"
+        );
         let new_seeks = Arc::new(Mutex::new(Vec::new()));
         let new_reads = Arc::new(AtomicU64::new(0));
         let (swap_tx, swap_rx) = std::sync::mpsc::channel();
@@ -8802,17 +12430,32 @@ mod command_channel_tests {
         let swap_seeks = new_seeks.clone();
         let swap_reads = new_reads.clone();
         let swap_thread = std::thread::spawn(move || {
-            let new = swap_engine.reserve_source_mount(swap_target.clone()).unwrap();
-            swap_player.append(swap_engine.bind_source(new.clone(), Box::new(Decoder {
-                entered: None, release, seeks: swap_seeks, reads: swap_reads,
-            }), 900, Arc::new(AudioFx::new()), std::time::Instant::now(), None));
+            let new = swap_engine
+                .reserve_source_mount(swap_target.clone())
+                .unwrap();
+            swap_player.append(swap_engine.bind_source(
+                new.clone(),
+                Box::new(Decoder {
+                    entered: None,
+                    release,
+                    seeks: swap_seeks,
+                    reads: swap_reads,
+                }),
+                900,
+                Arc::new(AudioFx::new()),
+                std::time::Instant::now(),
+                None,
+            ));
             assert!(swap_engine.complete_source_mount(&new));
             swap_engine.set_source_speed(&swap_target, 0.5).unwrap();
             swap_engine.set_source_paused(&swap_target, true).unwrap();
             swap_tx.send(new).unwrap();
         });
         let swapped = swap_rx.recv_timeout(Duration::from_secs(5));
-        let before = swapped.as_ref().ok().map(|_| serde_json::to_value(engine.snapshot()).unwrap());
+        let before = swapped
+            .as_ref()
+            .ok()
+            .map(|_| serde_json::to_value(engine.snapshot()).unwrap());
         // Always release/join the decoder before diagnosing a blocked Gate.
         // Keep the software output alive so destruction cannot retire the new source.
         let mut output = worker.finish();
@@ -8823,8 +12466,16 @@ mod command_channel_tests {
         assert_ne!(new.stamp().mount_nonce, old.stamp().mount_nonce);
         assert!(!Arc::ptr_eq(&new, &old));
         assert_eq!(*old_seeks.lock().unwrap(), vec![Duration::from_millis(80)]);
-        assert!(pending.try_recv().unwrap().expect_err("decoder returned an applied old source ACK after same-target remount").source_intact);
-        for _ in 0..32 { output.next(); }
+        assert!(
+            pending
+                .try_recv()
+                .unwrap()
+                .expect_err("decoder returned an applied old source ACK after same-target remount")
+                .source_intact
+        );
+        for _ in 0..32 {
+            output.next();
+        }
         assert!(new.is_live());
         assert_eq!(new.position_ms(), 900);
         assert_eq!(new.speed(), 0.5);
@@ -8834,12 +12485,18 @@ mod command_channel_tests {
         assert_eq!(serde_json::to_value(engine.snapshot()).unwrap(), before);
         assert_eq!(new.stamp().target, target);
         assert_eq!(load_gen, 1);
-        assert_eq!(engine.begin_play_intent(), 2, "physical ABA unexpectedly advanced logical authority");
+        assert_eq!(
+            engine.begin_play_intent(),
+            2,
+            "physical ABA unexpectedly advanced logical authority"
+        );
     }
 
     #[test]
     fn slow_source_seek_leaves_gate_open_and_returns_no_stale_a_receipt() {
-        use crate::audio::render_control::{BoundSeekRequest, MountStamp, RenderSeekOutput, SeekTargetGuard};
+        use crate::audio::render_control::{
+            BoundSeekRequest, MountStamp, RenderSeekOutput, SeekTargetGuard,
+        };
         use crate::audio::{AudioFx, DspSource};
         use rodio::source::SeekError;
         use rodio::{ChannelCount, Player, SampleRate, Source};
@@ -8850,18 +12507,30 @@ mod command_channel_tests {
         }
         impl Iterator for Decoder {
             type Item = f32;
-            fn next(&mut self) -> Option<f32> { Some(0.1) }
+            fn next(&mut self) -> Option<f32> {
+                Some(0.1)
+            }
         }
         impl Source for Decoder {
-            fn current_span_len(&self) -> Option<usize> { None }
-            fn channels(&self) -> ChannelCount { ChannelCount::new(1).unwrap() }
-            fn sample_rate(&self) -> SampleRate { SampleRate::new(1_000).unwrap() }
-            fn total_duration(&self) -> Option<Duration> { Some(Duration::from_secs(60)) }
+            fn current_span_len(&self) -> Option<usize> {
+                None
+            }
+            fn channels(&self) -> ChannelCount {
+                ChannelCount::new(1).unwrap()
+            }
+            fn sample_rate(&self) -> SampleRate {
+                SampleRate::new(1_000).unwrap()
+            }
+            fn total_duration(&self) -> Option<Duration> {
+                Some(Duration::from_secs(60))
+            }
             fn try_seek(&mut self, _: Duration) -> Result<(), SeekError> {
                 self.entered.send(()).unwrap();
                 let (lock, wake) = &*self.release;
                 let mut released = lock.lock().unwrap();
-                while !*released { released = wake.wait(released).unwrap(); }
+                while !*released {
+                    released = wake.wait(released).unwrap();
+                }
                 Ok(())
             }
         }
@@ -8882,43 +12551,74 @@ mod command_channel_tests {
                 let (lock, wake) = &*self.release;
                 *lock.lock().unwrap() = true;
                 wake.notify_all();
-                if let Some(thread) = self.thread.take() { let _ = thread.join(); }
+                if let Some(thread) = self.thread.take() {
+                    let _ = thread.join();
+                }
             }
         }
         let (engine, inbox) = AudioEngine::command_channel();
         let engine = Arc::new(engine);
         let mut load_gen = 0;
         let mut seed = engine.send_queue(vec![track("source-a", "7")], 0, None);
-        inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap();
-        let stamp = MountStamp { target: seed.try_recv().unwrap().target.unwrap(), mount_nonce: 1 };
+        inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap();
+        let stamp = MountStamp {
+            target: seed.try_recv().unwrap().target.unwrap(),
+            mount_nonce: 1,
+        };
         let port = engine.source_seek_port(stamp.clone());
         let release = Arc::new((Mutex::new(false), Condvar::new()));
         let (entered_tx, entered_rx) = std::sync::mpsc::channel();
         let (player, output) = Player::new();
         let (mut output, sender) = RenderSeekOutput::new(output);
-        let dsp = DspSource::new(port.tracked_source(Box::new(Decoder {
-            entered: entered_tx, release: release.clone(),
-        }), 0), Arc::new(AudioFx::new()), std::time::Instant::now(), None);
+        let dsp = DspSource::new(
+            port.tracked_source(
+                Box::new(Decoder {
+                    entered: entered_tx,
+                    release: release.clone(),
+                }),
+                0,
+            ),
+            Arc::new(AudioFx::new()),
+            std::time::Instant::now(),
+            None,
+        );
         player.append(SeekTargetGuard::new(Box::new(dsp), port.clone()));
         output.next();
         let (original_a, mut a_reply) = BoundSeekRequest::new(stamp, port, 80, 1.0).unwrap();
         let before = serde_json::to_value(engine.snapshot()).unwrap();
         assert!(sender.try_submit(original_a).is_ok());
-        let thread = std::thread::spawn(move || { output.next(); });
-        let mut worker = PullWorker { release, thread: Some(thread) };
-        assert!(entered_rx.recv_timeout(Duration::from_secs(5)).is_ok(), "A did not reach its decoder seek");
+        let thread = std::thread::spawn(move || {
+            output.next();
+        });
+        let mut worker = PullWorker {
+            release,
+            thread: Some(thread),
+        };
+        assert!(
+            entered_rx.recv_timeout(Duration::from_secs(5)).is_ok(),
+            "A did not reach its decoder seek"
+        );
         let (b_tx, b_rx) = std::sync::mpsc::channel();
         let b_engine = engine.clone();
-        let b_thread = std::thread::spawn(move || { b_tx.send(b_engine.begin_play_intent()).unwrap(); });
+        let b_thread = std::thread::spawn(move || {
+            b_tx.send(b_engine.begin_play_intent()).unwrap();
+        });
         let b_ticket = b_rx.recv_timeout(Duration::from_secs(5));
         worker.finish();
         b_thread.join().unwrap();
         let original_b = b_ticket.expect("blocking decoder seek held the shared intent Gate");
         assert_eq!(original_b, 2);
-        assert!(a_reply.try_recv().unwrap().is_err(), "A returned an applied receipt after B began during decoder seek");
+        assert!(
+            a_reply.try_recv().unwrap().is_err(),
+            "A returned an applied receipt after B began during decoder seek"
+        );
         assert_eq!(serde_json::to_value(engine.snapshot()).unwrap(), before);
         let mut b_reply = engine.send_queue(vec![track("source-b", "7")], 0, Some(original_b));
-        inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap();
+        inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap();
         let b_reply = b_reply.try_recv().unwrap();
         assert!(b_reply.applied);
         assert_eq!(b_reply.target.unwrap().generation, original_b);
@@ -8927,21 +12627,35 @@ mod command_channel_tests {
 
     #[test]
     fn source_bound_render_seek_rejects_a_without_consuming_pending_original_b() {
-        use crate::audio::render_control::{BoundSeekRequest, MountStamp, RenderSeekOutput, SeekTargetGuard};
+        use crate::audio::render_control::{
+            BoundSeekRequest, MountStamp, RenderSeekOutput, SeekTargetGuard,
+        };
         use crate::audio::{AudioFx, DspSource};
         use rodio::source::SeekError;
         use rodio::{ChannelCount, Player, SampleRate, Source};
         use std::sync::{Arc, Mutex};
-        struct Decoder { seeks: Arc<Mutex<Vec<Duration>>> }
+        struct Decoder {
+            seeks: Arc<Mutex<Vec<Duration>>>,
+        }
         impl Iterator for Decoder {
             type Item = f32;
-            fn next(&mut self) -> Option<f32> { Some(0.1) }
+            fn next(&mut self) -> Option<f32> {
+                Some(0.1)
+            }
         }
         impl Source for Decoder {
-            fn current_span_len(&self) -> Option<usize> { None }
-            fn channels(&self) -> ChannelCount { ChannelCount::new(1).unwrap() }
-            fn sample_rate(&self) -> SampleRate { SampleRate::new(1_000).unwrap() }
-            fn total_duration(&self) -> Option<Duration> { Some(Duration::from_secs(60)) }
+            fn current_span_len(&self) -> Option<usize> {
+                None
+            }
+            fn channels(&self) -> ChannelCount {
+                ChannelCount::new(1).unwrap()
+            }
+            fn sample_rate(&self) -> SampleRate {
+                SampleRate::new(1_000).unwrap()
+            }
+            fn total_duration(&self) -> Option<Duration> {
+                Some(Duration::from_secs(60))
+            }
             fn try_seek(&mut self, pos: Duration) -> Result<(), SeekError> {
                 self.seeks.lock().unwrap().push(pos);
                 Ok(())
@@ -8950,46 +12664,76 @@ mod command_channel_tests {
         let (engine, inbox) = AudioEngine::command_channel();
         let mut load_gen = 0;
         let mut seed = engine.send_queue(vec![track("source-a", "7")], 0, None);
-        inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap();
-        let stamp = MountStamp { target: seed.try_recv().unwrap().target.unwrap(), mount_nonce: 1 };
+        inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap();
+        let stamp = MountStamp {
+            target: seed.try_recv().unwrap().target.unwrap(),
+            mount_nonce: 1,
+        };
         let port = engine.source_seek_port(stamp.clone());
         let seeks = Arc::new(Mutex::new(Vec::new()));
         let (player, output) = Player::new();
         let (mut output, sender) = RenderSeekOutput::new(output);
-        let dsp = DspSource::new(port.tracked_source(Box::new(Decoder { seeks: seeks.clone() }), 0),
-            Arc::new(AudioFx::new()), std::time::Instant::now(), None);
+        let dsp = DspSource::new(
+            port.tracked_source(
+                Box::new(Decoder {
+                    seeks: seeks.clone(),
+                }),
+                0,
+            ),
+            Arc::new(AudioFx::new()),
+            std::time::Instant::now(),
+            None,
+        );
         player.append(SeekTargetGuard::new(Box::new(dsp), port.clone()));
         output.next();
-        let (original_a, mut a_reply) = BoundSeekRequest::new(stamp, port.clone(), 80, 1.0).unwrap();
+        let (original_a, mut a_reply) =
+            BoundSeekRequest::new(stamp, port.clone(), 80, 1.0).unwrap();
         let original_b = engine.begin_play_intent();
-        assert_eq!(original_b, 2, "source factory re-registered the already accepted A");
+        assert_eq!(
+            original_b, 2,
+            "source factory re-registered the already accepted A"
+        );
         let before = serde_json::to_value(engine.snapshot()).unwrap();
         assert!(sender.try_submit(original_a).is_ok());
         output.next();
-        assert!(seeks.lock().unwrap().is_empty(), "stale A reached its decoder while original B was pending");
+        assert!(
+            seeks.lock().unwrap().is_empty(),
+            "stale A reached its decoder while original B was pending"
+        );
         assert!(a_reply.try_recv().unwrap().unwrap_err().source_intact);
         assert_eq!(serde_json::to_value(engine.snapshot()).unwrap(), before);
         assert_eq!(load_gen, 1);
         let mut b_reply = engine.send_queue(vec![track("source-b", "7")], 0, Some(original_b));
-        inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap();
+        inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap();
         let b_reply = b_reply.try_recv().unwrap();
         assert!(b_reply.applied, "stale A consumed the original pending B");
         assert_eq!(b_reply.target.unwrap().generation, original_b);
         assert_eq!(load_gen, 2);
-        assert_eq!(engine.snapshot().source_id.as_ref().map(|id| id.as_str()), Some("source-b"));
+        assert_eq!(
+            engine.snapshot().source_id.as_ref().map(|id| id.as_str()),
+            Some("source-b")
+        );
     }
 
     #[test]
     fn initial_paused_source_seek_retains_original_request_until_normal_output_pull() {
-        use crate::audio::render_control::{BoundSeekRequest, MountStamp, RenderSeekOutput,
-            SeekTargetGuard, SourceSeekPort};
+        use crate::audio::render_control::{
+            BoundSeekRequest, MountStamp, RenderSeekOutput, SeekTargetGuard, SourceSeekPort,
+        };
         use crate::audio::{AudioFx, DspSource};
         use rodio::source::SeekError;
         use rodio::{ChannelCount, Player, SampleRate, Source};
         use std::sync::atomic::{AtomicU64, Ordering};
         use std::sync::{Arc, Mutex};
 
-        struct PausedDecoder { samples: Arc<AtomicU64>, seeks: Arc<Mutex<Vec<Duration>>> }
+        struct PausedDecoder {
+            samples: Arc<AtomicU64>,
+            seeks: Arc<Mutex<Vec<Duration>>>,
+        }
         impl Iterator for PausedDecoder {
             type Item = f32;
             fn next(&mut self) -> Option<f32> {
@@ -8998,10 +12742,18 @@ mod command_channel_tests {
             }
         }
         impl Source for PausedDecoder {
-            fn current_span_len(&self) -> Option<usize> { None }
-            fn channels(&self) -> ChannelCount { ChannelCount::new(1).unwrap() }
-            fn sample_rate(&self) -> SampleRate { SampleRate::new(1_000).unwrap() }
-            fn total_duration(&self) -> Option<Duration> { Some(Duration::from_secs(60)) }
+            fn current_span_len(&self) -> Option<usize> {
+                None
+            }
+            fn channels(&self) -> ChannelCount {
+                ChannelCount::new(1).unwrap()
+            }
+            fn sample_rate(&self) -> SampleRate {
+                SampleRate::new(1_000).unwrap()
+            }
+            fn total_duration(&self) -> Option<Duration> {
+                Some(Duration::from_secs(60))
+            }
             fn try_seek(&mut self, pos: Duration) -> Result<(), SeekError> {
                 self.seeks.lock().unwrap().push(pos);
                 Ok(())
@@ -9010,33 +12762,57 @@ mod command_channel_tests {
         let (engine, inbox) = AudioEngine::command_channel();
         let mut load_gen = 0;
         let mut receipt = engine.send_queue(vec![track("source-a", "7")], 0, None);
-        inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap();
-        let stamp = MountStamp { target: receipt.try_recv().unwrap().target.unwrap(), mount_nonce: 1 };
+        inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap();
+        let stamp = MountStamp {
+            target: receipt.try_recv().unwrap().target.unwrap(),
+            mount_nonce: 1,
+        };
         let port = SourceSeekPort::new(stamp.clone());
         let samples = Arc::new(AtomicU64::new(0));
         let seeks = Arc::new(Mutex::new(Vec::new()));
         let (player, output) = Player::new();
         player.pause();
         let (mut output, sender) = RenderSeekOutput::new(output);
-        let dsp = DspSource::new(port.tracked_source(Box::new(PausedDecoder {
-            samples: samples.clone(), seeks: seeks.clone(),
-        }), 0), Arc::new(AudioFx::new()), std::time::Instant::now(), None);
+        let dsp = DspSource::new(
+            port.tracked_source(
+                Box::new(PausedDecoder {
+                    samples: samples.clone(),
+                    seeks: seeks.clone(),
+                }),
+                0,
+            ),
+            Arc::new(AudioFx::new()),
+            std::time::Instant::now(),
+            None,
+        );
         player.append(SeekTargetGuard::new(Box::new(dsp), port.clone()));
-        let (request, mut received) = BoundSeekRequest::new(stamp.clone(), port.clone(), 80, 1.0).unwrap();
+        let (request, mut received) =
+            BoundSeekRequest::new(stamp.clone(), port.clone(), 80, 1.0).unwrap();
         assert!(sender.try_submit(request).is_ok());
         output.next();
-        assert!(matches!(received.try_recv(), Err(tokio::sync::oneshot::error::TryRecvError::Empty)),
-            "initial paused seek completed before the queue selected its original source");
+        assert!(
+            matches!(
+                received.try_recv(),
+                Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+            ),
+            "initial paused seek completed before the queue selected its original source"
+        );
         let mut accepted = None;
         for _ in 0..64 {
             output.next();
             match received.try_recv() {
-                Ok(receipt) => { accepted = Some(receipt); break; }
+                Ok(receipt) => {
+                    accepted = Some(receipt);
+                    break;
+                }
                 Err(tokio::sync::oneshot::error::TryRecvError::Empty) => {}
                 Err(error) => panic!("original paused-source receipt closed: {error}"),
             }
         }
-        let accepted = accepted.expect("normal paused output pulls never serviced the original request")
+        let accepted = accepted
+            .expect("normal paused output pulls never serviced the original request")
             .expect("original paused source was not sought");
         assert_eq!(accepted.stamp, stamp);
         assert_eq!(accepted.content_position_ms, 80);
@@ -9049,23 +12825,36 @@ mod command_channel_tests {
     #[test]
     fn render_bound_seek_does_not_reset_the_current_foreign_dsp_or_decoder() {
         use crate::audio::fx::SpectrumTap;
-        use crate::audio::render_control::{BoundSeekRequest, MountStamp, RenderSeekOutput,
-            SeekTargetGuard, SourceSeekPort};
+        use crate::audio::render_control::{
+            BoundSeekRequest, MountStamp, RenderSeekOutput, SeekTargetGuard, SourceSeekPort,
+        };
         use crate::audio::{AudioFx, DspSource};
         use rodio::source::SeekError;
         use rodio::{ChannelCount, Player, SampleRate, Source};
         use std::sync::{Arc, Mutex};
 
-        struct DecoderTracer { seeks: Arc<Mutex<Vec<Duration>>> }
+        struct DecoderTracer {
+            seeks: Arc<Mutex<Vec<Duration>>>,
+        }
         impl Iterator for DecoderTracer {
             type Item = f32;
-            fn next(&mut self) -> Option<f32> { Some(0.1) }
+            fn next(&mut self) -> Option<f32> {
+                Some(0.1)
+            }
         }
         impl Source for DecoderTracer {
-            fn current_span_len(&self) -> Option<usize> { None }
-            fn channels(&self) -> ChannelCount { ChannelCount::new(1).unwrap() }
-            fn sample_rate(&self) -> SampleRate { SampleRate::new(1_000).unwrap() }
-            fn total_duration(&self) -> Option<Duration> { Some(Duration::from_secs(60)) }
+            fn current_span_len(&self) -> Option<usize> {
+                None
+            }
+            fn channels(&self) -> ChannelCount {
+                ChannelCount::new(1).unwrap()
+            }
+            fn sample_rate(&self) -> SampleRate {
+                SampleRate::new(1_000).unwrap()
+            }
+            fn total_duration(&self) -> Option<Duration> {
+                Some(Duration::from_secs(60))
+            }
             fn try_seek(&mut self, pos: Duration) -> Result<(), SeekError> {
                 self.seeks.lock().unwrap().push(pos);
                 Ok(())
@@ -9073,14 +12862,28 @@ mod command_channel_tests {
         }
         let (engine, inbox) = AudioEngine::command_channel();
         let mut load_gen = 0;
-        let mut seed = engine.send_queue(vec![track("source-b", "7"), track("source-a", "7")], 0, None);
-        inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap();
+        let mut seed = engine.send_queue(
+            vec![track("source-b", "7"), track("source-a", "7")],
+            0,
+            None,
+        );
+        inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap();
         let b_target = seed.try_recv().unwrap().target.unwrap();
         let mut selecting_a = engine.send_play_at(1, None);
-        inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap();
+        inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap();
         let a_target = selecting_a.try_recv().unwrap().target.unwrap();
-        let b_stamp = MountStamp { target: b_target, mount_nonce: 1 };
-        let a_stamp = MountStamp { target: a_target, mount_nonce: 2 };
+        let b_stamp = MountStamp {
+            target: b_target,
+            mount_nonce: 1,
+        };
+        let a_stamp = MountStamp {
+            target: a_target,
+            mount_nonce: 2,
+        };
         let b_port = SourceSeekPort::new(b_stamp);
         let a_port = SourceSeekPort::new(a_stamp.clone());
         let b_seeks = Arc::new(Mutex::new(Vec::new()));
@@ -9088,21 +12891,40 @@ mod command_channel_tests {
         let fx = Arc::new(AudioFx::new());
         let (player, output) = Player::new();
         let (mut output, sender) = RenderSeekOutput::new(output);
-        let b_dsp = DspSource::new(b_port.tracked_source(Box::new(DecoderTracer {
-            seeks: b_seeks.clone(),
-        }), 0), fx.clone(), std::time::Instant::now(), Some(SpectrumTap::new(None)));
+        let b_dsp = DspSource::new(
+            b_port.tracked_source(
+                Box::new(DecoderTracer {
+                    seeks: b_seeks.clone(),
+                }),
+                0,
+            ),
+            fx.clone(),
+            std::time::Instant::now(),
+            Some(SpectrumTap::new(None)),
+        );
         player.append(SeekTargetGuard::new(Box::new(b_dsp), b_port.clone()));
         output.next();
         assert!(b_port.position_ms() > 0);
-        let a_dsp = DspSource::new(a_port.tracked_source(Box::new(DecoderTracer {
-            seeks: a_seeks.clone(),
-        }), 0), fx, std::time::Instant::now(), Some(SpectrumTap::new(None)));
+        let a_dsp = DspSource::new(
+            a_port.tracked_source(
+                Box::new(DecoderTracer {
+                    seeks: a_seeks.clone(),
+                }),
+                0,
+            ),
+            fx,
+            std::time::Instant::now(),
+            Some(SpectrumTap::new(None)),
+        );
         player.append(SeekTargetGuard::new(Box::new(a_dsp), a_port.clone()));
-        let (request, mut received) = BoundSeekRequest::new(a_stamp.clone(), a_port.clone(), 80, 1.0).unwrap();
+        let (request, mut received) =
+            BoundSeekRequest::new(a_stamp.clone(), a_port.clone(), 80, 1.0).unwrap();
         assert!(sender.try_submit(request).is_ok());
         output.next();
-        assert!(b_seeks.lock().unwrap().is_empty(),
-            "logical Loading A caused a seek/reset of the physically current B DSP/decoder");
+        assert!(
+            b_seeks.lock().unwrap().is_empty(),
+            "logical Loading A caused a seek/reset of the physically current B DSP/decoder"
+        );
         let rejected = received.try_recv().unwrap().unwrap_err();
         assert!(rejected.source_intact);
         assert!(a_seeks.lock().unwrap().is_empty());
@@ -9111,10 +12933,13 @@ mod command_channel_tests {
         player.skip_one();
         for _ in 0..512 {
             output.next();
-            if a_port.position_ms() > 0 { break; }
+            if a_port.position_ms() > 0 {
+                break;
+            }
         }
         assert!(a_port.position_ms() > 0);
-        let (request, mut received) = BoundSeekRequest::new(a_stamp.clone(), a_port.clone(), 80, 1.0).unwrap();
+        let (request, mut received) =
+            BoundSeekRequest::new(a_stamp.clone(), a_port.clone(), 80, 1.0).unwrap();
         assert!(sender.try_submit(request).is_ok());
         output.next();
         let accepted = received.try_recv().unwrap().unwrap();
@@ -9133,76 +12958,131 @@ mod command_channel_tests {
         let (engine, inbox) = AudioEngine::command_channel();
         let mut load_gen = 0;
         let mut pending = engine.send_queue(vec![track("pitch-source", "tone")], 0, None);
-        let AudioDelivery::Playback(plan) = inbox.recv_timeout(Duration::from_secs(1), &mut load_gen).unwrap()
-            else { panic!("pitch source must use the real mounted playback plan"); };
+        let AudioDelivery::Playback(plan) = inbox
+            .recv_timeout(Duration::from_secs(1), &mut load_gen)
+            .unwrap()
+        else {
+            panic!("pitch source must use the real mounted playback plan");
+        };
         assert!(pending.try_recv().unwrap().applied);
         let original = plan.port.unwrap();
         let db = Database::open_in_memory().unwrap();
         let pitch_ack = engine.set_pitch(12);
-        let AudioDelivery::Command(AudioCmd::SetPitch(request)) =
-            inbox.recv_timeout(Duration::from_secs(1), &mut load_gen).unwrap() else {
-                panic!("mounted pitch must use the actual setting command");
-            };
+        let AudioDelivery::Command(AudioCmd::SetPitch(request)) = inbox
+            .recv_timeout(Duration::from_secs(1), &mut load_gen)
+            .unwrap()
+        else {
+            panic!("mounted pitch must use the actual setting command");
+        };
         request.apply(Some(&db)).unwrap();
         assert_eq!(pitch_ack.wait().await.unwrap(), 12);
         let fx = Arc::clone(&engine.fx);
         let frames = 44_103;
-        let input: Vec<f32> = (0..frames).map(|i|
-            0.2 * (std::f32::consts::TAU * 220.0 * i as f32 / 44_100.0).sin()).collect();
-        let decoder = SamplesBuffer::new(ChannelCount::new(1).unwrap(), SampleRate::new(44_100).unwrap(), input);
-        let mut source = engine.bind_source(original.clone(), Box::new(decoder), 0, fx,
-            std::time::Instant::now(), None);
+        let input: Vec<f32> = (0..frames)
+            .map(|i| 0.2 * (std::f32::consts::TAU * 220.0 * i as f32 / 44_100.0).sin())
+            .collect();
+        let decoder = SamplesBuffer::new(
+            ChannelCount::new(1).unwrap(),
+            SampleRate::new(44_100).unwrap(),
+            input,
+        );
+        let mut source = engine.bind_source(
+            original.clone(),
+            Box::new(decoder),
+            0,
+            fx,
+            std::time::Instant::now(),
+            None,
+        );
         assert!(engine.complete_source_mount(&original));
         let mut output: Vec<f32> = source.by_ref().take(4_410).collect();
-        assert_eq!(original.position_ms(), 100, "DSP lookahead must not advance the public cue");
+        assert_eq!(
+            original.position_ms(),
+            100,
+            "DSP lookahead must not advance the public cue"
+        );
         assert!(original.is_live());
         output.extend(source.by_ref());
-        assert_eq!(output.len(), frames, "pitch processing must drain every content sample");
+        assert_eq!(
+            output.len(),
+            frames,
+            "pitch processing must drain every content sample"
+        );
         assert!(original.has_drained_eof());
         let settled = &output[8_192..40_960];
         let energy = |hz: f32| {
-            let (re, im) = settled.iter().enumerate().fold((0.0f64, 0.0f64), |(re, im), (i, &s)| {
-                let phase = std::f64::consts::TAU * f64::from(hz) * i as f64 / 44_100.0;
-                (re + f64::from(s) * phase.cos(), im + f64::from(s) * phase.sin())
-            });
+            let (re, im) =
+                settled
+                    .iter()
+                    .enumerate()
+                    .fold((0.0f64, 0.0f64), |(re, im), (i, &s)| {
+                        let phase = std::f64::consts::TAU * f64::from(hz) * i as f64 / 44_100.0;
+                        (
+                            re + f64::from(s) * phase.cos(),
+                            im + f64::from(s) * phase.sin(),
+                        )
+                    });
             re * re + im * im
         };
-        assert!(energy(440.0) > energy(220.0) * 20.0,
-            "the production DSP chain must actually raise the 220Hz tone by an octave");
+        assert!(
+            energy(440.0) > energy(220.0) * 20.0,
+            "the production DSP chain must actually raise the 220Hz tone by an octave"
+        );
     }
 
-    async fn restored_startup_fixture() -> (AudioEngine, super::AudioCommandInbox,
-        super::PlaybackCommitPlan, u64)
-    {
+    async fn restored_startup_fixture() -> (
+        AudioEngine,
+        super::AudioCommandInbox,
+        super::PlaybackCommitPlan,
+        u64,
+    ) {
         restored_startup_fixture_with_autoplay(false).await
     }
 
-    async fn restored_startup_fixture_with_autoplay(autoplay: bool) -> (AudioEngine, super::AudioCommandInbox,
-        super::PlaybackCommitPlan, u64)
-    {
+    async fn restored_startup_fixture_with_autoplay(
+        autoplay: bool,
+    ) -> (
+        AudioEngine,
+        super::AudioCommandInbox,
+        super::PlaybackCommitPlan,
+        u64,
+    ) {
         use crate::audio::playback_commit::RestoredPlayback;
         use crate::audio::state::PlayMode;
         use crate::provider::types::Quality;
         let (engine, inbox) = AudioEngine::command_channel();
         let owner = engine.clone();
         let restoring = tokio::spawn(async move {
-            owner.restore_after_load_with_autoplay(autoplay, || async {
-                let mut saved = track("saved-source", "7");
-                saved.duration = 120.0;
-                Ok(Some(RestoredPlayback {
-                    tracks: vec![saved], index: 0, position_ms: 8_123,
-                    play_mode: PlayMode::Random, volume: 0.25, muted: true,
-                    quality: Quality::new("flac"),
-                }))
-            }).await
+            owner
+                .restore_after_load_with_autoplay(autoplay, || async {
+                    let mut saved = track("saved-source", "7");
+                    saved.duration = 120.0;
+                    Ok(Some(RestoredPlayback {
+                        tracks: vec![saved],
+                        index: 0,
+                        position_ms: 8_123,
+                        play_mode: PlayMode::Random,
+                        volume: 0.25,
+                        muted: true,
+                        quality: Quality::new("flac"),
+                    }))
+                })
+                .await
         });
         // Yield so the actual restore sender captures eligibility and queues StampedRestore.
         tokio::task::yield_now().await;
         let mut load_gen = 0;
-        let AudioDelivery::Playback(plan) = inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap()
-            else { panic!("the real startup restoration must commit"); };
+        let AudioDelivery::Playback(plan) = inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap()
+        else {
+            panic!("the real startup restoration must commit");
+        };
         let restored = restoring.await.unwrap().unwrap().unwrap();
-        assert_eq!(restored.restored_queue_revision, Some(plan.queue.revision()));
+        assert_eq!(
+            restored.restored_queue_revision,
+            Some(plan.queue.revision())
+        );
         assert_eq!(engine.snapshot().restored_queue_revision, None);
         (engine, inbox, *plan, load_gen)
     }
@@ -9217,9 +13097,13 @@ mod command_channel_tests {
         let mut requests = Vec::new();
         plan.dispatch_load(|request| requests.push((request.autoplay, request.start_ms)));
         assert_eq!(requests, vec![(true, 8_123)]);
-        let live = engine.restore_after_load_with_autoplay(true, || async {
-            Err("an existing session must not be loaded again".to_string())
-        }).await.unwrap().unwrap();
+        let live = engine
+            .restore_after_load_with_autoplay(true, || async {
+                Err("an existing session must not be loaded again".to_string())
+            })
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(live.position_ms, 8_123);
         assert_eq!(engine.queue_snapshot().len(), 1);
     }
@@ -9229,20 +13113,34 @@ mod command_channel_tests {
         let (engine, inbox) = AudioEngine::command_channel();
         let receipt = engine.send_queue(vec![track("fm-source", "fm")], 0, None);
         let mut load_gen = 0;
-        let AudioDelivery::Playback(fm_plan) = inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap()
-            else { panic!("FM must own its queue"); };
+        let AudioDelivery::Playback(fm_plan) = inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap()
+        else {
+            panic!("FM must own its queue");
+        };
         let revision = receipt.await.unwrap().queue_revision.unwrap();
         let ticket = engine.begin_play_intent();
         let owner = engine.clone();
         let restoring = tokio::spawn(async move {
-            owner.queue_after_filter_with_revision(
-                vec![track("saved-source", "original")], 0, Some(ticket), Some(revision), Some(42_000),
-                |tracks, index| async move { Ok((tracks, index)) },
-            ).await
+            owner
+                .queue_after_filter_with_revision(
+                    vec![track("saved-source", "original")],
+                    0,
+                    Some(ticket),
+                    Some(revision),
+                    Some(42_000),
+                    |tracks, index| async move { Ok((tracks, index)) },
+                )
+                .await
         });
         tokio::task::yield_now().await;
-        let AudioDelivery::Playback(plan) = inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap()
-            else { panic!("original queue must be restored"); };
+        let AudioDelivery::Playback(plan) = inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap()
+        else {
+            panic!("original queue must be restored");
+        };
         assert!(restoring.await.unwrap().unwrap().applied);
         assert!(!plan.autoplay);
         assert_eq!(plan.start_ms, 42_000);
@@ -9265,34 +13163,59 @@ mod command_channel_tests {
         let target = plan.target.clone().unwrap();
         let mut dispatches = 0;
         plan.dispatch_load(|_| dispatches += 1);
-        assert_eq!(dispatches, 0, "the production actor dispatch seam started a loader at startup");
+        assert_eq!(
+            dispatches, 0,
+            "the production actor dispatch seam started a loader at startup"
+        );
         assert_eq!(engine.snapshot().status, PlaybackStatus::Paused);
         assert_eq!(engine.snapshot().duration_ms, 120_000);
         assert_eq!(engine.snapshot().position_ms, 8_123);
         assert!(engine.snapshot().error.is_none());
         assert!(engine.current_source_mount().is_none());
-        assert!(inbox.recv_timeout(Duration::from_millis(1), &mut load_gen).is_err(),
-            "metadata-only startup must not enqueue load completions or errors");
+        assert!(
+            inbox
+                .recv_timeout(Duration::from_millis(1), &mut load_gen)
+                .is_err(),
+            "metadata-only startup must not enqueue load completions or errors"
+        );
         assert!(engine.seek_restored_position(None, 23_456));
         assert_eq!(engine.snapshot().status, PlaybackStatus::Paused);
         engine.send(AudioCmd::Play);
-        let AudioDelivery::RestoredLoad(request) = inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap()
-            else { panic!("first explicit Play must start the deferred original loader"); };
+        let AudioDelivery::RestoredLoad(request) = inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap()
+        else {
+            panic!("first explicit Play must start the deferred original loader");
+        };
         assert_eq!(request.target.as_ref(), Some(&target));
         assert!(Arc::ptr_eq(request.port.as_ref().unwrap(), &original));
-        assert_eq!((request.gen, request.start_ms, request.autoplay), (load_gen, 23_456, true));
+        assert_eq!(
+            (request.gen, request.start_ms, request.autoplay),
+            (load_gen, 23_456, true)
+        );
         assert_eq!(engine.snapshot().status, PlaybackStatus::Loading);
         assert_eq!(engine.snapshot().quality.as_str(), "flac");
         assert_eq!(engine.snapshot().volume, 0.25);
         assert!(engine.snapshot().muted);
         engine.send(AudioCmd::Play);
-        assert!(matches!(inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap(),
-            AudioDelivery::Command(AudioCmd::Play)), "duplicate resume must not start another loader");
+        assert!(
+            matches!(
+                inbox
+                    .recv_timeout(Duration::from_secs(5), &mut load_gen)
+                    .unwrap(),
+                AudioDelivery::Command(AudioCmd::Play)
+            ),
+            "duplicate resume must not start another loader"
+        );
 
         // Positive control: ordinary user-selected playback still dispatches eagerly.
         let mut receipt = engine.send_queue(vec![track("new-source", "B")], 0, None);
-        let AudioDelivery::Playback(plan) = inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap()
-            else { panic!("ordinary user selection must commit"); };
+        let AudioDelivery::Playback(plan) = inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap()
+        else {
+            panic!("ordinary user selection must commit");
+        };
         assert!(receipt.try_recv().unwrap().applied);
         plan.dispatch_load(|_| dispatches += 1);
         assert_eq!(dispatches, 1);
@@ -9312,10 +13235,19 @@ mod command_channel_tests {
         assert_eq!(receipt.content_position_ms, 42_000);
         assert_eq!(engine.snapshot().position_ms, 42_000);
         assert_eq!(engine.snapshot().status, PlaybackStatus::Paused);
-        assert!(inbox.recv_timeout(Duration::from_millis(1), &mut load_gen).is_err());
-        assert_eq!(engine.set_source_paused(&target, false).unwrap(), *original.stamp());
-        let AudioDelivery::RestoredLoad(request) = inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap()
-            else { panic!("bound resume must start its original deferred loader"); };
+        assert!(inbox
+            .recv_timeout(Duration::from_millis(1), &mut load_gen)
+            .is_err());
+        assert_eq!(
+            engine.set_source_paused(&target, false).unwrap(),
+            *original.stamp()
+        );
+        let AudioDelivery::RestoredLoad(request) = inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap()
+        else {
+            panic!("bound resume must start its original deferred loader");
+        };
         assert!(Arc::ptr_eq(request.port.as_ref().unwrap(), &original));
         assert_eq!((request.start_ms, request.autoplay), (42_000, true));
     }
@@ -9328,10 +13260,14 @@ mod command_channel_tests {
         assert!(engine.seek_restored_position(Some(&original), 36_000));
         assert_eq!(engine.release_restored_position(), Some(36_000));
         assert_eq!(engine.release_restored_position(), None);
-        assert!(!engine.seek_restored_position(Some(&original), 50_000),
-            "in-flight quality/device reload must not ACK a decoder-free cue");
-        assert!(engine.begin_source_seek(&target, 50_000).is_err(),
-            "after eager reload begins, seek must use the normal render path");
+        assert!(
+            !engine.seek_restored_position(Some(&original), 50_000),
+            "in-flight quality/device reload must not ACK a decoder-free cue"
+        );
+        assert!(
+            engine.begin_source_seek(&target, 50_000).is_err(),
+            "after eager reload begins, seek must use the normal render path"
+        );
         assert_eq!(engine.snapshot().position_ms, 36_000);
     }
 
@@ -9342,13 +13278,21 @@ mod command_channel_tests {
         let target = plan.target.unwrap();
         engine.send(AudioCmd::Play);
         engine.set_source_paused(&target, true).unwrap();
-        let AudioDelivery::RestoredLoad(request) = inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap()
-            else { panic!("the requested original load must still start"); };
-        assert!(!request.autoplay, "a received older Play must not override a newer bound Pause");
+        let AudioDelivery::RestoredLoad(request) = inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap()
+        else {
+            panic!("the requested original load must still start");
+        };
+        assert!(
+            !request.autoplay,
+            "a received older Play must not override a newer bound Pause"
+        );
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn startup_restore_late_bound_resume_and_seek_receipt_cannot_touch_new_selection_or_remount() {
+    async fn startup_restore_late_bound_resume_and_seek_receipt_cannot_touch_new_selection_or_remount(
+    ) {
         use super::AudioCmd;
         use std::sync::Arc;
         let (engine, inbox, plan, mut load_gen) = restored_startup_fixture().await;
@@ -9360,24 +13304,52 @@ mod command_channel_tests {
         // Pending B rejects public bound controls. A previously captured wake
         // may still arrive behind B and must reject again at the receiver.
         assert!(engine.set_source_paused(&target, false).is_err());
-        engine.tx.send(AudioCmd::ResumeRestored(original.clone())).unwrap();
-        let AudioDelivery::Playback(new_plan) = inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap()
-            else { panic!("new user selection must commit"); };
+        engine
+            .tx
+            .send(AudioCmd::ResumeRestored(original.clone()))
+            .unwrap();
+        let AudioDelivery::Playback(new_plan) = inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap()
+        else {
+            panic!("new user selection must commit");
+        };
         let new_target = reply.try_recv().unwrap().target.unwrap();
         assert_ne!(new_target.generation, target.generation);
-        assert!(seek.try_recv().unwrap().is_err(), "old cue receipt must recheck the original target");
-        assert!(matches!(inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap(), AudioDelivery::Rejected));
+        assert!(
+            seek.try_recv().unwrap().is_err(),
+            "old cue receipt must recheck the original target"
+        );
+        assert!(matches!(
+            inbox
+                .recv_timeout(Duration::from_secs(5), &mut load_gen)
+                .unwrap(),
+            AudioDelivery::Rejected
+        ));
         assert_eq!(engine.snapshot().position_ms, 0);
-        assert!(Arc::ptr_eq(&engine.source_mount(&new_target).unwrap(), new_plan.port.as_ref().unwrap()));
+        assert!(Arc::ptr_eq(
+            &engine.source_mount(&new_target).unwrap(),
+            new_plan.port.as_ref().unwrap()
+        ));
         assert!(!Arc::ptr_eq(new_plan.port.as_ref().unwrap(), &original));
 
         let (engine, inbox, plan, mut load_gen) = restored_startup_fixture().await;
         let target = plan.target.unwrap();
         engine.set_source_paused(&target, false).unwrap();
         let remounted = engine.reserve_source_mount(target.clone()).unwrap();
-        assert!(matches!(inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap(), AudioDelivery::Rejected));
-        assert!(Arc::ptr_eq(&engine.source_mount(&target).unwrap(), &remounted));
-        assert!(inbox.recv_timeout(Duration::from_millis(1), &mut load_gen).is_err());
+        assert!(matches!(
+            inbox
+                .recv_timeout(Duration::from_secs(5), &mut load_gen)
+                .unwrap(),
+            AudioDelivery::Rejected
+        ));
+        assert!(Arc::ptr_eq(
+            &engine.source_mount(&target).unwrap(),
+            &remounted
+        ));
+        assert!(inbox
+            .recv_timeout(Duration::from_millis(1), &mut load_gen)
+            .is_err());
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -9386,8 +13358,12 @@ mod command_channel_tests {
         use crate::provider::types::Quality;
         fn saved() -> super::super::playback_commit::RestoredPlayback {
             super::super::playback_commit::RestoredPlayback {
-                tracks: vec![track("saved-source", "7")], index: 0, position_ms: 8_123,
-                play_mode: PlayMode::Random, volume: 0.25, muted: true,
+                tracks: vec![track("saved-source", "7")],
+                index: 0,
+                position_ms: 8_123,
+                play_mode: PlayMode::Random,
+                volume: 0.25,
+                muted: true,
                 quality: Quality::default(),
             }
         }
@@ -9395,36 +13371,57 @@ mod command_channel_tests {
         let (loaded_tx, loaded_rx) = tokio::sync::oneshot::channel();
         let restoring_engine = engine.clone();
         let restoring = tokio::spawn(async move {
-            restoring_engine.restore_after_load(|| async {
-                let _ = loaded_tx.send(());
-                Ok(Some(saved()))
-            }).await
+            restoring_engine
+                .restore_after_load(|| async {
+                    let _ = loaded_tx.send(());
+                    Ok(Some(saved()))
+                })
+                .await
         });
         loaded_rx.await.unwrap();
         let mut load_gen = 0;
-        let delivery = inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap();
+        let delivery = inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap();
         let restored = restoring.await.unwrap().unwrap();
-        assert!(restored.is_some(), "eligible startup restore returned no accepted snapshot");
+        assert!(
+            restored.is_some(),
+            "eligible startup restore returned no accepted snapshot"
+        );
         assert!(matches!(delivery, AudioDelivery::Playback(_)));
         let restored = restored.unwrap();
-        assert_eq!(restored.source_id.as_ref().map(|id| id.as_str()), Some("saved-source"));
+        assert_eq!(
+            restored.source_id.as_ref().map(|id| id.as_str()),
+            Some("saved-source")
+        );
         assert_eq!(restored.position_ms, 8_123);
-        assert_eq!(restored.status, crate::audio::PlaybackStatus::Paused,
-            "startup must restore a paused session without starting a network load");
+        assert_eq!(
+            restored.status,
+            crate::audio::PlaybackStatus::Paused,
+            "startup must restore a paused session without starting a network load"
+        );
         assert!(restored.error.is_none());
         assert_eq!(restored.play_mode, PlayMode::Random);
         assert_eq!(restored.volume, 0.25);
         assert!(restored.muted);
         assert_eq!(load_gen, 1);
-        let read_only = engine.restore_after_load(|| async {
-            Err("existing track must not invoke the storage loader".to_string())
-        }).await.unwrap();
+        let read_only = engine
+            .restore_after_load(|| async {
+                Err("existing track must not invoke the storage loader".to_string())
+            })
+            .await
+            .unwrap();
         let read_only_payload = serde_json::to_value(read_only.unwrap()).unwrap();
         let mut restored_payload = serde_json::to_value(restored).unwrap();
-        assert!(read_only_payload.get("restoredQueueRevision").is_none(),
-            "reading the existing session must not claim a new startup restore");
+        assert!(
+            read_only_payload.get("restoredQueueRevision").is_none(),
+            "reading the existing session must not claim a new startup restore"
+        );
         assert_eq!(
-            restored_payload.as_object_mut().unwrap().remove("restoredQueueRevision"),
+            restored_payload
+                .as_object_mut()
+                .unwrap()
+                .remove("restoredQueueRevision"),
             Some(serde_json::json!(engine.queue_snapshot().revision())),
             "the startup receipt must identify its committed queue",
         );
@@ -9436,12 +13433,14 @@ mod command_channel_tests {
         let (loaded_tx, loaded_rx) = tokio::sync::oneshot::channel();
         let delayed_engine = held_engine.clone();
         let delayed = tokio::spawn(async move {
-            delayed_engine.restore_after_load(|| async {
-                let _ = entered_tx.send(());
-                release_rx.await.unwrap();
-                let _ = loaded_tx.send(());
-                Ok(Some(saved()))
-            }).await
+            delayed_engine
+                .restore_after_load(|| async {
+                    let _ = entered_tx.send(());
+                    release_rx.await.unwrap();
+                    let _ = loaded_tx.send(());
+                    Ok(Some(saved()))
+                })
+                .await
         });
         entered_rx.await.unwrap();
         let original_b = held_engine.begin_play_intent();
@@ -9449,14 +13448,25 @@ mod command_channel_tests {
         release_tx.send(()).unwrap();
         loaded_rx.await.unwrap();
         let mut held_gen = 0;
-        assert!(matches!(held_inbox.recv_timeout(Duration::from_secs(5), &mut held_gen)
-            .unwrap(), AudioDelivery::Rejected));
+        assert!(matches!(
+            held_inbox
+                .recv_timeout(Duration::from_secs(5), &mut held_gen)
+                .unwrap(),
+            AudioDelivery::Rejected
+        ));
         assert!(delayed.await.unwrap().unwrap().is_none());
-        assert_eq!(serde_json::to_value(held_engine.snapshot()).unwrap(), before);
+        assert_eq!(
+            serde_json::to_value(held_engine.snapshot()).unwrap(),
+            before
+        );
         assert_eq!(held_gen, 0);
         let mut b = held_engine.send_queue(vec![track("new-source", "7")], 0, Some(original_b));
-        assert!(matches!(held_inbox.recv_timeout(Duration::from_secs(5), &mut held_gen)
-            .unwrap(), AudioDelivery::Playback(_)));
+        assert!(matches!(
+            held_inbox
+                .recv_timeout(Duration::from_secs(5), &mut held_gen)
+                .unwrap(),
+            AudioDelivery::Playback(_)
+        ));
         assert_eq!(b.try_recv().unwrap().target.unwrap().generation, original_b);
     }
 
@@ -9467,17 +13477,25 @@ mod command_channel_tests {
         let (filtered_tx, filtered_rx) = tokio::sync::oneshot::channel();
         let engine_a = engine.clone();
         let a_work = tokio::spawn(async move {
-            engine_a.queue_after_filter(
-                vec![track("source-a", "7")], 0, Some(original_a),
-                move |tracks, index| async move {
-                    filtered_tx.send(()).expect("A reached the real sender");
-                    Ok((tracks, index))
-                },
-            ).await
+            engine_a
+                .queue_after_filter(
+                    vec![track("source-a", "7")],
+                    0,
+                    Some(original_a),
+                    move |tracks, index| async move {
+                        filtered_tx.send(()).expect("A reached the real sender");
+                        Ok((tracks, index))
+                    },
+                )
+                .await
         });
-        filtered_rx.await.expect("A has sent its real queue command");
+        filtered_rx
+            .await
+            .expect("A has sent its real queue command");
         let mut load_gen = 0;
-        let a_delivery = inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap();
+        let a_delivery = inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap();
         assert!(matches!(a_delivery, AudioDelivery::Playback(_)));
         assert_eq!(load_gen, 1, "A's semantic commit really happened first");
         let before = serde_json::to_value(engine.snapshot()).unwrap();
@@ -9496,23 +13514,47 @@ mod command_channel_tests {
         let (b_filtered_tx, b_filtered_rx) = tokio::sync::oneshot::channel();
         let engine_b = engine.clone();
         let b_work = tokio::spawn(async move {
-            engine_b.queue_after_filter(
-                vec![track("source-b", "7")], 0, Some(original_b),
-                move |tracks, index| async move {
-                    b_filtered_tx.send(()).expect("B reached the same real sender");
-                    Ok((tracks, index))
-                },
-            ).await
+            engine_b
+                .queue_after_filter(
+                    vec![track("source-b", "7")],
+                    0,
+                    Some(original_b),
+                    move |tracks, index| async move {
+                        b_filtered_tx
+                            .send(())
+                            .expect("B reached the same real sender");
+                        Ok((tracks, index))
+                    },
+                )
+                .await
         });
-        b_filtered_rx.await.expect("B still has its original pending authority");
-        let b_delivery = inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap();
+        b_filtered_rx
+            .await
+            .expect("B still has its original pending authority");
+        let b_delivery = inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap();
         let b_receipt = b_work.await.unwrap().unwrap();
         assert!(b_receipt.applied && matches!(b_delivery, AudioDelivery::Playback(_)));
-        let b_target = b_receipt.target.expect("accepted B retains its own ACK target");
-        assert_eq!((b_target.generation, b_target.platform.as_str(), b_target.id.as_str()),
-            (original_b, "source-b", "7"));
-        assert_eq!(load_gen, 2, "the ACK check cannot consume B before its semantic commit");
-        assert!(!engine.abandon_play_intent(original_b), "B survives its caller's finally");
+        let b_target = b_receipt
+            .target
+            .expect("accepted B retains its own ACK target");
+        assert_eq!(
+            (
+                b_target.generation,
+                b_target.platform.as_str(),
+                b_target.id.as_str()
+            ),
+            (original_b, "source-b", "7")
+        );
+        assert_eq!(
+            load_gen, 2,
+            "the ACK check cannot consume B before its semantic commit"
+        );
+        assert!(
+            !engine.abandon_play_intent(original_b),
+            "B survives its caller's finally"
+        );
     }
 
     #[test]
@@ -9524,8 +13566,12 @@ mod command_channel_tests {
         let original_b = engine.begin_play_intent();
         let before = serde_json::to_value(engine.snapshot()).unwrap();
         let mut load_gen = 0;
-        let a_delivery = inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap();
-        let a_receipt = a_reply.try_recv().expect("the production receiver replied to A");
+        let a_delivery = inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap();
+        let a_receipt = a_reply
+            .try_recv()
+            .expect("the production receiver replied to A");
         assert!(
             !a_receipt.applied && matches!(a_delivery, AudioDelivery::Rejected)
                 && engine.queue_snapshot().is_empty()
@@ -9537,17 +13583,38 @@ mod command_channel_tests {
 
         // The rejected old message must not consume B; identical bare ids are different sources.
         let mut b_reply = engine.send_queue(vec![track("source-b", "7")], 0, Some(original_b));
-        let b_delivery = inbox.recv_timeout(Duration::from_secs(5), &mut load_gen).unwrap();
-        let b_receipt = b_reply.try_recv().expect("B got its own production receipt");
+        let b_delivery = inbox
+            .recv_timeout(Duration::from_secs(5), &mut load_gen)
+            .unwrap();
+        let b_receipt = b_reply
+            .try_recv()
+            .expect("B got its own production receipt");
         assert!(b_receipt.applied && matches!(b_delivery, AudioDelivery::Playback(_)));
         let target = b_receipt.target.expect("B's logical accepted target");
-        assert_eq!((target.generation, target.platform.as_str(), target.id.as_str()),
-            (original_b, "source-b", "7"));
+        assert_eq!(
+            (
+                target.generation,
+                target.platform.as_str(),
+                target.id.as_str()
+            ),
+            (original_b, "source-b", "7")
+        );
         let queue = engine.queue_snapshot();
-        let current = queue.current().expect("B committed the actual shared queue");
-        assert_eq!((current.platform.as_str(), current.id.as_str()), ("source-b", "7"));
-        assert_eq!(load_gen, 1, "only accepted B allocates a real load generation");
-        assert!(!engine.abandon_play_intent(original_b), "finally cannot revoke accepted B");
+        let current = queue
+            .current()
+            .expect("B committed the actual shared queue");
+        assert_eq!(
+            (current.platform.as_str(), current.id.as_str()),
+            ("source-b", "7")
+        );
+        assert_eq!(
+            load_gen, 1,
+            "only accepted B allocates a real load generation"
+        );
+        assert!(
+            !engine.abandon_play_intent(original_b),
+            "finally cannot revoke accepted B"
+        );
     }
 }
 
@@ -9578,35 +13645,59 @@ mod preload_gate_tests {
     #[test]
     fn each_condition_blocks_with_its_own_reason() {
         assert_eq!(
-            preload_block(PreloadFacts { gapless: false, ..facts() }),
+            preload_block(PreloadFacts {
+                gapless: false,
+                ..facts()
+            }),
             Some("gapless-off")
         );
         assert_eq!(
-            preload_block(PreloadFacts { sleep_after_track: true, ..facts() }),
+            preload_block(PreloadFacts {
+                sleep_after_track: true,
+                ..facts()
+            }),
             Some("sleep-after-track")
         );
         assert_eq!(
-            preload_block(PreloadFacts { auto_next: false, ..facts() }),
+            preload_block(PreloadFacts {
+                auto_next: false,
+                ..facts()
+            }),
             Some("auto-next-off")
         );
         assert_eq!(
-            preload_block(PreloadFacts { has_slot: true, ..facts() }),
+            preload_block(PreloadFacts {
+                has_slot: true,
+                ..facts()
+            }),
             Some("already-preloading")
         );
         assert_eq!(
-            preload_block(PreloadFacts { pausing: true, ..facts() }),
+            preload_block(PreloadFacts {
+                pausing: true,
+                ..facts()
+            }),
             Some("pausing")
         );
         assert_eq!(
-            preload_block(PreloadFacts { playing: false, ..facts() }),
+            preload_block(PreloadFacts {
+                playing: false,
+                ..facts()
+            }),
             Some("not-playing")
         );
         assert_eq!(
-            preload_block(PreloadFacts { has_progress: false, ..facts() }),
+            preload_block(PreloadFacts {
+                has_progress: false,
+                ..facts()
+            }),
             Some("not-mounted")
         );
         assert_eq!(
-            preload_block(PreloadFacts { retries_left: false, ..facts() }),
+            preload_block(PreloadFacts {
+                retries_left: false,
+                ..facts()
+            }),
             Some("retry-exhausted")
         );
     }
@@ -9615,7 +13706,10 @@ mod preload_gate_tests {
     /// 预取会白占带宽，且取来的地址可能等不到用就过期了。
     #[test]
     fn loaded_but_paused_does_not_preload() {
-        let paused = PreloadFacts { playing: false, ..facts() };
+        let paused = PreloadFacts {
+            playing: false,
+            ..facts()
+        };
         assert_eq!(preload_block(paused), Some("not-playing"));
     }
 
@@ -9623,10 +13717,16 @@ mod preload_gate_tests {
     /// 免得每 25ms 反复拉一次注定失败的流。
     #[test]
     fn retry_budget_is_the_last_gate() {
-        let exhausted = PreloadFacts { retries_left: false, ..facts() };
+        let exhausted = PreloadFacts {
+            retries_left: false,
+            ..facts()
+        };
         assert_eq!(preload_block(exhausted), Some("retry-exhausted"));
         // 额度还在就继续试 —— 失败一次不等于放弃这一首的预热
-        let ready = PreloadFacts { retries_left: true, ..facts() };
+        let ready = PreloadFacts {
+            retries_left: true,
+            ..facts()
+        };
         assert_eq!(preload_block(ready), None);
     }
 }

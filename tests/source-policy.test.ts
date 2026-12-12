@@ -2,7 +2,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Track } from "@/types";
 import {
-  defaultSourcePolicy, movePolicySource, policyOrder, policySourceEnabled, togglePolicySource,
+  defaultSourcePolicy, movePolicySource, parseSourcePolicy, policyOrder, policySourceEnabled,
+  reconcilePolicySourceCatalog, togglePolicySource,
 } from "@/lib/source-policy-model";
 
 const host = vi.hoisted(() => ({
@@ -102,6 +103,79 @@ describe("device platform settings at the storage, facade and registry boundarie
     expect(policySourceEnabled({ ...disabled, enabled: [] }, "podcast")).toBe(true);
   });
 
+  it("enables a first-seen platform once while retaining legacy disabled and absent IDs", () => {
+    const catalog = ["wyy", "qq", "kw", "bodian"];
+    const legacy = parseSourcePolicy(JSON.stringify({
+      version: 1, enabled: ["qq", "absent"], order: ["kw", "qq", "wyy", "absent"],
+    }));
+    const migrated = reconcilePolicySourceCatalog(legacy, catalog)!;
+    expect(migrated.enabled).toEqual(["qq", "absent", "bodian"]);
+    expect(migrated.known).toEqual(["qq", "absent", "kw", "wyy", "bodian"]);
+    expect(reconcilePolicySourceCatalog(migrated, catalog)).toBeNull();
+    const disabled = togglePolicySource(migrated, catalog, "bodian");
+    const restored = parseSourcePolicy(JSON.stringify(disabled));
+    expect(reconcilePolicySourceCatalog(restored, ["qq", "bodian"])).toBeNull();
+    expect(policySourceEnabled(restored, "bodian")).toBe(false);
+    expect(policySourceEnabled(restored, "wyy")).toBe(false);
+  });
+
+  it("keeps untouched defaults and explicit all-off distinct when the catalog grows", () => {
+    expect(reconcilePolicySourceCatalog(defaultSourcePolicy(), ["qq", "bodian"])).toBeNull();
+    const allOff = reconcilePolicySourceCatalog({
+      version: 1, enabled: [], order: ["qq"], known: ["qq"],
+    }, ["qq", "bodian"])!;
+    expect(allOff.enabled).toEqual([]);
+    expect(allOff.known).toEqual(["qq", "bodian"]);
+    expect(reconcilePolicySourceCatalog(allOff, ["qq", "bodian"])).toBeNull();
+  });
+
+  it("persists first-seen enablement through the registry and honors a later manual disable", async () => {
+    host.stored = JSON.stringify({ version: 1, enabled: ["qq"], order: ["wyy", "qq", "kw"] });
+    host.catalog.push("bodian");
+    const policy = await import("@/lib/source-policy");
+    const { useSourceRegistryStore } = await import("@/stores/sourceRegistry");
+    await useSourceRegistryStore.getState().ensure();
+    expect(useSourceRegistryStore.getState().sources.map(source => source.id)).toEqual(["qq", "bodian"]);
+    expect(JSON.parse(host.stored!).known).toContain("bodian");
+    expect(host.calls.filter(call => call.name === "source_policy_set")).toHaveLength(1);
+    await useSourceRegistryStore.getState().refresh();
+    expect(host.calls.filter(call => call.name === "source_policy_set")).toHaveLength(1);
+    await policy.saveSourcePolicy(togglePolicySource(policy.sourcePolicySnapshot(), host.catalog, "bodian"));
+    await useSourceRegistryStore.getState().refresh();
+    expect(useSourceRegistryStore.getState().sources.map(source => source.id)).toEqual(["qq"]);
+    expect(JSON.parse(host.stored!).enabled).toEqual(["qq"]);
+  });
+
+  it("does not overwrite corrupt settings or claim a failed automatic write succeeded", async () => {
+    host.stored = "{bad";
+    const policy = await import("@/lib/source-policy");
+    const { useSourceRegistryStore } = await import("@/stores/sourceRegistry");
+    await useSourceRegistryStore.getState().ensure();
+    expect(host.stored).toBe("{bad");
+    expect(policy.sourcePolicyError()).toContain("无法读取");
+    expect(host.calls.some(call => call.name === "source_policy_set")).toBe(false);
+    await policy.saveSourcePolicy({ version: 1, enabled: ["qq"], order: host.catalog });
+    const saved = host.stored;
+    host.failWrite = true;
+    host.catalog.push("bodian");
+    await useSourceRegistryStore.getState().refresh();
+    expect(useSourceRegistryStore.getState().catalog.map(source => source.id)).toContain("bodian");
+    expect(policy.sourceEnabled("bodian")).toBe(false);
+    expect(host.stored).toBe(saved);
+  });
+
+  it("reconciles against queued user changes instead of reviving sources after all-off", async () => {
+    host.stored = JSON.stringify({ version: 1, enabled: ["qq"], order: ["qq"] });
+    const policy = await import("@/lib/source-policy");
+    await policy.readSourcePolicy();
+    const saving = policy.saveSourcePolicy({ version: 1, enabled: [], order: ["qq"] });
+    const reconciling = policy.reconcileSourcePolicyCatalog(["qq", "bodian"]);
+    await Promise.all([saving, reconciling]);
+    expect(policy.sourcePolicySnapshot().enabled).toEqual([]);
+    expect(JSON.parse(host.stored!).enabled).toEqual([]);
+    expect(JSON.parse(host.stored!).known).toContain("bodian");
+  });
+
   it("does not advertise a failed durable write and exposes copies of saved preferences", async () => {
     const policy = await import("@/lib/source-policy");
     await policy.readSourcePolicy();
@@ -131,7 +205,7 @@ describe("device platform settings at the storage, facade and registry boundarie
   });
 
   it("a failed settings read blocks requests without overwriting the selected source, then recovers on retry", async () => {
-    host.stored = JSON.stringify({ version: 1, enabled: ["qq"], order: ["qq"] });
+    host.stored = JSON.stringify({ version: 1, enabled: ["qq"], order: ["qq", "wyy", "kw"] });
     host.active = "qq";
     host.failRead = true;
     const policy = await import("@/lib/source-policy");

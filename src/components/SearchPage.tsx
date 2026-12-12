@@ -498,7 +498,7 @@ export function SearchPage(): React.JSX.Element {
             </button>
           )}
           {suggestionsVisible && (
-            <div id={suggestionsId} role="listbox" aria-label={tr("tools.search.suggestions")} className="qt-popup-scroll absolute inset-x-0 top-full z-20 mt-2 rounded-xl border border-border bg-popover py-1 text-popover-foreground shadow-raised">
+            <div id={suggestionsId} role="listbox" aria-label={tr("tools.search.suggestions")} className="qt-dropdown-scroll absolute inset-x-0 top-full z-20 mt-2 rounded-xl border border-border bg-popover py-1 text-popover-foreground shadow-raised">
               {suggestions.map((w, index) => (
                 <button
                   key={w}

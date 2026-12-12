@@ -1,5 +1,5 @@
 /* 布局与背景分开：只有播放页覆盖配色，离开后恢复应用主题。 */
-[data-playing-background]:where(:not([data-playing-background="theme"])) {
+.qt-playing-dark {
   --background: #14151f;
   --foreground: #f5f0ed;
   --card: var(--secondary);
@@ -19,9 +19,8 @@
   --lyric-highlight: #f5f0ed;
   --lyric-inactive: #aaa6b5;
   color-scheme: dark;
-  background: var(--background);
 }
-[data-playing-background="burgundy"] {
+.qt-playing-dark[data-playing-background="burgundy"] {
   --background: #210e15;
   --foreground: #fae9e9;
   --muted-foreground: #cba9b0;
@@ -39,24 +38,24 @@
   --playing-cover-accent: #a03047;
   background: linear-gradient(165deg, #54212e 0%, #310e18 55%, var(--background) 100%);
 }
-[data-playing-background="midnight"] {
+.qt-playing-dark[data-playing-background="midnight"] {
   --background: #101725;
   --playing-cover-accent: #426898;
   --primary: #c3d8f3;
   --ring: #c3d8f3;
   background: radial-gradient(ellipse at 50% 5%, #2d3e5c, #152031 55%, var(--background));
 }
-[data-playing-background="forest"] {
+.qt-playing-dark[data-playing-background="forest"] {
   --background: #101f1c;
   --playing-cover-accent: #507b6a;
   --primary: #c5ddcc;
   --ring: #c5ddcc;
   background: radial-gradient(ellipse at 10% 15%, #335247, #192e27 55%, var(--background));
 }
-[data-playing-background="cover"] {
+.qt-playing-dark[data-playing-background="cover"] {
   background: linear-gradient(145deg, color-mix(in srgb, var(--playing-cover-accent, #6d769a) 45%, #191a25), var(--background));
 }
-[data-playing-background="image"] { --playing-cover-accent: #77758f; }
+.qt-playing-dark[data-playing-background="image"] { --playing-cover-accent: #77758f; }
 .qt-playing-backdrop {
   pointer-events: none;
   position: absolute;
@@ -80,7 +79,7 @@
 .qt-playing-backdrop-shade {
   background: linear-gradient(180deg, rgb(8 10 18 / 74%), rgb(8 10 18 / 72%) 50%, var(--background));
 }
-[data-playing-background="cover"] .qt-playing-backdrop-shade {
+.qt-playing-dark[data-playing-background="cover"] .qt-playing-backdrop-shade {
   background: linear-gradient(180deg, rgb(8 10 18 / 65%), rgb(8 10 18 / 60%) 50%, var(--background));
 }
 
@@ -108,11 +107,11 @@
   overflow-y: auto;
   padding: clamp(2rem, 8vh, 5.5rem) 9% 2rem;
   scrollbar-width: thin;
+  font-size: clamp(2rem, calc(5.8vw * var(--rhythm-font-scale)), 8rem);
+  font-size: clamp(2rem, calc(6.4cqw * var(--rhythm-font-scale)), 8rem);
 }
 .qt-rhythm-line {
   max-width: 19em;
-  font-size: clamp(2rem, calc(5.8vw * var(--rhythm-font-scale)), 8rem);
-  font-size: clamp(2rem, calc(6.4cqw * var(--rhythm-font-scale)), 8rem);
   font-weight: 700;
   line-height: 1.65;
   letter-spacing: 0.03em;
@@ -131,11 +130,7 @@
 .qt-rhythm-interlude { color: var(--muted-foreground); letter-spacing: 0.4em; }
 .qt-rhythm-romanization, .qt-rhythm-translation {
   max-width: 65ch;
-  margin-top: 1.25rem;
-  font-size: clamp(0.875rem, 1.6vw, 1.375rem);
-  line-height: 1.8;
   color: var(--muted-foreground);
-  overflow-wrap: anywhere;
 }
 .qt-rhythm-next {
   display: flex;
@@ -234,7 +229,12 @@
   transition: color var(--motion-fast);
 }
 .qt-focus-neighbor button:hover { color: var(--foreground); }
-.qt-focus-current { min-height: 0; overflow-y: auto; scrollbar-width: none; }
+.qt-focus-current {
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: none;
+  font-size: clamp(1.5rem, calc(var(--focus-font-size) * 2.4), 5rem);
+}
 .qt-focus-current::-webkit-scrollbar { display: none; }
 .qt-focus-seek { width: 100%; color: inherit; font: inherit; text-align: inherit; }
 .qt-focus-resume {
@@ -254,7 +254,6 @@
 }
 .qt-focus-resume:hover { color: var(--foreground); }
 .qt-focus-text {
-  font-size: clamp(1.5rem, calc(var(--focus-font-size) * 2.4), 5rem);
   font-weight: 600;
   line-height: 1.65;
   letter-spacing: 0.035em;
@@ -263,9 +262,17 @@
   text-wrap: balance;
   color: var(--lyric-highlight);
 }
-.qt-focus-lyrics[data-variant="gallery"] .qt-focus-text { font-size: clamp(1.375rem, calc(var(--focus-font-size) * 1.7), 4rem); }
+.qt-focus-lyrics[data-variant="gallery"] .qt-focus-current { font-size: clamp(1.375rem, calc(var(--focus-font-size) * 1.7), 4rem); }
 .qt-focus-text[data-waiting="true"] { color: var(--muted-foreground); }
-.qt-focus-translation, .qt-focus-romanization { margin-top: 0.75rem; font-size: clamp(0.875rem, var(--focus-font-size), 1.5rem); line-height: 1.75; overflow-wrap: anywhere; }
+.qt-focus-translation, .qt-focus-romanization, .qt-rhythm-translation, .qt-rhythm-romanization {
+  margin-top: 0.4em;
+  font-size: clamp(0.875rem, 0.5em, 1.5rem);
+  font-weight: 400;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.qt-focus-romanization, .qt-rhythm-romanization { font-size: clamp(0.8125rem, 0.46em, 1.375rem); }
+.qt-focus-romanization + .qt-focus-translation, .qt-rhythm-romanization + .qt-rhythm-translation { margin-top: 0.2em; }
 .qt-focus-romanization { color: var(--muted-foreground); }
 
 /* 静态缩略图直接描述四种布局；菜单中不运行动画。 */
@@ -335,8 +342,9 @@
   .qt-rhythm-next { min-height: 2.5rem; padding-bottom: 0.5rem; }
   .qt-style-preview { height: 3.25rem; }
   .qt-focus-lyrics { padding-top: 0.75rem; padding-bottom: 1rem; gap: 0.75rem; }
-  .qt-focus-text { font-size: clamp(1.375rem, calc(var(--focus-font-size) * 1.7), 3.25rem); line-height: 1.5; }
-  .qt-focus-lyrics[data-variant="gallery"] .qt-focus-text { font-size: clamp(1.25rem, calc(var(--focus-font-size) * 1.45), 3rem); }
+  .qt-focus-current { font-size: clamp(1.375rem, calc(var(--focus-font-size) * 1.7), 3.25rem); }
+  .qt-focus-text { line-height: 1.5; }
+  .qt-focus-lyrics[data-variant="gallery"] .qt-focus-current { font-size: clamp(1.25rem, calc(var(--focus-font-size) * 1.45), 3rem); }
   .qt-gallery-cover { padding-top: 3.75rem; padding-bottom: 1rem; }
 }
 @media (prefers-reduced-motion: reduce) {

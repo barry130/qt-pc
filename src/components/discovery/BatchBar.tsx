@@ -1,12 +1,14 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   Check,
   Download,
   Heart,
+  ListPlus,
   Plus,
   X,
 } from "lucide-react";
-import { cn, errMsg } from "@/lib/utils";
+import { useT } from "@/lib/i18n";
+import { cn, errMsg, scrollSelectedIntoDropdown } from "@/lib/utils";
 import { buildCollectChoiceAsync, type CollectChoicePlan } from "@/lib/collect-choice";
 import { applyCollectChoice } from "@/lib/apply-collect-choice";
 import { CollectChoice } from "@/components/mine/CollectChoice";
@@ -96,7 +98,8 @@ export function BatchBar(props: {
   /** 取址并发上限：见文件头注释（放开会被音源当爬虫） */
   const DOWNLOAD_CONCURRENCY = 3;
 
-  const [busy, setBusy] = useState<"download" | null>(null);
+  const tr = useT();
+  const [busy, setBusy] = useState<"download" | "queue" | null>(null);
   /** 批量下载进度文案（「3/50」），只在这段时间顶替「已选 N 首」 */
   const [progress, setProgress] = useState("");
   const [menuOpen, setMenuOpen] = useState(false);
@@ -220,6 +223,15 @@ export function BatchBar(props: {
     Promise.resolve({}),
   );
   recomputeRef.current = () => computeMembers(items);
+  const playlistListRef = useRef<HTMLDivElement | null>(null);
+  const scrolledOnceRef = useRef(false);
+
+  useLayoutEffect(() => {
+    if (!menuOpen || membersLoading || pending || scrolledOnceRef.current || items.length === 0) return;
+    if (!playlistListRef.current) return;
+    scrollSelectedIntoDropdown(playlistListRef.current);
+    scrolledOnceRef.current = true;
+  }, [menuOpen, membersLoading, pending, items, members]);
 
   const openMenu = async (): Promise<void> => {
     if (menuOpen) {
@@ -227,6 +239,7 @@ export function BatchBar(props: {
       return;
     }
     const version = ++scopeVersion.current;
+    scrolledOnceRef.current = false;
     setMenuOpen(true);
     setMenuError(null);
     setPending(null);
@@ -332,6 +345,24 @@ export function BatchBar(props: {
     } finally {
       setBusy(null);
       setProgress("");
+    }
+  };
+
+  /**
+   * 把勾选的曲目追加到播放列表末尾（不打断当前播放）。
+   * 本地曲目也能入队 —— 与行内「加入播放队列」同一条路径。
+   */
+  const appendToQueue = async (): Promise<void> => {
+    if (busy !== null || count === 0) return;
+    setBusy("queue");
+    onError?.(null);
+    try {
+      await ipc.queueAppend(targets);
+      report(tr("queueAction.addedToast", { count: targets.length }));
+    } catch (err) {
+      onError?.(tr("queueAction.addFailedToast", { error: errMsg(err) }));
+    } finally {
+      setBusy(null);
     }
   };
 
@@ -531,6 +562,23 @@ export function BatchBar(props: {
       )}
 
       <IconButton
+        label={
+          busy === "queue"
+            ? tr("queueAction.adding")
+            : count > 0
+              ? tr("queueAction.addSelectedCount", { count })
+              : tr("queueAction.addSelected")
+        }
+        variant="outline"
+        size="lg"
+        hover="secondary"
+        disabled={busy !== null || count === 0}
+        onClick={() => void appendToQueue()}
+      >
+        {busy === "queue" ? <Spinner size="sm" /> : <ListPlus />}
+      </IconButton>
+
+      <IconButton
         label={busy === "download" ? "下载中…" : `批量下载${count > 0 ? `（${count}）` : ""}`}
         variant="outline"
         size="lg"
@@ -579,7 +627,7 @@ export function BatchBar(props: {
             <div className="px-2 py-1 text-xs text-muted-foreground">
               {pending ? `歌单：${pending.playlist.name}` : membersLoading ? "读取歌单…" : `收藏 / 取消收藏 ${count} 首`}
             </div>
-            {!pending ? <div className="max-h-56 overflow-y-auto">
+            {!pending ? <div ref={playlistListRef} className="qt-dropdown-scroll">
               {items.length === 0 ? (
                 <div className="px-2 py-2 text-xs text-muted-foreground">
                   还没有本地歌单，下面新建一个
@@ -593,6 +641,7 @@ export function BatchBar(props: {
                     <button
                       key={p.pid}
                       type="button"
+                      data-selected={all || have > 0 ? "true" : undefined}
                       disabled={menuBusy || membersLoading || pending !== null}
                       // 全在里面 → 这一下是取消收藏；否则只加缺的那些
                       title={

@@ -20,10 +20,6 @@ import { getSetting, setSetting } from "@/services/ipc";
  * 与 `stores/appearance.ts` 同一条约定：外观类偏好唯一持久化位置是 settings 表，
  * 避免内存/库两份状态对不上。**也不写 html 的 font-size**（那是外观的
  * `fontScale`，全局缩放），这里只影响歌词块。
- *
- * ## 比例
- * 非高亮行 = 高亮的 0.8、译文 0.7、罗马音 0.6 —— 与改造前 20/16/14/12 的
- * 实际比例一致，调大调小只等比缩放，不会把译文撑得比正文还大。
  */
 export const LYRIC_FONT_SIZE_KEY = "lyric.fontSize";
 /** 默认 20px = 原 `text-xl`，保持改造前后的默认观感一致 */
@@ -35,8 +31,11 @@ export const LYRIC_FONT_SIZE_STEP = 2;
 
 export const LYRIC_ACTIVE_RATIO = 1;
 export const LYRIC_INACTIVE_RATIO = 0.8;
-export const LYRIC_TRANSLATION_RATIO = 0.7;
-export const LYRIC_ROMANIZATION_RATIO = 0.6;
+
+export function companionLyricSize(mainPx: number, kind: "translation" | "romanization"): number {
+  const ratio = kind === "translation" ? 0.7 : 0.65;
+  return Math.min(mainPx * 0.78, Math.max(11, mainPx * ratio));
+}
 
 export interface LyricFontSize {
   /** 当前字号（px）；未读到时是默认值 */

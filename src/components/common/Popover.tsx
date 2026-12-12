@@ -1,6 +1,7 @@
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { useDismissOnOutside } from "@/hooks/useDismissOnOutside";
+import { scrollSelectedIntoDropdown } from "@/lib/utils";
 
 /** 触发元素的渲染参数：open 挂到 aria-expanded，toggle 挂到 onClick */
 export interface PopoverTriggerState {
@@ -47,6 +48,14 @@ export function Popover(props: PopoverProps): React.JSX.Element {
   };
   const boxRef = useRef<HTMLDivElement | null>(null);
   useDismissOnOutside(boxRef, open, () => setOpen(false));
+
+  useLayoutEffect(() => {
+    if (!open || !boxRef.current) return;
+    const panels = boxRef.current.querySelectorAll<HTMLElement>(".qt-dropdown-scroll");
+    for (const panel of panels) {
+      scrollSelectedIntoDropdown(panel);
+    }
+  }, [open]);
 
   return (
     <div ref={boxRef} data-qt-popover className={props.className ?? "relative"}>

@@ -1,6 +1,8 @@
-import { useEffect } from "react";
+import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import { useAppearanceStore } from "@/stores/appearance";
 import { SURFACE_TOKEN_KEYS, getSkin, hexToRgb, isLightColor, surfaceTokens } from "@/lib/skins";
+import { getCoverPalette, subscribeCoverPalette } from "@/hooks/useCoverColor";
+import { flushThemeSurfaceSwitch } from "@/lib/theme-switch";
 import {
   isCustomFontLoaded,
   loadCustomFontFace,
@@ -10,14 +12,13 @@ import {
   subscribeCustomFontState,
   unloadCustomFontFace,
 } from "@/lib/fonts";
-import type { AppearancePreference } from "@/types";
 
 /**
  * 外观偏好应用（DESIGN §9.2 / R7）：
  * - mode → html 上的 .dark 类；system 模式挂 matchMedia 监听实时跟随
  * - skinId → 根据皮肤定义设置 --primary / --ring / --background / --sidebar / --sidebar-primary
  * - customColor → skinId="custom" 时覆盖主色
- * - followCoverColor → --primary 优先使用 --cover-primary（由 useCoverColor 设置）
+ * - followCoverColor → 优先使用 useCoverColor 派生的封面主题色板覆盖主色、底色、侧栏与表面层级
  * - bgImage → 设置 --bg-image CSS 变量，并把标题栏/侧栏底色派生为半透明的 --sidebar-surface，
  *   同时把页头渐隐的收尾色 --page-fade 放宽到 ~80% 不透明
  * - fontScale → html font-size（rem 基准，0.85–1.25）
@@ -39,33 +40,15 @@ const SIDEBAR_BG_ALPHA = 35;
  */
 const PAGE_FADE_ALPHA = 80;
 
-/**
- * 非跟随封面时按皮肤主色明度设置 --primary-foreground（亮主色配深色前景）。
- * useCoverColor 离开跟随态时也用它交还前景色管理权 —— 两处必须同一口径，
- * 否则将来改这里会漏掉离开跟随态的恢复路径。
- */
-export function applySkinPrimaryForeground(preference: AppearancePreference): void {
-  if (preference.uiTheme === "codex") {
-    document.documentElement.style.setProperty("--primary-foreground", "var(--background)");
-    return;
-  }
-  const skin = getSkin(preference.skinId, preference.customColor);
-  const isDark =
-    preference.mode === "dark" ||
-    (preference.mode === "system" &&
-      window.matchMedia("(prefers-color-scheme: dark)").matches);
-  const skinPrimary = isDark ? skin.primaryDark : skin.primaryLight;
-  const rgb = hexToRgb(skinPrimary);
-  document.documentElement.style.setProperty(
-    "--primary-foreground",
-    rgb && isLightColor(rgb[0], rgb[1], rgb[2]) ? "#1a1a1a" : "#ffffff",
-  );
-}
-
 export function useAppearanceEffect(): void {
   const preference = useAppearanceStore((s) => s.preference);
   const load = useAppearanceStore((s) => s.load);
   const loaded = useAppearanceStore((s) => s.loaded);
+  const coverPalette = useSyncExternalStore(
+    subscribeCoverPalette,
+    getCoverPalette,
+    getCoverPalette,
+  );
   const {
     uiTheme,
     mode,
@@ -84,12 +67,15 @@ export function useAppearanceEffect(): void {
     if (!loaded) void load();
   }, [loaded, load]);
 
+  const previousSurfaceRef = useRef<{ isDark: boolean; codex: boolean } | null>(null);
+
   // 亮暗模式 + 皮肤配色
-  useEffect(() => {
+  useLayoutEffect(() => {
     const root = document.documentElement;
     const skin = getSkin(skinId, customColor);
     const codex = uiTheme === "codex";
     const coverTintEnabled = !codex && followCoverColor;
+    const activeCoverPalette = coverTintEnabled ? coverPalette : null;
     const hasWallpaper = !codex && bgImage.length > 0;
 
     const apply = (): void => {
@@ -98,68 +84,72 @@ export function useAppearanceEffect(): void {
         (mode === "system" &&
           window.matchMedia("(prefers-color-scheme: dark)").matches);
       root.classList.toggle("dark", isDark);
+      root.style.colorScheme = isDark ? "dark" : "light";
       root.dataset.uiTheme = codex ? "codex" : "default";
 
-      const skinPrimary = isDark ? skin.primaryDark : skin.primaryLight;
-      const skinBg = codex
+      const paletteSource = activeCoverPalette ?? skin;
+      const activePrimary = isDark ? paletteSource.primaryDark : paletteSource.primaryLight;
+      const activeBg = codex
         ? "var(--codex-background)"
-        : isDark ? skin.bgDark : skin.bgLight;
-      const skinSidebar = codex
+        : isDark ? paletteSource.bgDark : paletteSource.bgLight;
+      const activeSidebar = codex
         ? "var(--codex-sidebar)"
-        : isDark ? skin.sidebarDark : skin.sidebarLight;
-      const primary = codex
-        ? "var(--foreground)"
-        : coverTintEnabled ? `var(--cover-primary, ${skinPrimary})` : skinPrimary;
+        : isDark ? paletteSource.sidebarDark : paletteSource.sidebarLight;
+      const primary = codex ? "var(--foreground)" : activePrimary;
+      if (activeCoverPalette !== null) {
+        root.style.setProperty("--cover-primary", activePrimary);
+      } else {
+        root.style.removeProperty("--cover-primary");
+      }
       root.style.setProperty("--primary", primary);
       root.style.setProperty("--ring", primary);
-      root.style.setProperty("--background", skinBg);
+      root.style.setProperty("--background", activeBg);
       // 表面层级（卡片 / 弹层 / 次级 / 描边…）跟随皮肤底色派生，让暖色、冷色皮肤的
       // 卡片与底色同族。Codex 有自己写死的一套中性令牌，这里必须让出（移除内联值），
       // 否则内联样式会盖过 :root[data-ui-theme="codex"] 里的定义。
       const surfaces = codex
         ? null
-        : surfaceTokens(skinBg, skinSidebar, isDark);
+        : surfaceTokens(activeBg, activeSidebar, isDark);
       for (const key of SURFACE_TOKEN_KEYS) {
         if (surfaces) root.style.setProperty(key, surfaces[key]);
         else root.style.removeProperty(key);
       }
-      // --sidebar-base 始终是皮肤底色（不含封面色），作为 --sidebar 混合的基准。
-      // 跟随封面时让侧栏底色也被封面色轻染：基准色是 CSS 变量而非 JS 计算值，
-      // 所以深浅模式切换或换肤后 mix 会自动重算，不用等下一次切歌。
-      // 注意：--sidebar 在此可能是 color-mix() 表达式，消费方不要再叠透明度修饰符
-      // （Tailwind 的 bg-sidebar/60 会再包一层 color-mix）；需要半透明用 --sidebar-surface。
-      root.style.setProperty("--sidebar-base", skinSidebar);
-      const sidebarColor = coverTintEnabled
-        ? `color-mix(in srgb, var(--cover-primary, var(--sidebar-base)) 6%, var(--sidebar-base))`
-        : skinSidebar;
-      root.style.setProperty("--sidebar", sidebarColor);
+      root.style.setProperty("--sidebar-base", activeSidebar);
+      root.style.setProperty("--sidebar", activeSidebar);
       // 标题栏 / 侧边栏的底色（消费方统一用 bg-[color:var(--sidebar-surface)]）。
       // 设了背景图时必须半透明：这两块原先是不透明底色，会把最底层那张壁纸整块挡住，
       // 于是壁纸只铺在内容区。无背景图时与 --sidebar 完全相同，外观零变化。
       root.style.setProperty(
         "--sidebar-surface",
         hasWallpaper
-          ? `color-mix(in srgb, ${sidebarColor} ${SIDEBAR_BG_ALPHA}%, transparent)`
-          : sidebarColor,
+          ? `color-mix(in srgb, ${activeSidebar} ${SIDEBAR_BG_ALPHA}%, transparent)`
+          : activeSidebar,
       );
       // 页头 hero 渐隐的收尾色（--page-fade）。无背景图时等同 --background，
       // 有背景图时留 20% 缝隙让壁纸连过页头 —— 与 --sidebar-surface 同一套思路。
       root.style.setProperty(
         "--page-fade",
         hasWallpaper
-          ? `color-mix(in srgb, ${skinBg} ${PAGE_FADE_ALPHA}%, transparent)`
-          : skinBg,
+          ? `color-mix(in srgb, ${activeBg} ${PAGE_FADE_ALPHA}%, transparent)`
+          : activeBg,
       );
       root.style.setProperty("--sidebar-primary", primary);
-      root.style.setProperty("--sidebar-primary-foreground", codex ? "var(--background)" : "#ffffff");
-
-      // 封面取色模式下由 useCoverColor 管理前景色，此处不覆盖。
-      // 皮肤主色同样要按明度翻转前景色：森林 #4ade80 / 暖阳 #fb923c / 深海 #38bdf8 /
-      // 樱花 #f472b6 这些亮主色配白字只有 1.7~2.3:1，主色实心按钮上的图标文字会糊掉，
-      // 也让「已开启」态失去对比。解析不出十六进制（非常规自定义色）时回退白字。
-      if (!coverTintEnabled || !root.style.getPropertyValue("--cover-primary")) {
-        applySkinPrimaryForeground(preference);
+      const primaryRgb = codex ? null : hexToRgb(activePrimary);
+      const primaryForeground = codex
+        ? "var(--background)"
+        : primaryRgb && isLightColor(primaryRgb[0], primaryRgb[1], primaryRgb[2])
+          ? "#1a1a1a"
+          : "#ffffff";
+      root.style.setProperty("--primary-foreground", primaryForeground);
+      root.style.setProperty("--sidebar-primary-foreground", primaryForeground);
+      const previousSurface = previousSurfaceRef.current;
+      if (
+        previousSurface !== null &&
+        (previousSurface.isDark !== isDark || previousSurface.codex !== codex)
+      ) {
+        flushThemeSurfaceSwitch();
       }
+      previousSurfaceRef.current = { isDark, codex };
     };
 
     if (mode !== "system") {
@@ -171,11 +161,7 @@ export function useAppearanceEffect(): void {
     apply();
     mq.addEventListener("change", apply);
     return () => mq.removeEventListener("change", apply);
-    // preference 只为 applySkinPrimaryForeground 读 mode/skinId/customColor，
-    // 三者已在依赖里；对象身份会随 fontScale/reduceMotion 等无关字段变化，
-    // 整体入依赖反而导致无关重跑，故刻意不列。
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [uiTheme, mode, skinId, followCoverColor, customColor, bgImage]);
+  }, [uiTheme, mode, skinId, followCoverColor, customColor, bgImage, coverPalette]);
 
   // 背景图片
   useEffect(() => {

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronsDownUp, ChevronsUpDown, GripVertical } from "lucide-react";
+import { useT } from "@/lib/i18n";
 import { stripErrorUrls } from "@/lib/utils";
 import { qtresImageSrc } from "@/lib/lrc";
 import {
@@ -21,12 +22,14 @@ import {
   authLoginByPhone,
   authQrCreate,
   authQrPoll,
+  authQrCompleteVerification,
   authSendSms,
   type SourceAuthUser,
 } from "@/source-scripts";
 import { runWebLoginFlow } from "@/lib/source-web-login";
 import { autoSyncMissingAfterLogin } from "@/lib/source-playlist-sync";
 import { SourcePlaylistSyncDialog } from "./SourcePlaylistSyncDialog";
+import { SourceCheckInControls } from "./SourceCheckInControls";
 import { toast, toastError } from "@/stores/toast";
 import { sourceQualityOptionsOf, useSourceRegistryStore } from "@/stores/sourceRegistry";
 import { qualityOptionsFromRegistry } from "@/lib/quality";
@@ -39,7 +42,7 @@ import {
   sourcePlayQualityOf,
 } from "@/lib/source-quality";
 import type { Quality } from "@/types";
-import { Button, buttonClass, Modal, PageHeader, Select, Switch } from "@/components/ui";
+import { Button, buttonClass, ConfirmDialog, Modal, PageHeader, Select, Switch } from "@/components/ui";
 import {
   movePolicySource,
   policyOrder,
@@ -94,6 +97,7 @@ import { engineInvoke } from "@/source-engine/client";
  *  （只剩已存账号的展示与退出，不给登录入口）；例外是 webLogin（v17 契约）：
  *  数据包声明了网页登录时，methods 为空也显示「网页登录」入口 */
 type SourceCard = {
+  dailyCheckIn?: boolean;
   id: string;
   name: string;
   methods: string[];
@@ -112,6 +116,7 @@ export function SourceAccountsPage(): React.JSX.Element {
   /** 注册表是否真的取到过：区分「包已卸载」与「引擎还没就绪」——残留卡的
    *  标签文案靠它选词，不能把「还没取到」误说成「已卸载」 */
   const registryReady = useSourceRegistryStore((s) => s.ready);
+  const tr = useT();
   /** 已登录账号（source → 凭据+用户信息）；loaded 区分「还没读」与「没有」 */
   const [accounts, setAccounts] = useState<Record<string, SourceAuthAccount>>({});
   const [loaded, setLoaded] = useState(false);
@@ -124,7 +129,11 @@ export function SourceAccountsPage(): React.JSX.Element {
     hint: string;
     key: string;
     image: string;
-    status: "waiting" | "scanned" | "expired";
+    status: "waiting" | "scanned" | "verification_required" | "expired";
+    error?: string;
+    refreshError?: string;
+    terminal?: boolean;
+    resuming?: boolean;
   } | null>(null);
   const [qrBusy, setQrBusy] = useState(false);
   /** Cookie 导入弹窗正在为哪个源开 */
@@ -138,6 +147,7 @@ export function SourceAccountsPage(): React.JSX.Element {
     stage: "phone" | "code";
     key: string;
     message: string;
+    error?: string;
   } | null>(null);
   const [phoneText, setPhoneText] = useState("");
   const [codeText, setCodeText] = useState("");
@@ -147,8 +157,9 @@ export function SourceAccountsPage(): React.JSX.Element {
   const [accountText, setAccountText] = useState("");
   const [pwdText, setPwdText] = useState("");
   const [pwdBusy, setPwdBusy] = useState(false);
-  /** 退出两击确认（与卸载音源包同款，防误点掉凭据） */
-  const [armedLogout, setArmedLogout] = useState<string | null>(null);
+  /** 等待确认退出登录的音源（防止误点清掉凭据） */
+  const [logoutTarget, setLogoutTarget] = useState<{ id: string; name: string; clearOnly: boolean } | null>(null);
+  const [logoutBusy, setLogoutBusy] = useState(false);
   /** 网页登录进行中的源（v17 契约）：期间禁用全部网页登录按钮（登录窗互斥） */
   const [webLoginBusy, setWebLoginBusy] = useState<string | null>(null);
   /** 卡片折叠（2026-10-27 用户需求）：点标题行收起下面的开关/音质行。
@@ -188,6 +199,7 @@ export function SourceAccountsPage(): React.JSX.Element {
       methods: s.auth?.methods ?? [],
       webLogin: s.auth?.webLogin,
       domains: s.auth?.domains ?? [],
+      dailyCheckIn: s.auth?.dailyCheckIn === true,
     })),
     ...Object.keys(accounts)
       .filter((id) => !sources.some((s) => s.id === id))
@@ -254,6 +266,11 @@ export function SourceAccountsPage(): React.JSX.Element {
 
   const startQr = (source: string, sourceName: string): void => {
     setQrBusy(true);
+    setQr((prev) =>
+      prev && prev.source === source
+        ? { ...prev, refreshError: undefined }
+        : prev,
+    );
     authQrCreate(source)
       .then((session) => {
         // 扫码提示随包下发（v16）：QQ ptlogin 只能手机 QQ 扫，不是 QQ 音乐 App
@@ -261,9 +278,31 @@ export function SourceAccountsPage(): React.JSX.Element {
         setQr({ source, sourceName, hint, key: session.key, image: session.image, status: "waiting" });
       })
       .catch((e) => {
-        toastError(`二维码创建失败：${stripErrorUrls(String(e))}`);
+        const message = stripErrorUrls(String(e));
+        setQr((prev) =>
+          prev && prev.source === source
+            ? { ...prev, refreshError: message }
+            : prev,
+        );
+        toastError(`二维码创建失败：${message}`);
       })
       .finally(() => setQrBusy(false));
+  };
+
+  const resumeQrAfterVerification = (source: string, key: string): void => {
+    setQr((prev) => prev && prev.key === key ? { ...prev, resuming: true, error: undefined } : prev);
+    authQrCompleteVerification(source, key)
+      .then(() => {
+        setQr((prev) =>
+          prev && prev.key === key
+            ? { ...prev, status: "scanned", terminal: false, resuming: false, error: undefined }
+            : prev,
+        );
+      })
+      .catch((error: unknown) => {
+        const message = stripErrorUrls(String(error));
+        setQr((prev) => prev && prev.key === key ? { ...prev, resuming: false, error: message } : prev);
+      });
   };
 
   /** 网页登录（v17 契约 auth.webLogin）：打开官方登录窗，宿主按节奏轮询读
@@ -342,10 +381,17 @@ export function SourceAccountsPage(): React.JSX.Element {
   const qrKey = qr?.key;
   const qrSource = qr?.source;
   const qrSourceName = qr?.sourceName;
+  const qrTerminal = qr?.terminal === true;
+  const qrSupportsSms = qr !== null && cards.some(
+    (card) => card.id === qr.source && card.methods.includes("sms"),
+  );
   useEffect(() => {
-    if (qrKey === undefined || qrSource === undefined) return;
+    if (qrKey === undefined || qrSource === undefined || qrTerminal) return;
     let cancelled = false;
+    let inFlight = false;
     const timer = window.setInterval(() => {
+      if (inFlight) return;
+      inFlight = true;
       void authQrPoll(qrSource, qrKey)
         .then((r) => {
           if (cancelled) return;
@@ -373,19 +419,49 @@ export function SourceAccountsPage(): React.JSX.Element {
               });
             return;
           }
+          const terminalStatus = r.status === "verification_required" || r.status === "expired";
           setQr((prev) =>
             prev && prev.key === qrKey && prev.status !== "expired"
-              ? { ...prev, status: r.status === "scanned" ? "scanned" : r.status === "expired" ? "expired" : "waiting" }
+              ? {
+                  ...prev,
+                  error: undefined,
+                  terminal: terminalStatus,
+                  status: r.status === "verification_required"
+                    ? "verification_required"
+                    : r.status === "scanned"
+                      ? "scanned"
+                      : r.status === "expired"
+                        ? "expired"
+                        : prev.status === "verification_required"
+                          ? "verification_required"
+                          : prev.status === "scanned"
+                            ? "scanned"
+                            : "waiting",
+                }
               : prev,
           );
         })
-        .catch(() => undefined);
+        .catch((error: unknown) => {
+          if (cancelled) return;
+          const message = stripErrorUrls(String(error));
+          const terminal =
+            qrSource === "qs" &&
+            /(?:error_code\s*[:=]?\s*(?:7|2046)\b|连续返回\s*error_code\s*[:=]?\s*2156|持续被平台拒绝|ACCOUNT_AUTH_MFA_UNSUPPORTED)/i.test(message);
+          setQr((prev) =>
+            prev && prev.key === qrKey
+              ? { ...prev, error: message, terminal }
+              : prev,
+          );
+        })
+        .finally(() => {
+          inFlight = false;
+        });
     }, 2000);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [qrKey, qrSource, qrSourceName]);
+  }, [qrKey, qrSource, qrSourceName, qrTerminal]);
 
   const importCookie = (): void => {
     if (cookieSource === null) return;
@@ -445,10 +521,14 @@ export function SourceAccountsPage(): React.JSX.Element {
     setSmsBusy(true);
     authSendSms(sms.source, phone)
       .then((r) => {
-        setSms({ ...sms, stage: "code", key: r.key, message: r.message });
+        setSms({ ...sms, stage: "code", key: r.key, message: r.message, error: undefined });
         toast(r.message.length > 0 ? r.message : "验证码已发送");
       })
-      .catch((e) => toastError(`发送失败：${stripErrorUrls(String(e))}`))
+      .catch((e) => {
+        const message = stripErrorUrls(String(e));
+        setSms((prev) => prev && prev.source === sms.source ? { ...prev, error: message } : prev);
+        toastError(`发送失败：${message}`);
+      })
       .finally(() => setSmsBusy(false));
   };
 
@@ -493,14 +573,21 @@ export function SourceAccountsPage(): React.JSX.Element {
       .finally(() => setPwdBusy(false));
   };
 
-  const logout = (source: string, sourceName: string): void => {    void removeSourceAuthAccount(source)
-      .then(() => {
-        refreshAccounts();
-        toast(`已退出${sourceName}登录`);
-      })
-      .catch((e) => {
-        toastError(`退出失败：${stripErrorUrls(String(e))}`);
-      });
+  const confirmLogout = async (): Promise<void> => {
+    if (logoutTarget === null) return;
+    setLogoutBusy(true);
+    try {
+      await removeSourceAuthAccount(logoutTarget.id);
+      refreshAccounts();
+      toast(logoutTarget.clearOnly
+        ? tr("sourceAccount.clearedLegacyToast", { name: logoutTarget.name })
+        : tr("sourceAccount.loggedOutToast", { name: logoutTarget.name }));
+      setLogoutTarget(null);
+    } catch (e) {
+      toastError(`退出失败：${stripErrorUrls(String(e))}`);
+    } finally {
+      setLogoutBusy(false);
+    }
   };
 
   const toggleScope = (source: string, scope: "meta" | "play", on: boolean): void => {
@@ -759,6 +846,7 @@ export function SourceAccountsPage(): React.JSX.Element {
               const account = accounts[item.id];
               const tg = toggles[item.id] ?? { useMeta: true, usePlay: false };
               const isCollapsed = collapsed[item.id] ?? allCollapsed;
+              const authSupported = item.methods.length > 0 || item.webLogin !== undefined;
               // 平台头像也是上游 https 地址，必须走 qtres 代理（CSP 只放开 qtres）
               const avatarSrc = qtresImageSrc(account?.user.avatar, 40);
               return (
@@ -822,7 +910,9 @@ export function SourceAccountsPage(): React.JSX.Element {
                           {registryReady ? "音源包已卸载" : "音源包未就绪"}
                         </span>
                       ) : null}
-                      {account ? (
+                      {account && !item.orphan && !authSupported ? (
+                        <span className="shrink-0 text-2xs text-muted-foreground">{tr("sourceAccount.loginDisabled")}</span>
+                      ) : account ? (
                         account.expired ? (
                           <span className="shrink-0 text-2xs text-amber-500 dark:text-amber-400">
                             凭据已过期
@@ -835,7 +925,17 @@ export function SourceAccountsPage(): React.JSX.Element {
                       )}
                     </button>
                   </div>
-                    {account ? (
+                    {account && !item.orphan && !authSupported ? (
+                      <span className="flex flex-wrap items-center gap-2">
+                        <span className="text-xs text-muted-foreground">{tr("sourceAccount.legacyCredentialNotice")}</span>
+                        <Button
+                          variant="danger"
+                          onClick={() => setLogoutTarget({ id: item.id, name: item.name, clearOnly: true })}
+                        >
+                          {tr("sourceAccount.clearLegacyCredential")}
+                        </Button>
+                      </span>
+                    ) : account ? (
                       <span className="flex flex-wrap items-center gap-2">
                         {account.expired && (item.methods.length > 0 || item.webLogin) ? (
                           <Button
@@ -872,28 +972,11 @@ export function SourceAccountsPage(): React.JSX.Element {
                           {account.user.nickname}
                           {account.user.vip && account.user.vipLabel ? `（${account.user.vipLabel}）` : ""}
                         </span>
-                        {armedLogout === item.id ? (
-                          <Button
-                            variant="danger"
-                            onClick={() => {
-                              setArmedLogout(null);
-                              logout(item.id, item.name);
-                            }}
-                          >
-                            确认退出？
-                          </Button>
-                        ) : (
-                          <Button
-                            onClick={() => {
-                              setArmedLogout(item.id);
-                              window.setTimeout(() => {
-                                setArmedLogout((prev) => (prev === item.id ? null : prev));
-                              }, 3000);
-                            }}
-                          >
-                            退出
-                          </Button>
-                        )}
+                        <Button
+                          onClick={() => setLogoutTarget({ id: item.id, name: item.name, clearOnly: false })}
+                        >
+                          退出
+                        </Button>
                       </span>
                     ) : item.methods.length > 0 || item.webLogin ? (
                       <span className="flex flex-wrap items-center gap-1.5">
@@ -952,6 +1035,8 @@ export function SourceAccountsPage(): React.JSX.Element {
 
                   {isCollapsed ? null : (
                     <div className="mt-2 border-t border-border/70 pt-1">
+                      {item.dailyCheckIn ? <SourceCheckInControls source={item.id} accountId={account?.user.id ?? ""}
+                        allowed={!!account && !account.expired && tg.useMeta && sourceEnabled(item.id)} /> : null}
                       {/* 启用平台 + 聚合搜索（2026-11-14 合三为一）：卡内顺序照
                           qt-uniappx 音源平台管理页——登录在卡头，展开后依次
                           启用平台 → 聚合搜索 → 登录权限 → 音质；残留卡
@@ -994,34 +1079,38 @@ export function SourceAccountsPage(): React.JSX.Element {
                           </div>
                         </>
                       ) : null}
-                      <div className="flex items-center justify-between gap-4 py-2">
-                        <div className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1">
-                          <p className="shrink-0 text-sm">数据请求使用登录态</p>
-                          <p className="text-xs leading-relaxed text-muted-foreground">
-                            搜索/歌单/歌词等数据请求带上该源凭据（如B站登录后才能取AI字幕歌词）。同步歌单也依赖此项，关闭时同步会报「未登录」。
-                          </p>
-                        </div>
-                        <Switch
-                          checked={tg.useMeta}
-                          onToggle={() => toggleScope(item.id, "meta", !tg.useMeta)}
-                          disabled={!account}
-                          label={`数据请求使用登录态：${item.name}`}
-                        />
-                      </div>
-                      <div className="flex items-center justify-between gap-4 py-2">
-                        <div className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1">
-                          <p className="shrink-0 text-sm">播放请求使用登录态</p>
-                          <p className="text-xs leading-relaxed text-muted-foreground">
-                            取链/播放请求带上该源凭据（如大会员解锁 hires/dolby 音质档）。与数据请求互不影响。
-                          </p>
-                        </div>
-                        <Switch
-                          checked={tg.usePlay}
-                          onToggle={() => toggleScope(item.id, "play", !tg.usePlay)}
-                          disabled={!account}
-                          label={`播放请求使用登录态：${item.name}`}
-                        />
-                      </div>
+                      {authSupported ? (
+                        <>
+                          <div className="flex items-center justify-between gap-4 py-2">
+                            <div className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1">
+                              <p className="shrink-0 text-sm">数据请求使用登录态</p>
+                              <p className="text-xs leading-relaxed text-muted-foreground">
+                                搜索/歌单/歌词等数据请求带上该源凭据（如B站登录后才能取AI字幕歌词）。同步歌单也依赖此项，关闭时同步会报「未登录」。
+                              </p>
+                            </div>
+                            <Switch
+                              checked={tg.useMeta}
+                              onToggle={() => toggleScope(item.id, "meta", !tg.useMeta)}
+                              disabled={!account}
+                              label={`数据请求使用登录态：${item.name}`}
+                            />
+                          </div>
+                          <div className="flex items-center justify-between gap-4 py-2">
+                            <div className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1">
+                              <p className="shrink-0 text-sm">播放请求使用登录态</p>
+                              <p className="text-xs leading-relaxed text-muted-foreground">
+                                取链/播放请求带上该源凭据（如大会员解锁 hires/dolby 音质档）。与数据请求互不影响。
+                              </p>
+                            </div>
+                            <Switch
+                              checked={tg.usePlay}
+                              onToggle={() => toggleScope(item.id, "play", !tg.usePlay)}
+                              disabled={!account}
+                              label={`播放请求使用登录态：${item.name}`}
+                            />
+                          </div>
+                        </>
+                      ) : null}
                       {(
                         <>
                           {([
@@ -1103,14 +1192,57 @@ export function SourceAccountsPage(): React.JSX.Element {
               />
             </div>
             <p className="mt-2 text-center text-xs text-muted-foreground">
-              {qr.status === "waiting"
-                ? "等待扫码…"
+              {qr.status === "verification_required"
+                  ? qr.resuming
+                    ? tr("sourceAccount.qr.verifying")
+                    : tr("sourceAccount.qr.verificationRequired")
+                : qr.terminal
+                  ? tr("sourceAccount.qr.terminalError")
+                : qr.error && qr.status === "waiting"
+                ? tr("sourceAccount.qr.waitingError")
+                : qr.error && qr.status === "scanned"
+                  ? tr("sourceAccount.qr.scannedError")
+                  : qr.status === "waiting"
+                ? tr("sourceAccount.qr.waiting")
                 : qr.status === "scanned"
-                  ? "已扫码，请在手机上确认"
-                  : "二维码已过期"}
+                  ? tr("sourceAccount.qr.scanned")
+                  : tr("sourceAccount.qr.expired")}
             </p>
+            {qr.refreshError ? (
+              <p role="alert" className="mt-1 text-center text-xs text-destructive">
+                {tr("sourceAccount.qr.refreshFailed", { error: qr.refreshError })}
+              </p>
+            ) : qr.error ? (
+              <p role="alert" className="mt-1 text-center text-xs text-destructive">
+                {tr("sourceAccount.qr.pollFailed", { error: qr.error })}
+              </p>
+            ) : null}
             <div className="mt-3 flex items-center justify-end gap-2">
-              {qr.status === "expired" ? (
+              {qr.status === "verification_required" ? (
+                <button
+                  type="button"
+                  onClick={() => resumeQrAfterVerification(qr.source, qr.key)}
+                  disabled={qr.resuming}
+                  className={buttonClass({ variant: "outline" })}
+                >
+                  {qr.resuming ? tr("sourceAccount.qr.submitting") : tr("sourceAccount.qr.submitVerification")}
+                </button>
+              ) : null}
+              {qr.status === "verification_required" && qrSupportsSms ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setQr(null);
+                    setSms({ source: qr.source, sourceName: qr.sourceName, stage: "phone", key: "", message: "" });
+                    setPhoneText("");
+                    setCodeText("");
+                  }}
+                  className={buttonClass({ variant: "primary" })}
+                >
+                  {tr("sourceAccount.qr.switchToSms")}
+                </button>
+              ) : null}
+              {qr.status === "expired" || qr.terminal ? (
                 <button
                   type="button"
                   onClick={() => startQr(qr.source, qr.sourceName)}
@@ -1199,6 +1331,11 @@ export function SourceAccountsPage(): React.JSX.Element {
                   className="mt-3 w-full rounded-md border border-border bg-background/60 p-2 text-sm outline-none focus:border-primary"
                   placeholder="手机号"
                 />
+                {sms.error ? (
+                  <p role="alert" className="mt-2 text-xs text-destructive">
+                    {sms.error}
+                  </p>
+                ) : null}
                 <div className="mt-3 flex items-center justify-end gap-2">
                   <button
                     type="button"
@@ -1329,6 +1466,29 @@ export function SourceAccountsPage(): React.JSX.Element {
           }}
         />
       ) : null}
+
+      <ConfirmDialog
+        open={logoutTarget !== null}
+        title={
+          logoutTarget === null
+            ? ""
+            : logoutTarget.clearOnly
+              ? tr("sourceAccount.logout.clearTitle", { name: logoutTarget.name })
+              : tr("sourceAccount.logout.title", { name: logoutTarget.name })
+        }
+        description={
+          logoutTarget?.clearOnly
+            ? tr("sourceAccount.logout.clearDesc")
+            : tr("sourceAccount.logout.desc")
+        }
+        tone="danger"
+        confirmText={logoutTarget?.clearOnly ? tr("sourceAccount.logout.clearConfirm") : tr("sourceAccount.logout.confirm")}
+        busy={logoutBusy}
+        onConfirm={() => void confirmLogout()}
+        onCancel={() => {
+          if (!logoutBusy) setLogoutTarget(null);
+        }}
+      />
     </div>
   );
 }

@@ -159,6 +159,51 @@ fn close(db: Arc<Database>) {
 }
 
 #[test]
+fn recommend_queue_requires_real_30_seconds_and_keeps_account_sessions_separate() {
+    use crate::audio::listening::{is_server_recommend_platform, set_recommend_play_context};
+    assert!(is_server_recommend_platform("future-source"));
+    assert!(!is_server_recommend_platform("local"));
+    let owned = OwnedListenDirectory::new();
+    let db = Arc::new(Database::open(&owned.0.join("recommend.sqlite")).unwrap());
+    let clock = Arc::new(OwnedClock::new());
+    let mut lifecycle = ListenLifecycle::new(Some(db.clone()), clock.clone(), Arc::new(Reports::default()), ListenSchedule::Joinable);
+    let song = track("qq", "qualified");
+    let queue = |account: &str| db.with(|conn| crate::db::store::list_recommend_queue(conn, account, 200)).unwrap();
+    set_recommend_play_context("manual".into(), None, "upload-a".into());
+    join(lifecycle.begin_mount(&song, 60_000, 0).record_play_start());
+    let mut pos = 0;
+    ticks(&mut lifecycle, &clock, &mut pos, 29);
+    clock.advance_wall(20_000);
+    join(lifecycle.accrue(pos)); // A pause adds no real listening time.
+    join(lifecycle.settle(false, true));
+    assert!(queue("upload-a").is_empty());
+
+    pos = 0;
+    join(lifecycle.begin_mount(&song, 60_000, 0).record_play_start());
+    ticks(&mut lifecycle, &clock, &mut pos, 30);
+    assert!(queue("upload-a").is_empty()); // Only final settlement generates an event.
+    join(lifecycle.settle(false, true));
+    join(lifecycle.settle(false, true));
+    let queued = queue("upload-a");
+    assert_eq!(queued.len(), 1);
+    let payload: serde_json::Value = serde_json::from_str(&queued[0].payload_json).unwrap();
+    assert_eq!(payload["play"]["listenedMs"], 30_000);
+
+    pos = 0;
+    join(lifecycle.begin_mount(&song, 60_000, 0).record_play_start());
+    ticks(&mut lifecycle, &clock, &mut pos, 20);
+    set_recommend_play_context("manual".into(), None, "upload-b".into());
+    ticks(&mut lifecycle, &clock, &mut pos, 20);
+    set_recommend_play_context("manual".into(), None, "upload-a".into());
+    join(lifecycle.settle(false, true));
+    assert_eq!(queue("upload-a").len(), 1);
+    assert!(queue("upload-b").is_empty());
+    set_recommend_play_context("manual".into(), None, String::new());
+    drop(lifecycle);
+    close(db);
+}
+
+#[test]
 fn listen_lifecycle_keeps_identity_sessions_and_resets_actual_database_across_reopen() {
     let owned = OwnedListenDirectory::new();
     let file = owned.0.join("listening.sqlite");

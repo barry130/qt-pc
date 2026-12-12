@@ -2,7 +2,7 @@
 //!
 //! A queued source claims its activation atomically on its first sample. Cancelling
 //! an unstarted source therefore never clears/stops the Player's current source.
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -24,7 +24,8 @@ pub struct SourceProgress {
 impl SourceProgress {
     /// Actual progress reported by an external renderer; never synthesizes local audio samples.
     pub(super) fn external_position(&self, position_ms: u64) {
-        self.position_ns.store(position_ms.saturating_mul(1_000_000), Ordering::Release);
+        self.position_ns
+            .store(position_ms.saturating_mul(1_000_000), Ordering::Release);
         self.state.store(ACTIVE, Ordering::Release);
     }
     pub fn usable(&self) -> bool {
@@ -46,7 +47,10 @@ impl SourceProgress {
     /// False means the render thread already won activation; the engine must
     /// publish that transition before interpreting the next manual command.
     pub fn cancel_pending(&self) -> bool {
-        match self.state.compare_exchange(PENDING, CANCELLED, Ordering::AcqRel, Ordering::Acquire) {
+        match self
+            .state
+            .compare_exchange(PENDING, CANCELLED, Ordering::AcqRel, Ordering::Acquire)
+        {
             Ok(_) => true,
             Err(state) => state == CANCELLED,
         }
@@ -67,12 +71,22 @@ impl TrackedSource {
     pub fn new(inner: Box<dyn Source + Send>, progress: Arc<SourceProgress>) -> Self {
         let channels = inner.channels();
         let rate = inner.sample_rate();
-        Self { inner, progress, position_ns: 0, frames: 0, channel: 0, channels, rate }
+        Self {
+            inner,
+            progress,
+            position_ns: 0,
+            frames: 0,
+            channel: 0,
+            channels,
+            rate,
+        }
     }
 
     pub fn with_position(mut self, position_ms: u64) -> Self {
         self.position_ns = position_ms.saturating_mul(1_000_000);
-        self.progress.position_ns.store(self.position_ns, Ordering::Release);
+        self.progress
+            .position_ns
+            .store(self.position_ns, Ordering::Release);
         self
     }
 
@@ -91,9 +105,13 @@ impl Iterator for TrackedSource {
         if state == CANCELLED || state == FINISHED {
             return None;
         }
-        if state == PENDING && self.progress.state.compare_exchange(
-            PENDING, ACTIVE, Ordering::AcqRel, Ordering::Acquire,
-        ).is_err() {
+        if state == PENDING
+            && self
+                .progress
+                .state
+                .compare_exchange(PENDING, ACTIVE, Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
+        {
             return None;
         }
         let rate = self.inner.sample_rate();
@@ -107,17 +125,24 @@ impl Iterator for TrackedSource {
         }
         match self.inner.next() {
             Some(sample) => {
+                if super::device_source::is_realtime_underrun() {
+                    return Some(sample);
+                }
                 self.progress.first_some.store(true, Ordering::Release);
                 self.channel += 1;
                 if self.channel == self.channels.get() {
                     self.channel = 0;
                     self.frames += 1;
-                    self.progress.position_ns.store(self.position_nanos(), Ordering::Release);
+                    self.progress
+                        .position_ns
+                        .store(self.position_nanos(), Ordering::Release);
                 }
                 Some(sample)
             }
             None => {
-                self.progress.position_ns.store(self.position_nanos(), Ordering::Release);
+                self.progress
+                    .position_ns
+                    .store(self.position_nanos(), Ordering::Release);
                 self.progress.state.store(FINISHED, Ordering::Release);
                 None
             }
@@ -126,16 +151,26 @@ impl Iterator for TrackedSource {
 }
 
 impl Source for TrackedSource {
-    fn current_span_len(&self) -> Option<usize> { self.inner.current_span_len() }
-    fn channels(&self) -> ChannelCount { self.inner.channels() }
-    fn sample_rate(&self) -> SampleRate { self.inner.sample_rate() }
-    fn total_duration(&self) -> Option<Duration> { self.inner.total_duration() }
+    fn current_span_len(&self) -> Option<usize> {
+        self.inner.current_span_len()
+    }
+    fn channels(&self) -> ChannelCount {
+        self.inner.channels()
+    }
+    fn sample_rate(&self) -> SampleRate {
+        self.inner.sample_rate()
+    }
+    fn total_duration(&self) -> Option<Duration> {
+        self.inner.total_duration()
+    }
     fn try_seek(&mut self, pos: Duration) -> Result<(), SeekError> {
         self.inner.try_seek(pos)?;
         self.position_ns = pos.as_nanos().min(u128::from(u64::MAX)) as u64;
         self.frames = 0;
         // Rodio seek preserves the current interleaved channel.
-        self.progress.position_ns.store(self.position_ns, Ordering::Release);
+        self.progress
+            .position_ns
+            .store(self.position_ns, Ordering::Release);
         Ok(())
     }
 }
@@ -170,10 +205,17 @@ impl IntervalSource {
         let start = Duration::from_millis(start_ms);
         let duration = end.map(|end| Duration::from_millis(end - start_ms));
         if start_ms > 0 {
-            inner.try_seek(start).map_err(|e| format!("CUE initial seek failed: {e}"))?;
+            inner
+                .try_seek(start)
+                .map_err(|e| format!("CUE initial seek failed: {e}"))?;
         }
         let remaining_samples = duration.map(|duration| samples_for(&*inner, duration));
-        Ok(Self { inner, start, duration, remaining_samples })
+        Ok(Self {
+            inner,
+            start,
+            duration,
+            remaining_samples,
+        })
     }
 }
 
@@ -186,13 +228,21 @@ fn samples_for(source: &dyn Source, duration: Duration) -> u64 {
 impl Iterator for IntervalSource {
     type Item = f32;
     fn next(&mut self) -> Option<f32> {
-        if self.remaining_samples == Some(0) { return None; }
+        if self.remaining_samples == Some(0) {
+            return None;
+        }
         let sample = self.inner.next()?;
-        if let Some(left) = &mut self.remaining_samples { *left -= 1; }
+        if let Some(left) = &mut self.remaining_samples {
+            *left -= 1;
+        }
         Some(sample)
     }
     fn size_hint(&self) -> (usize, Option<usize>) {
-        (0, self.remaining_samples.map(|n| n.min(usize::MAX as u64) as usize))
+        (
+            0,
+            self.remaining_samples
+                .map(|n| n.min(usize::MAX as u64) as usize),
+        )
     }
 }
 
@@ -204,13 +254,21 @@ impl Source for IntervalSource {
             (None, Some(left)) => Some(left.min(usize::MAX as u64) as usize),
         }
     }
-    fn channels(&self) -> ChannelCount { self.inner.channels() }
-    fn sample_rate(&self) -> SampleRate { self.inner.sample_rate() }
-    fn total_duration(&self) -> Option<Duration> { self.duration }
+    fn channels(&self) -> ChannelCount {
+        self.inner.channels()
+    }
+    fn sample_rate(&self) -> SampleRate {
+        self.inner.sample_rate()
+    }
+    fn total_duration(&self) -> Option<Duration> {
+        self.duration
+    }
     fn try_seek(&mut self, pos: Duration) -> Result<(), SeekError> {
         let pos = self.duration.map_or(pos, |duration| pos.min(duration));
         self.inner.try_seek(self.start.saturating_add(pos))?;
-        self.remaining_samples = self.duration.map(|duration| samples_for(&*self.inner, duration - pos));
+        self.remaining_samples = self
+            .duration
+            .map(|duration| samples_for(&*self.inner, duration - pos));
         Ok(())
     }
 }
@@ -222,7 +280,8 @@ mod tests {
 
     fn audio() -> Box<dyn Source + Send> {
         Box::new(SamplesBuffer::new(
-            ChannelCount::new(2).unwrap(), SampleRate::new(1000).unwrap(),
+            ChannelCount::new(2).unwrap(),
+            SampleRate::new(1000).unwrap(),
             (0..200).map(|sample| sample as f32).collect::<Vec<_>>(),
         ))
     }
@@ -261,17 +320,24 @@ mod tests {
         let first = Arc::new(SourceProgress::default());
         let next = Arc::new(SourceProgress::default());
         player.append(TrackedSource::new(
-            Box::new(IntervalSource::new(audio(), 20, Some(50), 100).unwrap()), first.clone(),
+            Box::new(IntervalSource::new(audio(), 20, Some(50), 100).unwrap()),
+            first.clone(),
         ));
         player.append(TrackedSource::new(
-            Box::new(IntervalSource::new(audio(), 50, Some(75), 100).unwrap()), next.clone(),
+            Box::new(IntervalSource::new(audio(), 50, Some(75), 100).unwrap()),
+            next.clone(),
         ));
         assert!(!next.started());
         let samples: Vec<_> = output.by_ref().take(60).collect();
-        assert_eq!(samples, (40..100).map(|sample| sample as f32).collect::<Vec<_>>());
+        assert_eq!(
+            samples,
+            (40..100).map(|sample| sample as f32).collect::<Vec<_>>()
+        );
         assert!(!next.started());
-        assert_eq!(output.by_ref().take(50).collect::<Vec<_>>(),
-            (100..150).map(|sample| sample as f32).collect::<Vec<_>>());
+        assert_eq!(
+            output.by_ref().take(50).collect::<Vec<_>>(),
+            (100..150).map(|sample| sample as f32).collect::<Vec<_>>()
+        );
         assert!(next.started());
         assert_eq!(first.position_ms(), 30);
         assert_eq!(next.position_ms(), 25);
@@ -289,8 +355,13 @@ mod tests {
         player.append(TrackedSource::new(interval(25, 30), cancelled.clone()));
         assert!(cancelled.cancel_pending());
         player.append(TrackedSource::new(interval(30, 35), replacement.clone()));
-        assert_eq!(output.by_ref().take(20).collect::<Vec<_>>(),
-            (40..50).chain(60..70).map(|sample| sample as f32).collect::<Vec<_>>());
+        assert_eq!(
+            output.by_ref().take(20).collect::<Vec<_>>(),
+            (40..50)
+                .chain(60..70)
+                .map(|sample| sample as f32)
+                .collect::<Vec<_>>()
+        );
         assert!(!cancelled.started());
         assert!(replacement.started());
         assert_eq!(replacement.position_ms(), 5);

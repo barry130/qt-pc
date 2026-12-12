@@ -73,6 +73,11 @@ const TABLES: &[&str] = &[
     "dislike_rules",
     "tag_edits",
     "track_ratings",
+    "track_styles",
+    "recommend_upload_queue",
+    "recommend_qualified_track_account",
+    "recommend_track_feature_cache",
+    "recommend_feature_upload_receipt",
     "scrobbles",
     "podcast_shows",
     "podcast_episodes",
@@ -149,7 +154,8 @@ struct Counts {
 /// 用 `VACUUM INTO` 而不是复制 `.db`：WAL 下尚未 checkpoint 的写入还在 `-wal` 里，
 /// 直接复制会静默丢掉最近的改动（与 `db::health::rolling_backup` 同一理由）。
 pub fn export(db: &Database, dir: &Path) -> Result<BackupInfo, String> {
-    std::fs::create_dir_all(dir).map_err(|e| format!("创建备份目录失败（{}）：{e}", dir.display()))?;
+    std::fs::create_dir_all(dir)
+        .map_err(|e| format!("创建备份目录失败（{}）：{e}", dir.display()))?;
     let stamp = file_stamp();
     let target = unique_path(dir, EXPORT_PREFIX, &stamp, "db");
     let counts = db
@@ -174,7 +180,8 @@ pub fn export(db: &Database, dir: &Path) -> Result<BackupInfo, String> {
         },
         "note": "备份仅含数据（歌单/收藏/记录/设置/歌词），不含下载的音频文件本体",
     });
-    let bytes = serde_json::to_vec_pretty(&manifest).map_err(|e| format!("生成备份清单失败：{e}"))?;
+    let bytes =
+        serde_json::to_vec_pretty(&manifest).map_err(|e| format!("生成备份清单失败：{e}"))?;
     std::fs::write(&manifest_path, bytes).map_err(|e| format!("写备份清单失败：{e}"))?;
 
     log::info!(
@@ -251,7 +258,11 @@ pub fn import(
             let mut rows = 0i64;
             for table in TABLES {
                 // settings 里混着安全区键：源备份里的跳过，目标的值等复制完再放回去
-                let excluded: &[&str] = if *table == "settings" { PROTECTED_SETTING_KEYS } else { &[] };
+                let excluded: &[&str] = if *table == "settings" {
+                    PROTECTED_SETTING_KEYS
+                } else {
+                    &[]
+                };
                 rows += copy_table_excluding(&tx, table, mode, excluded)?;
             }
             restore_protected_settings(&tx, &preserved)?;
@@ -265,7 +276,9 @@ pub fn import(
     let _ = std::fs::remove_file(&temp);
     let rows = copied.map_err(|e| format!("导入失败：{e}"))?;
 
-    let counts = db.with(count_all).map_err(|e| format!("导入后统计失败：{e}"))?;
+    let counts = db
+        .with(count_all)
+        .map_err(|e| format!("导入后统计失败：{e}"))?;
     log::info!(
         "[backup] 已按 {} 导入 {} 行（曲目 {} / 歌单 {} / 记录 {}）",
         mode.as_str(),
@@ -377,9 +390,13 @@ fn copy_table_excluding(
         let marks = vec!["?"; excluded_keys.len()].join(", ");
         format!(" WHERE key NOT IN ({marks})")
     };
-    let sql = format!("{verb} INTO main.{table} ({list}) SELECT {list} FROM backup_src.{table}{filter}");
-    conn.execute(&sql, rusqlite::params_from_iter(excluded_keys.iter().copied()))
-        .map(|n| n as i64)
+    let sql =
+        format!("{verb} INTO main.{table} ({list}) SELECT {list} FROM backup_src.{table}{filter}");
+    conn.execute(
+        &sql,
+        rusqlite::params_from_iter(excluded_keys.iter().copied()),
+    )
+    .map(|n| n as i64)
 }
 
 /// `PRAGMA <schema>.table_info(<table>)` 的列名（第 1 列是 cid，第 2 列是 name）。
@@ -431,7 +448,9 @@ fn restore_protected_settings(
 }
 
 fn count_one(conn: &Connection, table: &str) -> Result<i64, rusqlite::Error> {
-    conn.query_row(&format!("SELECT COUNT(*) FROM main.{table}"), [], |r| r.get(0))
+    conn.query_row(&format!("SELECT COUNT(*) FROM main.{table}"), [], |r| {
+        r.get(0)
+    })
 }
 
 fn count_all(conn: &Connection) -> Result<Counts, rusqlite::Error> {
@@ -472,7 +491,9 @@ pub fn export_dir_from_args(args: &[String]) -> Option<PathBuf> {
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
         if arg == EXPORT_FLAG {
-            return Some(PathBuf::from(iter.next().map(String::as_str).unwrap_or(".")));
+            return Some(PathBuf::from(
+                iter.next().map(String::as_str).unwrap_or("."),
+            ));
         }
         if let Some(rest) = arg.strip_prefix(&prefixed) {
             return Some(PathBuf::from(rest));
@@ -490,7 +511,9 @@ mod tests {
     impl OwnedImportDirectory {
         fn new(tag: &str) -> Self {
             let path = std::env::temp_dir().join(format!(
-                "quietmusic-owned-backup-{tag}-{}-{}", std::process::id(), fastrand::u64(..)
+                "quietmusic-owned-backup-{tag}-{}-{}",
+                std::process::id(),
+                fastrand::u64(..)
             ));
             std::fs::create_dir(&path).expect("create an exclusive owned backup fixture");
             Self(path)
@@ -498,7 +521,9 @@ mod tests {
     }
 
     impl Drop for OwnedImportDirectory {
-        fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
     }
 
     fn temp_dir(tag: &str) -> PathBuf {
@@ -530,18 +555,17 @@ mod tests {
 
     fn has_track(db: &Database, id: &str) -> bool {
         db.with(|c| {
-            c.query_row(
-                "SELECT COUNT(*) FROM tracks WHERE id = ?1",
-                [id],
-                |r| r.get::<_, i64>(0),
-            )
+            c.query_row("SELECT COUNT(*) FROM tracks WHERE id = ?1", [id], |r| {
+                r.get::<_, i64>(0)
+            })
         })
         .expect("查曲目")
             > 0
     }
 
     fn setting(db: &Database, key: &str) -> Option<String> {
-        db.with(|c| crate::db::store::get_setting(c, key)).expect("读设置")
+        db.with(|c| crate::db::store::get_setting(c, key))
+            .expect("读设置")
     }
 
     #[test]
@@ -573,7 +597,10 @@ mod tests {
         let text = std::fs::read_to_string(&info.manifest_path).expect("读清单");
         let json: serde_json::Value = serde_json::from_str(&text).expect("清单应是 JSON");
         assert_eq!(json["counts"]["tracks"], 1);
-        assert_eq!(json["schemaVersion"], crate::db::migrations::CURRENT_VERSION);
+        assert_eq!(
+            json["schemaVersion"],
+            crate::db::migrations::CURRENT_VERSION
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -623,8 +650,14 @@ mod tests {
 
         let summary =
             import(&target, Path::new(&snapshot), ImportMode::Replace, &dir).expect("覆盖导入");
-        assert!(has_track(&target, "local:C:/from-backup.flac"), "备份数据应回来");
-        assert!(!has_track(&target, "local:C:/current.flac"), "覆盖应清掉当前数据");
+        assert!(
+            has_track(&target, "local:C:/from-backup.flac"),
+            "备份数据应回来"
+        );
+        assert!(
+            !has_track(&target, "local:C:/current.flac"),
+            "覆盖应清掉当前数据"
+        );
 
         // 自动快照里必须还能找回被覆盖掉的曲目
         let safety = summary.safety_copy.expect("覆盖模式应产出自动快照");
@@ -859,11 +892,7 @@ mod tests {
             .expect("智能歌单应存在");
         assert_eq!(meta.name, "智能歌单");
         assert_eq!(meta.rules.rules.len(), 1, "规则必须一起回来");
-        assert_eq!(
-            foreign_key_violations(&target),
-            0,
-            "导入后不能留下外键孤儿"
-        );
+        assert_eq!(foreign_key_violations(&target), 0, "导入后不能留下外键孤儿");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -899,7 +928,10 @@ mod tests {
             .unwrap();
 
         import(&target, Path::new(&snapshot), ImportMode::Replace, &dir).expect("覆盖导入");
-        assert!(!has_track(&target, "local:C:/current.flac"), "覆盖应清掉当前曲目");
+        assert!(
+            !has_track(&target, "local:C:/current.flac"),
+            "覆盖应清掉当前曲目"
+        );
         assert!(has_track(&target, "local:C:/from-backup.flac"));
         for table in FEATURE_TABLES {
             assert_eq!(table_count(&target, table), 1, "{table} 应随备份恢复");
@@ -945,18 +977,17 @@ mod tests {
         let err = import(&target, Path::new(&snapshot), ImportMode::Merge, &dir)
             .expect_err("应拒绝更高版本的备份");
         assert!(err.contains("更高版本"), "实际报错：{err}");
-        assert!(err.contains(&format!("v{future_version}")), "报错应写明备份版本：{err}");
+        assert!(
+            err.contains(&format!("v{future_version}")),
+            "报错应写明备份版本：{err}"
+        );
 
         // 拒绝要在导入/迁移之前：目标库仍是空的，临时副本也要清掉
         assert_eq!(table_count(&target, "tracks"), 0, "拒绝后不该导入任何数据");
         let leftovers = std::fs::read_dir(&dir)
             .unwrap()
             .filter_map(|e| e.ok())
-            .filter(|e| {
-                e.file_name()
-                    .to_string_lossy()
-                    .starts_with("import-")
-            })
+            .filter(|e| e.file_name().to_string_lossy().starts_with("import-"))
             .count();
         assert_eq!(leftovers, 0, "被拒绝的导入应清掉临时副本");
 
@@ -981,70 +1012,141 @@ mod tests {
         {
             let source = Database::open(&backup_path).unwrap();
             add_track(&source, "owned-future-track", "future source");
-            source.with(|conn| conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")).unwrap();
+            source
+                .with(|conn| conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)"))
+                .unwrap();
         }
         {
             let future = Connection::open(&backup_path).unwrap();
-            future.execute_batch(&format!("CREATE TABLE owned_future_feature (value TEXT NOT NULL);
+            future
+                .execute_batch(&format!(
+                    "CREATE TABLE owned_future_feature (value TEXT NOT NULL);
                 INSERT INTO owned_future_feature VALUES ('future schema data');
                 INSERT INTO schema_migrations (version, applied_at) VALUES ({future_version}, 0);
-                PRAGMA journal_mode = DELETE;")).unwrap();
+                PRAGMA journal_mode = DELETE;"
+                ))
+                .unwrap();
         }
         let original_source = std::fs::read(&backup_path).unwrap();
         let target_path = directory.0.join("nonempty-target.db");
         let target = Database::open(&target_path).unwrap();
         add_track(&target, "owned-live-track", "live target");
-        target.with(|conn| {
-            crate::db::store::set_setting(conn, "owned.future.key", "live setting")?;
-            conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
-        }).unwrap();
+        target
+            .with(|conn| {
+                crate::db::store::set_setting(conn, "owned.future.key", "live setting")?;
+                conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+            })
+            .unwrap();
         let original_target = std::fs::read(&target_path).unwrap();
         let target_wal = PathBuf::from(format!("{}-wal", target_path.display()));
         let original_wal = std::fs::read(&target_wal).ok();
-        let original_counts = TABLES.iter().map(|table| table_count(&target, table)).collect::<Vec<_>>();
+        let original_counts = TABLES
+            .iter()
+            .map(|table| table_count(&target, table))
+            .collect::<Vec<_>>();
         let work = directory.0.join("import-work");
         let error = import(&target, &backup_path, mode, &work).unwrap_err();
-        assert!(error.contains("更高版本") && error.contains(&format!("v{future_version}")) && error.contains(&format!("v{current_version}")));
+        assert!(
+            error.contains("更高版本")
+                && error.contains(&format!("v{future_version}"))
+                && error.contains(&format!("v{current_version}"))
+        );
         assert_eq!(std::fs::read(&backup_path).unwrap(), original_source);
         assert_eq!(std::fs::read(&target_path).unwrap(), original_target);
-        assert_eq!(std::fs::read(&target_wal).ok(), original_wal, "rejection must not write target WAL");
-        assert_eq!(TABLES.iter().map(|table| table_count(&target, table)).collect::<Vec<_>>(), original_counts);
-        assert!(has_track(&target, "owned-live-track") && !has_track(&target, "owned-future-track"));
-        assert_eq!(setting(&target, "owned.future.key").as_deref(), Some("live setting"));
-        assert_eq!(std::fs::read_dir(&work).unwrap().count(), 0, "future rejection must leave neither an import copy nor a Replace safety snapshot");
-        let future = Connection::open_with_flags(&backup_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
-        assert_eq!(future.query_row("SELECT MAX(version) FROM schema_migrations", [], |row| row.get::<_, i64>(0)).unwrap(), future_version);
-        assert_eq!(future.query_row("SELECT value FROM owned_future_feature", [], |row| row.get::<_, String>(0)).unwrap(), "future schema data");
+        assert_eq!(
+            std::fs::read(&target_wal).ok(),
+            original_wal,
+            "rejection must not write target WAL"
+        );
+        assert_eq!(
+            TABLES
+                .iter()
+                .map(|table| table_count(&target, table))
+                .collect::<Vec<_>>(),
+            original_counts
+        );
+        assert!(
+            has_track(&target, "owned-live-track") && !has_track(&target, "owned-future-track")
+        );
+        assert_eq!(
+            setting(&target, "owned.future.key").as_deref(),
+            Some("live setting")
+        );
+        assert_eq!(
+            std::fs::read_dir(&work).unwrap().count(),
+            0,
+            "future rejection must leave neither an import copy nor a Replace safety snapshot"
+        );
+        let future =
+            Connection::open_with_flags(&backup_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .unwrap();
+        assert_eq!(
+            future
+                .query_row("SELECT MAX(version) FROM schema_migrations", [], |row| row
+                    .get::<_, i64>(
+                    0
+                ))
+                .unwrap(),
+            future_version
+        );
+        assert_eq!(
+            future
+                .query_row("SELECT value FROM owned_future_feature", [], |row| row
+                    .get::<_, String>(
+                    0
+                ))
+                .unwrap(),
+            "future schema data"
+        );
         drop(future);
         drop(target);
     }
 
     #[test]
     fn public_import_v25_into_nonempty_merge_preserves_conflicts_and_source() {
-        assert_eq!(crate::db::migrations::CURRENT_VERSION, 29, "fixture removes known v26-v29 additions");
+        assert_eq!(
+            crate::db::migrations::CURRENT_VERSION,
+            32,
+            "fixture removes known v26-v32 additions"
+        );
         let directory = OwnedImportDirectory::new("v25-merge");
         let backup_path = directory.0.join("old-v25.db");
         {
             let source = Database::open(&backup_path).unwrap();
             add_track(&source, "owned-shared", "backup title");
             add_track(&source, "owned-from-v25", "old imported track");
-            source.with(|conn| crate::db::store::set_setting(conn, "owned.merge.key", "backup value")).unwrap();
-            source.with(|conn| conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")).unwrap();
+            source
+                .with(|conn| crate::db::store::set_setting(conn, "owned.merge.key", "backup value"))
+                .unwrap();
+            source
+                .with(|conn| conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)"))
+                .unwrap();
         }
         {
             let old = Connection::open(&backup_path).unwrap();
             // Build the actual pre-podcast schema, not a current database with a renamed version stamp.
-            old.execute_batch("DROP TABLE podcast_subtitles; DROP TABLE podcast_episodes; DROP TABLE podcast_shows;
+            old.execute_batch("DROP TABLE recommend_feature_upload_receipt; DROP TABLE recommend_track_feature_cache; DROP TABLE recommend_qualified_track_account;
+                DROP TABLE recommend_upload_queue; DROP TABLE track_styles;
+                DROP TABLE podcast_subtitles; DROP TABLE podcast_episodes; DROP TABLE podcast_shows;
                 ALTER TABLE tracks DROP COLUMN recording_version; ALTER TABLE tracks DROP COLUMN isrc; ALTER TABLE tracks DROP COLUMN duration_reliable;
                 DELETE FROM schema_migrations WHERE version >= 26; PRAGMA journal_mode = DELETE;").unwrap();
-            assert_eq!(old.query_row("SELECT MAX(version) FROM schema_migrations", [], |row| row.get::<_, i64>(0)).unwrap(), 25);
+            assert_eq!(
+                old.query_row("SELECT MAX(version) FROM schema_migrations", [], |row| row
+                    .get::<_, i64>(
+                    0
+                ))
+                .unwrap(),
+                25
+            );
             assert_eq!(old.query_row("SELECT COUNT(*) FROM sqlite_master WHERE name IN ('podcast_shows', 'podcast_episodes', 'podcast_subtitles', 'idx_podcast_episodes_show')", [], |row| row.get::<_, i64>(0)).unwrap(), 0);
         }
         let original_source = std::fs::read(&backup_path).unwrap();
         let target = Database::open(&directory.0.join("nonempty-target.db")).unwrap();
         add_track(&target, "owned-shared", "live title");
         add_track(&target, "owned-target-only", "target unique track");
-        let target_playlist = target.with(|conn| crate::db::store::create_playlist(conn, "target unique playlist")).unwrap();
+        let target_playlist = target
+            .with(|conn| crate::db::store::create_playlist(conn, "target unique playlist"))
+            .unwrap();
         target.with(|conn| {
             crate::db::store::set_setting(conn, "owned.merge.key", "live value")?;
             conn.execute("UPDATE play_history SET played_duration_ms = 66 WHERE track_id = 'owned-shared'", [])?;
@@ -1061,45 +1163,111 @@ mod tests {
         assert_eq!(result.tracks, 3);
         assert_eq!(result.history, 3);
         assert!(has_track(&target, "owned-from-v25") && has_track(&target, "owned-target-only"));
-        assert_eq!(target.with(|conn| conn.query_row("SELECT title FROM tracks WHERE id = 'owned-shared'", [], |row| row.get::<_, String>(0))).unwrap(), "live title");
-        assert_eq!(setting(&target, "owned.merge.key").as_deref(), Some("live value"));
-        assert_eq!(target.with(|conn| conn.query_row("SELECT played_duration_ms FROM play_history WHERE track_id = 'owned-shared'", [], |row| row.get::<_, i64>(0))).unwrap(), 66);
+        assert_eq!(
+            target
+                .with(|conn| conn.query_row(
+                    "SELECT title FROM tracks WHERE id = 'owned-shared'",
+                    [],
+                    |row| row.get::<_, String>(0)
+                ))
+                .unwrap(),
+            "live title"
+        );
+        assert_eq!(
+            setting(&target, "owned.merge.key").as_deref(),
+            Some("live value")
+        );
+        assert_eq!(
+            target
+                .with(|conn| conn.query_row(
+                    "SELECT played_duration_ms FROM play_history WHERE track_id = 'owned-shared'",
+                    [],
+                    |row| row.get::<_, i64>(0)
+                ))
+                .unwrap(),
+            66
+        );
         assert_eq!(target.with(|conn| conn.query_row("SELECT COUNT(*) FROM playlist_tracks pt JOIN playlists p ON p.id = pt.playlist_id WHERE p.pid = ?1 AND pt.track_id = 'owned-target-only'", [&target_playlist], |row| row.get::<_, i64>(0))).unwrap(), 1);
-        assert_eq!(target.with(|conn| conn.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |row| row.get::<_, i64>(0))).unwrap(), 0);
-        assert_eq!(std::fs::read(&backup_path).unwrap(), original_source, "migration must touch only the import copy");
-        let old = Connection::open_with_flags(&backup_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
-        assert_eq!(old.query_row("SELECT MAX(version) FROM schema_migrations", [], |row| row.get::<_, i64>(0)).unwrap(), 25);
+        assert_eq!(
+            target
+                .with(|conn| conn.query_row(
+                    "SELECT COUNT(*) FROM pragma_foreign_key_check",
+                    [],
+                    |row| row.get::<_, i64>(0)
+                ))
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            std::fs::read(&backup_path).unwrap(),
+            original_source,
+            "migration must touch only the import copy"
+        );
+        let old =
+            Connection::open_with_flags(&backup_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .unwrap();
+        assert_eq!(
+            old.query_row("SELECT MAX(version) FROM schema_migrations", [], |row| row
+                .get::<_, i64>(
+                0
+            ))
+            .unwrap(),
+            25
+        );
         assert_eq!(old.query_row("SELECT COUNT(*) FROM sqlite_master WHERE name IN ('podcast_shows', 'podcast_episodes', 'podcast_subtitles')", [], |row| row.get::<_, i64>(0)).unwrap(), 0);
-        assert_eq!(std::fs::read_dir(&work).unwrap().count(), 0, "the actual migrated import copy must be cleaned up");
+        assert_eq!(
+            std::fs::read_dir(&work).unwrap().count(),
+            0,
+            "the actual migrated import copy must be cleaned up"
+        );
         drop(old);
         drop(target);
     }
 
     #[test]
     fn public_import_v25_into_nonempty_replace_keeps_actual_safety_snapshot() {
-        assert_eq!(crate::db::migrations::CURRENT_VERSION, 29, "fixture removes known v26-v29 additions");
+        assert_eq!(
+            crate::db::migrations::CURRENT_VERSION,
+            32,
+            "fixture removes known v26-v32 additions"
+        );
         let directory = OwnedImportDirectory::new("v25-replace");
         let backup_path = directory.0.join("old-v25.db");
         {
             let source = Database::open(&backup_path).unwrap();
             add_track(&source, "owned-shared", "backup title");
             add_track(&source, "owned-from-v25", "old imported track");
-            source.with(|conn| crate::db::store::set_setting(conn, "owned.merge.key", "backup value")).unwrap();
-            source.with(|conn| conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")).unwrap();
+            source
+                .with(|conn| crate::db::store::set_setting(conn, "owned.merge.key", "backup value"))
+                .unwrap();
+            source
+                .with(|conn| conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)"))
+                .unwrap();
         }
         {
             let old = Connection::open(&backup_path).unwrap();
-            old.execute_batch("DROP TABLE podcast_subtitles; DROP TABLE podcast_episodes; DROP TABLE podcast_shows;
+            old.execute_batch("DROP TABLE recommend_feature_upload_receipt; DROP TABLE recommend_track_feature_cache; DROP TABLE recommend_qualified_track_account;
+                DROP TABLE recommend_upload_queue; DROP TABLE track_styles;
+                DROP TABLE podcast_subtitles; DROP TABLE podcast_episodes; DROP TABLE podcast_shows;
                 ALTER TABLE tracks DROP COLUMN recording_version; ALTER TABLE tracks DROP COLUMN isrc; ALTER TABLE tracks DROP COLUMN duration_reliable;
                 DELETE FROM schema_migrations WHERE version >= 26; PRAGMA journal_mode = DELETE;").unwrap();
-            assert_eq!(old.query_row("SELECT MAX(version) FROM schema_migrations", [], |row| row.get::<_, i64>(0)).unwrap(), 25);
+            assert_eq!(
+                old.query_row("SELECT MAX(version) FROM schema_migrations", [], |row| row
+                    .get::<_, i64>(
+                    0
+                ))
+                .unwrap(),
+                25
+            );
             assert_eq!(old.query_row("SELECT COUNT(*) FROM sqlite_master WHERE name IN ('podcast_shows', 'podcast_episodes', 'podcast_subtitles', 'idx_podcast_episodes_show')", [], |row| row.get::<_, i64>(0)).unwrap(), 0);
         }
         let original_source = std::fs::read(&backup_path).unwrap();
         let target = Database::open(&directory.0.join("nonempty-target.db")).unwrap();
         add_track(&target, "owned-shared", "live title");
         add_track(&target, "owned-target-only", "target unique track");
-        let target_playlist = target.with(|conn| crate::db::store::create_playlist(conn, "target unique playlist")).unwrap();
+        let target_playlist = target
+            .with(|conn| crate::db::store::create_playlist(conn, "target unique playlist"))
+            .unwrap();
         target.with(|conn| {
             crate::db::store::set_setting(conn, "owned.merge.key", "live value")?;
             conn.execute("UPDATE play_history SET played_duration_ms = 66 WHERE track_id = 'owned-shared'", [])?;
@@ -1113,26 +1281,131 @@ mod tests {
         assert_eq!(result.tracks, 2);
         assert_eq!(result.history, 2);
         assert!(has_track(&target, "owned-from-v25") && !has_track(&target, "owned-target-only"));
-        assert_eq!(target.with(|conn| conn.query_row("SELECT title FROM tracks WHERE id = 'owned-shared'", [], |row| row.get::<_, String>(0))).unwrap(), "backup title");
-        assert_eq!(setting(&target, "owned.merge.key").as_deref(), Some("backup value"));
-        assert_eq!(target.with(|conn| conn.query_row("SELECT played_duration_ms FROM play_history WHERE track_id = 'owned-shared'", [], |row| row.get::<_, i64>(0))).unwrap(), 6);
-        assert_eq!(target.with(|conn| conn.query_row("SELECT COUNT(*) FROM playlists WHERE pid = ?1", [&target_playlist], |row| row.get::<_, i64>(0))).unwrap(), 0);
-        assert_eq!(target.with(|conn| conn.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |row| row.get::<_, i64>(0))).unwrap(), 0);
+        assert_eq!(
+            target
+                .with(|conn| conn.query_row(
+                    "SELECT title FROM tracks WHERE id = 'owned-shared'",
+                    [],
+                    |row| row.get::<_, String>(0)
+                ))
+                .unwrap(),
+            "backup title"
+        );
+        assert_eq!(
+            setting(&target, "owned.merge.key").as_deref(),
+            Some("backup value")
+        );
+        assert_eq!(
+            target
+                .with(|conn| conn.query_row(
+                    "SELECT played_duration_ms FROM play_history WHERE track_id = 'owned-shared'",
+                    [],
+                    |row| row.get::<_, i64>(0)
+                ))
+                .unwrap(),
+            6
+        );
+        assert_eq!(
+            target
+                .with(|conn| conn.query_row(
+                    "SELECT COUNT(*) FROM playlists WHERE pid = ?1",
+                    [&target_playlist],
+                    |row| row.get::<_, i64>(0)
+                ))
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            target
+                .with(|conn| conn.query_row(
+                    "SELECT COUNT(*) FROM pragma_foreign_key_check",
+                    [],
+                    |row| row.get::<_, i64>(0)
+                ))
+                .unwrap(),
+            0
+        );
         let safety_path = PathBuf::from(result.safety_copy.unwrap());
         assert!(safety_path.starts_with(&work) && safety_path.is_file());
-        let safety = Connection::open_with_flags(&safety_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
-        assert_eq!(safety.query_row("SELECT MAX(version) FROM schema_migrations", [], |row| row.get::<_, i64>(0)).unwrap(), crate::db::migrations::CURRENT_VERSION);
-        assert_eq!(safety.query_row("SELECT title FROM tracks WHERE id = 'owned-shared'", [], |row| row.get::<_, String>(0)).unwrap(), "live title");
-        assert_eq!(safety.query_row("SELECT COUNT(*) FROM tracks WHERE id = 'owned-target-only'", [], |row| row.get::<_, i64>(0)).unwrap(), 1);
-        assert_eq!(safety.query_row("SELECT value FROM settings WHERE key = 'owned.merge.key'", [], |row| row.get::<_, String>(0)).unwrap(), "live value");
-        assert_eq!(safety.query_row("SELECT played_duration_ms FROM play_history WHERE track_id = 'owned-shared'", [], |row| row.get::<_, i64>(0)).unwrap(), 66);
+        let safety =
+            Connection::open_with_flags(&safety_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .unwrap();
+        assert_eq!(
+            safety
+                .query_row("SELECT MAX(version) FROM schema_migrations", [], |row| row
+                    .get::<_, i64>(
+                    0
+                ))
+                .unwrap(),
+            crate::db::migrations::CURRENT_VERSION
+        );
+        assert_eq!(
+            safety
+                .query_row(
+                    "SELECT title FROM tracks WHERE id = 'owned-shared'",
+                    [],
+                    |row| row.get::<_, String>(0)
+                )
+                .unwrap(),
+            "live title"
+        );
+        assert_eq!(
+            safety
+                .query_row(
+                    "SELECT COUNT(*) FROM tracks WHERE id = 'owned-target-only'",
+                    [],
+                    |row| row.get::<_, i64>(0)
+                )
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            safety
+                .query_row(
+                    "SELECT value FROM settings WHERE key = 'owned.merge.key'",
+                    [],
+                    |row| row.get::<_, String>(0)
+                )
+                .unwrap(),
+            "live value"
+        );
+        assert_eq!(
+            safety
+                .query_row(
+                    "SELECT played_duration_ms FROM play_history WHERE track_id = 'owned-shared'",
+                    [],
+                    |row| row.get::<_, i64>(0)
+                )
+                .unwrap(),
+            66
+        );
         assert_eq!(safety.query_row("SELECT COUNT(*) FROM playlist_tracks pt JOIN playlists p ON p.id = pt.playlist_id WHERE p.pid = ?1 AND pt.track_id = 'owned-target-only'", [&target_playlist], |row| row.get::<_, i64>(0)).unwrap(), 1);
-        assert_eq!(safety.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |row| row.get::<_, i64>(0)).unwrap(), 0);
+        assert_eq!(
+            safety
+                .query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |row| {
+                    row.get::<_, i64>(0)
+                })
+                .unwrap(),
+            0
+        );
         assert_eq!(std::fs::read(&backup_path).unwrap(), original_source);
-        let old = Connection::open_with_flags(&backup_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
-        assert_eq!(old.query_row("SELECT MAX(version) FROM schema_migrations", [], |row| row.get::<_, i64>(0)).unwrap(), 25);
+        let old =
+            Connection::open_with_flags(&backup_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .unwrap();
+        assert_eq!(
+            old.query_row("SELECT MAX(version) FROM schema_migrations", [], |row| row
+                .get::<_, i64>(
+                0
+            ))
+            .unwrap(),
+            25
+        );
         assert_eq!(old.query_row("SELECT COUNT(*) FROM sqlite_master WHERE name IN ('podcast_shows', 'podcast_episodes', 'podcast_subtitles')", [], |row| row.get::<_, i64>(0)).unwrap(), 0);
-        assert_eq!(std::fs::read_dir(&work).unwrap().count(), 1, "only the genuine pre-Replace safety snapshot may remain");
+        assert_eq!(
+            std::fs::read_dir(&work).unwrap().count(),
+            1,
+            "only the genuine pre-Replace safety snapshot may remain"
+        );
         drop(old);
         drop(safety);
         drop(target);
@@ -1177,8 +1450,15 @@ mod tests {
         import(&target, Path::new(&snapshot), ImportMode::Merge, &dir).expect("合并");
 
         // 目标自己的会话保留；源机器的"已清理"标记不能当成本机已清理
-        assert_eq!(setting(&target, SESSION_KEY).as_deref(), Some(r#"{"token":"target-token"}"#));
-        assert_eq!(setting(&target, CLEANUP_MARKER_KEY), None, "源里的清理标记不该被导入");
+        assert_eq!(
+            setting(&target, SESSION_KEY).as_deref(),
+            Some(r#"{"token":"target-token"}"#)
+        );
+        assert_eq!(
+            setting(&target, CLEANUP_MARKER_KEY),
+            None,
+            "源里的清理标记不该被导入"
+        );
         // 普通设置照旧走合并语义（目标已有值优先）
         assert_eq!(setting(&target, "ui.theme").as_deref(), Some("light"));
 
@@ -1203,8 +1483,15 @@ mod tests {
 
         import(&target, Path::new(&snapshot), ImportMode::Replace, &dir).expect("覆盖导入");
 
-        assert_eq!(setting(&target, SESSION_KEY).as_deref(), Some(r#"{"token":"target-token"}"#));
-        assert_eq!(setting(&target, CLEANUP_MARKER_KEY), None, "目标没有的标记不该从源里补上");
+        assert_eq!(
+            setting(&target, SESSION_KEY).as_deref(),
+            Some(r#"{"token":"target-token"}"#)
+        );
+        assert_eq!(
+            setting(&target, CLEANUP_MARKER_KEY),
+            None,
+            "目标没有的标记不该从源里补上"
+        );
         // 非安全区的设置随覆盖导入更新
         assert_eq!(setting(&target, "ui.theme").as_deref(), Some("dark"));
 

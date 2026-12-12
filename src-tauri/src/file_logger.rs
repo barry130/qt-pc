@@ -342,7 +342,7 @@ pub fn install_panic_hook() {
         // rodio 的 error callback，输出流从此静默死亡、`Player::get_pos()`/`empty()`
         // 双双冻结 —— 必须通知引擎去看门狗兜底（2026-10-03 卡死事故）。
         // 这里只投一条无界 channel 消息：不加锁、不写日志，钩子里可安全调用。
-        if name.starts_with("cpal") {
+        if name.starts_with("cpal") || name == "qt-wasapi-excl" {
             crate::audio::engine::notify_audio_thread_panic(&format!("{name}: {msg}"));
         }
     }));

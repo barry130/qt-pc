@@ -19,6 +19,7 @@ import { BackButton } from "@/components/layout/BackButton";
 
 
 import { DetailHero, EmptyState, HeroCover, HeroEyebrow, HeroMeta, HeroPlayButton, HeroTitle } from "@/components/ui";
+import { AddAllToQueueButton } from "@/components/player/AddAllToQueueButton";
 /**
  * 歌手页（路由 /artist/$platform/$id）。
  *
@@ -190,6 +191,7 @@ function ArtistPageContent({ platform, name, artistId }: {
                     : `共 ${songs.length} 首歌`}</HeroMeta>
             <div className="mt-2 flex flex-wrap items-center gap-2">
               <HeroPlayButton disabled={loading || visibleSongs.length === 0} onClick={() => void playQueue(sortedSongs, 0)} />
+              <AddAllToQueueButton tracks={sortedSongs} disabled={loading} />
             </div>
           </div>
 

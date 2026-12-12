@@ -67,3 +67,4 @@ pub const SETTING_DAILY_RECOMMEND_TASTE: &str = "dailyRecommend.taste";
 pub const SETTING_PLAY_LOCAL_FIRST: &str = "play.localFirst";
 /// Live-caption recognizer preference (auto / sensevoice / whisper).
 pub const SETTING_LIVE_SUBTITLE_ENGINE: &str = "subtitle.liveEngine";
+pub const SETTING_STYLE_ANALYSIS_ENABLED: &str = "fx.styleAnalysisEnabled";

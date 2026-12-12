@@ -24,7 +24,15 @@ import {
   sourceDownloadQualityOf,
   sourcePlayQualityOf,
 } from "@/lib/source-quality";
-import { policyOrder, readSourcePolicy, sourcePolicyError, sourcePolicySnapshot, SOURCE_POLICY_CHANGED_EVENT, type SourcePolicy } from "@/lib/source-policy";
+import {
+  policyOrder,
+  readSourcePolicy,
+  reconcileSourcePolicyCatalog,
+  sourcePolicyError,
+  sourcePolicySnapshot,
+  SOURCE_POLICY_CHANGED_EVENT,
+  type SourcePolicy,
+} from "@/lib/source-policy";
 import { defaultSourcePolicy, policySourceEnabled } from "@/lib/source-policy-model";
 
 /**
@@ -208,6 +216,12 @@ async function load(set: (partial: Partial<SourceRegistryStore>) => void): Promi
       !before.ready ||
       JSON.stringify(before.catalog) !== JSON.stringify(registry.sources) ||
       JSON.stringify(before.qualities) !== JSON.stringify(registry.qualities);
+    if (registry.sourcePolicyVersion === 1) {
+      // First-seen platforms are enabled once, but an explicit all-off policy
+      // remains all-off. A failed preference write must not hide the catalog.
+      await reconcileSourcePolicyCatalog(registry.sources.map(source => source.id)).catch(() => undefined);
+      if (disposed) return;
+    }
     const policy = sourcePolicySnapshot();
     const sources = enabledCatalog(registry.sources, policy);
     set({

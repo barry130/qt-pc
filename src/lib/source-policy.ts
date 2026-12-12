@@ -1,7 +1,13 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import * as ipc from "@/services/ipc";
-import { defaultSourcePolicy, parseSourcePolicy, policySourceEnabled, type SourcePolicy } from "./source-policy-model";
+import {
+  defaultSourcePolicy,
+  parseSourcePolicy,
+  policySourceEnabled,
+  reconcilePolicySourceCatalog,
+  type SourcePolicy,
+} from "./source-policy-model";
 export { policyOrder, togglePolicySource, movePolicySource, type SourcePolicy } from "./source-policy-model";
 
 export const SOURCE_POLICY_KEY = "source.platformPolicy.v1";
@@ -16,7 +22,12 @@ let readEpoch = 0;
 let loadError = "";
 
 export function sourcePolicySnapshot(): SourcePolicy {
-  return { version: 1, enabled: policy.enabled === null ? null : [...policy.enabled], order: [...policy.order] };
+  return {
+    version: 1,
+    enabled: policy.enabled === null ? null : [...policy.enabled],
+    order: [...policy.order],
+    known: [...(policy.known ?? [])],
+  };
 }
 export function sourcePolicyError(): string { return loadError; }
 export function sourcePolicyRevision(): number { return revision; }
@@ -77,14 +88,28 @@ export async function waitSourcePolicy(): Promise<void> {
 export function saveSourcePolicy(next: SourcePolicy): Promise<void> {
   // Serial durable writes. A failed write never makes the UI claim the setting was saved.
   const value = parseSourcePolicy(JSON.stringify(next));
-  const task = writes.catch(() => undefined).then(async () => {
-    await invoke("source_policy_set", { policy: value });
-    readEpoch++;
-    accept(value);
-    // Read back the durable native value in the engine before new facade calls resume.
-    const { engineInvoke } = await import("@/source-engine/client");
-    await engineInvoke("sourcePolicyStatus", { refresh: true }).catch(() => undefined);
-  });
+  const task = writes.catch(() => undefined).then(() => persistSourcePolicy(value));
   writes = task.catch(() => undefined);
   return task;
+}
+
+async function persistSourcePolicy(value: SourcePolicy): Promise<void> {
+  await invoke("source_policy_set", { policy: value });
+  readEpoch++;
+  accept(value);
+  const { engineInvoke } = await import("@/source-engine/client");
+  await engineInvoke("sourcePolicyStatus", { refresh: true }).catch(() => undefined);
+}
+
+/** Persist first-seen enablement once the installed pack's catalog is known. */
+export async function reconcileSourcePolicyCatalog(catalog: readonly string[]): Promise<SourcePolicy> {
+  const task = writes.catch(() => undefined).then(async () => {
+    const current = await readSourcePolicy();
+    if (loadError) return;
+    const next = reconcilePolicySourceCatalog(current, catalog);
+    if (next !== null) await persistSourcePolicy(next);
+  });
+  writes = task.catch(() => undefined);
+  await task;
+  return sourcePolicySnapshot();
 }

@@ -19,6 +19,10 @@ vi.mock("@tanstack/react-router", () => ({
   useNavigate: () => navigate,
   useLocation: () => location,
   useRouter: () => ({ history: { canGoBack: () => false, back: vi.fn() } }),
+  useRouterState: (opts?: { select?: (snapshot: { location: { pathname: string } }) => unknown }) => {
+    const snapshot = { location };
+    return opts?.select ? opts.select(snapshot) : snapshot;
+  },
 }));
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => ({})) }));

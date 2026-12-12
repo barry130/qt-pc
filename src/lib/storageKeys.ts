@@ -70,6 +70,12 @@ export const RECOMMENDATION_SOURCE_KEY = "recommendation.sources";
 /** Account daily cache. Never merged into local recommendation history; never contains a Cookie. */
 export const ACCOUNT_DAILY_CACHE_KEY = "dailyRecommend.accountCache";
 
+/** 轻听服务端每日推荐当日缓存（按账号与口味独立，不混入本地推荐历史） */
+export const SERVER_DAILY_CACHE_KEY = "dailyRecommend.serverCache";
+
+/** 推荐批量上报的稳定客户端安装标识 */
+export const RECOMMEND_INSTALLATION_ID_KEY = "recommend.installationId";
+
 /** 每日推荐当日缓存（JSON：日期 + 曲目 + 规则版本 + 最近若干天已推荐 key） */
 export const DAILY_RECOMMEND_CACHE_KEY = "dailyRecommend.cache";
 
@@ -122,3 +128,7 @@ export const SOURCE_AUTH_USE_PLAY_KEY = "sourceAuth.usePlay";
 
 /** 自定义字体 Data URL（独立于 appearance JSON 存放，避免改缩放/换肤时反复序列化大体积字体数据） */
 export const CUSTOM_FONT_DATA_KEY = "appearance.customFontData";
+
+/** 均衡器按识别曲风自动切换预设（"true" / "false"） */
+export const AUTO_STYLE_EQ_KEY = "fx.autoStyleEq";
+export const STYLE_ANALYSIS_ENABLED_KEY = "fx.styleAnalysisEnabled";

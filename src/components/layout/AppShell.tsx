@@ -1,8 +1,8 @@
-import { Suspense, useEffect, useRef } from "react";
-import { Outlet, useLocation, useNavigate } from "@tanstack/react-router";
+import { Suspense, useEffect, useLayoutEffect, useRef } from "react";
+import { Outlet, useNavigate, useRouterState } from "@tanstack/react-router";
 import * as ipc from "@/services/ipc";
 import { ONBOARDING_KEY } from "@/lib/storageKeys";
-import { loadLocale } from "@/lib/i18n";
+import { loadLocale, useT } from "@/lib/i18n";
 import { useAuthStore } from "@/stores/auth";
 import { TitleBar } from "@/components/TitleBar";
 import { Sidebar } from "@/components/layout/Sidebar";
@@ -35,7 +35,9 @@ import { toastError } from "@/stores/toast";
 import { usePlayerStore } from "@/stores/player";
 import { usePlayingStyleStore } from "@/stores/playingStyle";
 import { PlayingBackground } from "@/components/player/PlayingBackground";
+import "@/components/player/playing-style.css";
 import { resolvePlayingBackground } from "@/lib/playing-background";
+import { flushThemeSurfaceSwitch } from "@/lib/theme-switch";
 import { useSourceRegistryStore } from "@/stores/sourceRegistry";
 import { ensureSourceAuthInjected } from "@/lib/source-auth";
 import { loadSourceQualities } from "@/lib/source-quality";
@@ -64,6 +66,7 @@ import { ScreenReaderAnnouncer } from "@/components/layout/ScreenReaderAnnouncer
 import { PageFallback } from "@/lib/lazyPage";
 import { usePlaylistFollow } from "@/hooks/usePlaylistFollow";
 import { cn } from "@/lib/utils";
+import { useSongStyleCoordinator } from "@/hooks/useSongStyleCoordinator";
 
 /**
  * 全局布局（DESIGN §5.1）：标题栏 + 侧边栏 + 内容区 + 播放条。
@@ -89,10 +92,12 @@ export function AppShell(): React.JSX.Element {
   useNowPlayingLocalMedia();
   // 窗口内播放键（B7）：空格播放/暂停、←/→ 快退快进 10s（输入框与控件自己会处理键位时让路）
   useTransportKeys();
+  const tr = useT();
   // 私人 FM 补歌心跳（A7）：不依赖 FM 页可见，离页也照常按余量补歌
   useRadioRefill();
   useBroadcastPlayback();
   usePlaylistFollow();
+  useSongStyleCoordinator();
   // 右键守卫：没用处的区域不再弹浏览器原生菜单（输入框与划选文本仍放行）
   useContextMenuGuard();
   // 外部打开（拖拽入窗 / 命令行参数 / 第二实例转发）：只挂一次，返回值只用于拖拽提示浮层
@@ -137,10 +142,21 @@ export function AppShell(): React.JSX.Element {
     s.state?.track?.picUrl ? qtresCoverUrl(s.state.track.picUrl) : null,
   );
   const navigate = useNavigate();
-  const pathname = useLocation().pathname;
+  const pathname = useRouterState({ select: (state) => state.location.pathname });
   // 非常驻路由的入场动画（常驻页由 display 切换自然重播，见 usePageEnter）
   const enterClass = usePageEnter(pathname);
   const isPlayingPage = isPlaybackPage(pathname);
+  const isDarkPlayingSurface = isPlayingPage && playingBackgroundKind !== "theme";
+  const previousDarkPlayingRef = useRef<boolean | null>(null);
+  useLayoutEffect(() => {
+    if (
+      previousDarkPlayingRef.current !== null &&
+      previousDarkPlayingRef.current !== isDarkPlayingSurface
+    ) {
+      flushThemeSurfaceSwitch();
+    }
+    previousDarkPlayingRef.current = isDarkPlayingSurface;
+  }, [isDarkPlayingSurface]);
   const broadcastActive = useBroadcastStore(s => s.status.state !== "idle");
   // 默认主题（非播放页）的「外框 + 画布」：标题栏、侧栏、播放坞落在同一层外框底色上，
   // 内容区与播放队列是嵌在外框里的圆角画布。Codex 与沉浸播放页不走这一套。
@@ -260,7 +276,7 @@ export function AppShell(): React.JSX.Element {
   }, [refreshDislikes]);
 
   return (
-    <div className="relative flex h-screen w-screen flex-col overflow-hidden bg-background text-foreground"
+    <div className={cn("relative flex h-screen w-screen flex-col overflow-hidden bg-background text-foreground", isDarkPlayingSurface && "qt-playing-dark")}
       data-playing-surface={isPlayingPage ? playingStyle : undefined}
       data-playing-background={isPlayingPage ? playingBackgroundKind : undefined}>
       {bgImage && (!isPlayingPage || playingBackgroundKind === "theme") && (
@@ -328,7 +344,7 @@ export function AppShell(): React.JSX.Element {
           // 播放页之外是 3×3 网格（列：侧栏 | 内容 | 队列；行：标题栏 | 内容 | 播放条）。
           // 默认主题：侧栏占前两行（品牌与折叠键落在标题栏那一行），播放坞横贯底行；
           // Codex：侧栏占满三行，播放条只在内容列下方（各子组件按主题放置）。
-          !isPlayingPage && "grid grid-cols-[auto_minmax(0,1fr)_auto] grid-rows-[auto_minmax(0,1fr)_auto]",
+          !isPlayingPage && "grid grid-cols-[auto_minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)_auto]",
           framed && (bgImage ? "bg-background/35 backdrop-blur-2xl" : "bg-[color:var(--sidebar-surface)]"),
         )}
       >
@@ -344,8 +360,8 @@ export function AppShell(): React.JSX.Element {
             className={cn(
               "@container/workspace relative col-start-2 row-start-2 min-h-0 min-w-0 flex-1 overflow-hidden outline-none",
               // 画布：外框上唯一的大块实底；壁纸开启时留 25% 透出壁纸
-              framed && "mr-2 border border-border/45 rounded-xl",
-              framed && (bgImage ? "bg-background/72 backdrop-blur-xl shadow-[inset_1px_1px_0_rgba(255,255,255,0.22)] dark:shadow-[inset_1px_1px_0_rgba(255,255,255,0.06)]" : "bg-background/85 backdrop-blur-xl"),
+              framed && "border border-border/45 rounded-xl",
+              framed && (bgImage ? "bg-background/72 backdrop-blur-xl shadow-[inset_1px_1px_0_rgba(255,255,255,0.22)] dark:shadow-[inset_1px_1px_0_rgba(255,255,255,0.06)]" : "bg-background"),
             )}
           >
             <div className="relative z-10 h-full">
@@ -373,20 +389,19 @@ export function AppShell(): React.JSX.Element {
               <ScrollTopLayer resetKey={pathname} />
             </ErrorBoundary>
           </main>
-          {!isPlayingPage && (
-            // 队列关闭时这一列只剩 pr-2 的外框间距：画布右沿与播放坞右沿对齐
-            <div className={cn("col-start-3 row-start-2 min-h-0 min-w-0", framed && "pr-2")}>
-              <ErrorBoundary label="播放队列">
-                <QueuePanel />
-              </ErrorBoundary>
-            </div>
-          )}
+        </div>
+
+        {/* Overlay queue panel floats above page content without taking a layout column */}
+        <div className="pointer-events-none absolute bottom-24 right-2 z-30">
+          <ErrorBoundary label={tr("shell.queuePanel")}>
+            <QueuePanel />
+          </ErrorBoundary>
         </div>
 
         <div
           className={cn(
             "@container/player-dock relative z-20 shrink-0",
-            !isPlayingPage && (codex ? "col-span-2 col-start-2 row-start-3" : "col-start-1 col-end-4 row-start-3 w-full px-2.5 pb-2 pt-1.5"),
+            !isPlayingPage && (codex ? "col-span-1 col-start-2 row-start-3" : "col-start-1 col-end-3 row-start-3 w-full px-2.5 pb-2 pt-1.5"),
           )}
         >
           <ErrorBoundary label="播放条">

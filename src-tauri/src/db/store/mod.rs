@@ -43,6 +43,7 @@ pub(crate) mod scrobbles;
 pub(crate) mod session;
 pub(crate) mod settings;
 pub(crate) mod stats;
+pub(crate) mod styles;
 pub(crate) mod tags;
 pub(crate) mod tracks;
 
@@ -60,6 +61,7 @@ pub(crate) use scrobbles::*;
 pub(crate) use session::*;
 pub(crate) use settings::*;
 pub(crate) use stats::*;
+pub(crate) use styles::*;
 pub(crate) use tags::*;
 pub(crate) use tracks::*;
 

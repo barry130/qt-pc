@@ -20,9 +20,10 @@ use rusqlite::Connection;
 use tauri::State;
 
 use crate::db::store::{
-    count_late_night_tracks, count_recent_tracks, count_unreplayed_tracks,
+    count_late_night_tracks, count_recent_tracks, count_style_root_mix_tracks,
+    count_unreplayed_tracks,
     list_favorite_tracks_by_plays, list_late_night_tracks, list_most_played_tracks,
-    list_recent_tracks, list_unreplayed_tracks,
+    list_recent_tracks, list_style_root_mix_tracks, list_unreplayed_tracks,
 };
 use crate::provider::types::Track;
 use crate::AppState;
@@ -43,6 +44,25 @@ const MOST_PLAYED_MIN_PLAYS: i64 = 2;
 /// 「久未重温」起步线：没听过 3 次谈不上重温。
 const UNHEARD_MIN_PLAYS: i64 = 3;
 
+/// Discogs 15 个大类，与前端曲风协议保持一致。
+const DISCOGS_ROOT_SPECS: &[(&str, &str, &str)] = &[
+    ("blues", "style_root_blues", "蓝调时光"),
+    ("brass-military", "style_root_brass_military", "管乐军乐"),
+    ("children", "style_root_children", "童趣音乐"),
+    ("classical", "style_root_classical", "古典纯享"),
+    ("electronic", "style_root_electronic", "电子律动"),
+    ("folk-world-country", "style_root_folk_world_country", "民谣世界"),
+    ("funk-soul", "style_root_funk_soul", "放克灵魂"),
+    ("hip-hop", "style_root_hip_hop", "说唱律动"),
+    ("jazz", "style_root_jazz", "爵士微醺"),
+    ("latin", "style_root_latin", "热辣拉丁"),
+    ("non-music", "style_root_non_music", "非音乐类"),
+    ("pop", "style_root_pop", "流行精选"),
+    ("reggae", "style_root_reggae", "雷鬼律动"),
+    ("rock", "style_root_rock", "摇滚现场"),
+    ("stage-screen", "style_root_stage_screen", "影视原声"),
+];
+
 /// 合辑卡片摘要（`list_local_mixes` 的返回）。前端先拿摘要铺卡片，
 /// 用户点开再按 `key` 取完整曲目。
 #[derive(Debug, Clone, serde::Serialize)]
@@ -61,8 +81,8 @@ pub struct LocalMixSummary {
 /// 内部完整合辑：比摘要多一份完整曲目。只在生成层流转，不出模块。
 #[derive(Debug)]
 struct LocalMix {
-    key: &'static str,
-    title: &'static str,
+    key: String,
+    title: String,
     subtitle: String,
     tracks: Vec<Track>,
 }
@@ -77,15 +97,15 @@ fn now_ms() -> i64 {
 
 /// 门槛 + 组装：曲目数够 [`MIN_TRACKS`] 才成辑，不够返回 `None`。
 fn finish_mix(
-    key: &'static str,
-    title: &'static str,
+    key: &str,
+    title: &str,
     subtitle: String,
     tracks: Vec<Track>,
 ) -> Option<LocalMix> {
     // then_some 而非 then：构造只是搬四个字段，没有额外开销
     (tracks.len() >= MIN_TRACKS).then_some(LocalMix {
-        key,
-        title,
+        key: key.to_owned(),
+        title: title.to_owned(),
         subtitle,
         tracks,
     })
@@ -163,6 +183,19 @@ fn build_mixes(conn: &Connection) -> Result<Vec<LocalMix>, rusqlite::Error> {
         mixes.push(mix);
     }
 
+    // 6. 按曲风私藏合辑（Discogs 根类顺序，满 5 首出现）
+    for &(style, key, title) in DISCOGS_ROOT_SPECS {
+        let total = count_style_root_mix_tracks(conn, style)?;
+        if (total as usize) < MIN_TRACKS {
+            continue;
+        }
+        let tracks = list_style_root_mix_tracks(conn, style, MAX_TRACKS)?;
+        if let Some(mix) = finish_mix(key, title, format!("已识别 {total} 首{title}曲目"), tracks)
+        {
+            mixes.push(mix);
+        }
+    }
+
     Ok(mixes)
 }
 
@@ -237,7 +270,8 @@ mod tests {
             album: "测试专辑".to_string(),
             pic_url: pic_url.to_string(),
             duration: 210.0,
-            recording: Default::default(), music_id: None,
+            recording: Default::default(),
+            music_id: None,
             start_ms: None,
             end_ms: None,
         }
@@ -335,9 +369,15 @@ mod tests {
         }
 
         let mixes = build_mixes(&conn).expect("build");
-        let keys: Vec<&str> = mixes.iter().map(|m| m.key).collect();
+        let keys: Vec<&str> = mixes.iter().map(|m| m.key.as_str()).collect();
         // 固定顺序 + 只含已知 key；深夜合辑允许在场/缺席，相对次序不能乱
-        let expected = ["recent", "most_played", "favorite_picks", "late_night", "nostalgic"];
+        let expected = [
+            "recent",
+            "most_played",
+            "favorite_picks",
+            "late_night",
+            "nostalgic",
+        ];
         let known: Vec<&str> = expected
             .iter()
             .copied()
@@ -380,7 +420,9 @@ mod tests {
                 2,
             );
         }
-        let tracks = mix_tracks(&conn, "recent").expect("db").expect("recent 在场");
+        let tracks = mix_tracks(&conn, "recent")
+            .expect("db")
+            .expect("recent 在场");
         assert_eq!(tracks.len(), 5);
         assert!(
             mix_tracks(&conn, "nope").expect("db").is_none(),

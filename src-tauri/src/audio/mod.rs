@@ -15,19 +15,22 @@ pub mod pcm_tap;
 #[path = "../live_subtitles/mod.rs"]
 pub mod live_subtitles;
 
+pub mod device_source;
+pub mod listening;
+mod pcm_buffer;
 mod pitch;
 pub mod pitch_setting;
-pub mod listening;
 pub mod play_intent;
 pub mod playback_commit;
 pub mod queue;
-pub mod render_control;
 pub mod range_reader;
+pub mod render_control;
 pub mod replay_gain;
-pub mod state;
-pub mod device_source;
+mod resampler;
 mod source;
 mod speed_setting;
+pub mod state;
+pub mod wasapi_exclusive;
 
 #[cfg(test)]
 mod playback_speed_tests;
@@ -38,3 +41,4 @@ pub use pcm_tap::{PcmTap, PCM_TAP_CAPACITY};
 pub use queue::Queue;
 pub use replay_gain::{ReplayGainMode, TrackGain};
 pub use state::{PlayMode, PlaybackStateSnapshot, PlaybackStatus, Quality};
+pub use wasapi_exclusive::OutputMode;

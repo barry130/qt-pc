@@ -413,6 +413,9 @@ pub(crate) const MIGRATIONS: &[(i64, &str)] = &[
     (27, V27),
     (28, V28),
     (29, V29),
+    (30, V30),
+    (31, V31),
+    (32, V32),
 ];
 
 const V1: &str = r#"
@@ -868,13 +871,101 @@ CREATE TABLE podcast_subtitles (
 );
 "#;
 
-const V28: &str = "ALTER TABLE podcast_episodes ADD COLUMN subtitle_audio_path TEXT NOT NULL DEFAULT '';";
+const V28: &str =
+    "ALTER TABLE podcast_episodes ADD COLUMN subtitle_audio_path TEXT NOT NULL DEFAULT '';";
 
 const V29: &str = "ALTER TABLE tracks ADD COLUMN recording_version TEXT;
 ALTER TABLE tracks ADD COLUMN isrc TEXT;
 ALTER TABLE tracks ADD COLUMN duration_reliable INTEGER;";
 
-pub(crate) const CURRENT_VERSION: i64 = 29;
+const V30: &str = r#"
+CREATE TABLE track_styles (
+  track_key       TEXT PRIMARY KEY,
+  platform        TEXT NOT NULL,
+  track_id        TEXT NOT NULL,
+  style           TEXT NOT NULL,
+  style_label     TEXT NOT NULL,
+  candidates_json TEXT,
+  bpm             INTEGER NOT NULL DEFAULT 0,
+  bpm_source      TEXT,
+  bpm_score       REAL,
+  confidence      REAL NOT NULL DEFAULT 0.6,
+  source          TEXT NOT NULL,
+  vocal           TEXT NOT NULL DEFAULT 'unknown',
+  vocal_source    TEXT,
+  vocal_score     REAL,
+  language        TEXT,
+  language_source TEXT,
+  feature_version TEXT,
+  model_id        TEXT,
+  model_version   TEXT,
+  sample_json     TEXT,
+  acoustic_json   TEXT,
+  raw_tags_json   TEXT,
+  report_id       TEXT,
+  updated_at      INTEGER NOT NULL
+);
+CREATE INDEX idx_track_styles_style ON track_styles(style);
+
+CREATE TABLE recommend_upload_queue (
+  item_id      TEXT PRIMARY KEY,
+  kind         TEXT NOT NULL,
+  account_id   TEXT NOT NULL DEFAULT '',
+  platform     TEXT NOT NULL,
+  track_id     TEXT NOT NULL,
+  payload_json TEXT NOT NULL,
+  created_at   INTEGER NOT NULL
+);
+CREATE INDEX idx_recommend_upload_queue_account_created ON recommend_upload_queue(account_id, created_at);
+"#;
+
+const V31: &str = r#"
+ALTER TABLE track_styles ADD COLUMN model_attempted_version TEXT;
+ALTER TABLE track_styles ADD COLUMN model_attempt_status TEXT;
+"#;
+
+const V32: &str = r#"
+CREATE TABLE recommend_qualified_track_account (
+  platform      TEXT NOT NULL,
+  track_id      TEXT NOT NULL,
+  account_id    TEXT NOT NULL,
+  qualified_at  INTEGER NOT NULL,
+  PRIMARY KEY (platform, track_id, account_id)
+);
+CREATE INDEX idx_recommend_qualified_track_account
+  ON recommend_qualified_track_account(platform, track_id);
+
+CREATE TABLE recommend_track_feature_cache (
+  platform      TEXT NOT NULL,
+  track_id      TEXT NOT NULL,
+  report_id     TEXT NOT NULL,
+  payload_json  TEXT NOT NULL,
+  updated_at    INTEGER NOT NULL,
+  PRIMARY KEY (platform, track_id)
+);
+
+CREATE TABLE recommend_feature_upload_receipt (
+  account_id  TEXT NOT NULL,
+  report_id   TEXT NOT NULL,
+  PRIMARY KEY (account_id, report_id)
+);
+
+INSERT OR IGNORE INTO recommend_qualified_track_account(platform, track_id, account_id, qualified_at)
+SELECT json_extract(payload_json, '$.play.platform'),
+       json_extract(payload_json, '$.play.trackId'),
+       account_id,
+       MAX(created_at)
+  FROM recommend_upload_queue
+ WHERE kind='play'
+   AND account_id<>''
+   AND json_valid(payload_json)
+   AND COALESCE(json_extract(payload_json, '$.play.platform'), '')<>''
+   AND COALESCE(json_extract(payload_json, '$.play.trackId'), '')<>''
+ GROUP BY json_extract(payload_json, '$.play.platform'),
+          json_extract(payload_json, '$.play.trackId'), account_id;
+"#;
+
+pub(crate) const CURRENT_VERSION: i64 = 32;
 
 /// 建表 schema_migrations 并把所有未应用版本按序执行。
 pub(crate) fn run(conn: &Connection) -> Result<(), rusqlite::Error> {
@@ -1185,7 +1276,8 @@ mod tests {
     fn podcast_v27_preserves_existing_episodes_and_progress() {
         let conn = Connection::open_in_memory().unwrap();
         for &(version, sql) in MIGRATIONS.iter().filter(|(v, _)| *v <= 26) {
-            conn.execute_batch(sql).unwrap_or_else(|e| panic!("v{version}: {e}"));
+            conn.execute_batch(sql)
+                .unwrap_or_else(|e| panic!("v{version}: {e}"));
         }
         conn.execute_batch("CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL);
             INSERT INTO schema_migrations VALUES (26, 0);
@@ -1193,16 +1285,24 @@ mod tests {
             INSERT INTO podcast_episodes VALUES ('e','s','E','','https://fixture.test/e.mp3',600000,0,0,123000,0);").unwrap();
         run(&conn).unwrap();
         run(&conn).unwrap();
-        let row: (i64, String) = conn.query_row("SELECT position_ms,transcripts_json FROM podcast_episodes WHERE id='e'", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        let row: (i64, String) = conn
+            .query_row(
+                "SELECT position_ms,transcripts_json FROM podcast_episodes WHERE id='e'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
         assert_eq!(row, (123000, "[]".into()));
-        conn.execute("INSERT INTO podcast_subtitles VALUES ('e',1,'{}')", []).unwrap();
+        conn.execute("INSERT INTO podcast_subtitles VALUES ('e',1,'{}')", [])
+            .unwrap();
     }
 
     #[test]
     fn podcast_v28_keeps_saved_subtitles_and_defaults_local_audio_to_empty() {
         let conn = Connection::open_in_memory().unwrap();
         for &(version, sql) in MIGRATIONS.iter().filter(|(v, _)| *v <= 27) {
-            conn.execute_batch(sql).unwrap_or_else(|e| panic!("v{version}: {e}"));
+            conn.execute_batch(sql)
+                .unwrap_or_else(|e| panic!("v{version}: {e}"));
         }
         conn.execute_batch("CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL);
             INSERT INTO schema_migrations VALUES (27,0);
@@ -1214,7 +1314,8 @@ mod tests {
         let row: (i64, String, String) = conn.query_row("SELECT e.position_ms,e.subtitle_audio_path,s.document_json FROM podcast_episodes e JOIN podcast_subtitles s ON s.episode_id=e.id WHERE e.id='e'", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
         assert_eq!(row.0, 123000);
         assert_eq!(row.1, "");
-        let document: crate::podcast_subtitles::SubtitleDocument = serde_json::from_str(&row.2).unwrap();
+        let document: crate::podcast_subtitles::SubtitleDocument =
+            serde_json::from_str(&row.2).unwrap();
         assert_eq!(document.revision, 2);
         assert_eq!(document.completed_chunks, vec![0]);
         assert!(document.recognizer.is_empty());
@@ -1506,7 +1607,8 @@ COMMIT;"
 
         // UNIQUE 冲突目标还在：同一歌单收藏两次 → 走 UPDATE，只留一行
         crate::db::store::add_liked_playlist(&conn, "wyy", "p1", "第一次", None, "").unwrap();
-        crate::db::store::add_liked_playlist(&conn, "wyy", "p1", "改名了", Some("http://c"), "").unwrap();
+        crate::db::store::add_liked_playlist(&conn, "wyy", "p1", "改名了", Some("http://c"), "")
+            .unwrap();
         let rows: i64 = conn
             .query_row("SELECT COUNT(*) FROM liked_playlists", [], |r| r.get(0))
             .unwrap();

@@ -121,16 +121,25 @@ security-framework = { version = "=3.7.0", default-features = false, features = 
 webview2-com = "0.39"
 windows = { version = "0.62", features = [
     "Win32_Foundation",
+    "Win32_Devices_Properties",
     # Astral 身份凭据只进 Windows Credential Manager（S03）
     "Win32_Security_Credentials",
     "Win32_Graphics_Gdi",
+    # WASAPI 独占渲染（wasapi_exclusive.rs，与 cpal 0.17.3 复用同一份 windows 0.62 特性集）
+    "Win32_Media_Audio",
+    "Win32_Media_KernelStreaming",
+    "Win32_Media_Multimedia",
     "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
     "Win32_System_Registry",
     # GetLocalTime（file_logger 的时间戳）
     "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
     "Win32_UI_Accessibility",
     "Win32_UI_HiDpi",
     "Win32_UI_Shell",
+    "Win32_UI_Shell_PropertiesSystem",
     "Win32_UI_WindowsAndMessaging",
 ] }
 
@@ -147,3 +156,46 @@ opt-level = "s"
 # 一次 invoke 失败（前端能弹出错误），音频线程另有 catch_unwind 兜底。
 # 代价是二进制略大（unwind 表），相对"闪退变报错"完全可以接受。
 strip = true
+
+# 音频编解码、相位声码器、FFT 与混音热路径单独开启最高优化等级（SIMD 自动向量化），
+# 主应用其余胶水代码保持 opt-level = "s" 控制安装包体积。
+[profile.release.package.rodio]
+opt-level = 3
+[profile.release.package.cpal]
+opt-level = 3
+[profile.release.package.pitch_shift]
+opt-level = 3
+[profile.release.package.microfft]
+opt-level = 3
+[profile.release.package.chfft]
+opt-level = 3
+[profile.release.package.symphonia]
+opt-level = 3
+[profile.release.package.symphonia-core]
+opt-level = 3
+[profile.release.package.symphonia-bundle-flac]
+opt-level = 3
+[profile.release.package.symphonia-bundle-mp3]
+opt-level = 3
+[profile.release.package.symphonia-codec-aac]
+opt-level = 3
+[profile.release.package.symphonia-codec-adpcm]
+opt-level = 3
+[profile.release.package.symphonia-codec-alac]
+opt-level = 3
+[profile.release.package.symphonia-codec-pcm]
+opt-level = 3
+[profile.release.package.symphonia-codec-vorbis]
+opt-level = 3
+[profile.release.package.symphonia-format-caf]
+opt-level = 3
+[profile.release.package.symphonia-format-isomp4]
+opt-level = 3
+[profile.release.package.symphonia-format-mkv]
+opt-level = 3
+[profile.release.package.symphonia-format-ogg]
+opt-level = 3
+[profile.release.package.symphonia-format-riff]
+opt-level = 3
+[profile.release.package.symphonia-utils-xiph]
+opt-level = 3

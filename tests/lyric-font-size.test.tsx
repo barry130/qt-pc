@@ -4,8 +4,7 @@
  *
  * 两条线：
  * 1) `useLyricFontSize` —— 读库、clamp、步进、复位、去抖落库；
- * 2) `LyricScroller` 的渲染契约 —— 高亮行/非高亮行/译文/罗马音按 1 : 0.8 : 0.7 : 0.6
- *    等比缩放，且用 rem 而不是 px（外观里的全局字体缩放要继续生效）。
+ * 2) `LyricScroller` 的渲染契约 —— 译文和罗马音跟随所在行缩放。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render } from "@testing-library/react";
@@ -120,7 +119,8 @@ describe("useLyricFontSize", () => {
 
 describe("LyricScroller 字号契约", () => {
   const lines: LyricLine[] = [
-    { timeMs: 0, text: "第一行" },
+    { timeMs: 0, text: "第一行", translation: "first", romanization: "di yi hang",
+      words: [{ text: "第一行", startMs: 0, durationMs: 1000 }] },
     { timeMs: 5_000, text: "第二行", translation: "译文", romanization: "romaji" },
   ];
 
@@ -148,14 +148,23 @@ describe("LyricScroller 字号契约", () => {
     expect(row(1).style.fontSize).toBe("1.000rem");
   });
 
-  it("传 28 时四类文字按 1 : 0.8 : 0.7 : 0.6 等比缩放", () => {
-    renderScroller(28);
-    expect(row(0).style.fontSize).toBe("1.750rem"); // 28
-    expect(row(1).style.fontSize).toBe("1.400rem"); // 22.4
-    const translation = row(1).lastElementChild as HTMLElement;
-    expect(translation.style.fontSize).toBe("1.225rem"); // 19.6
-    const romanization = row(1).children[1] as HTMLElement;
-    expect(romanization.style.fontSize).toBe("1.050rem"); // 16.8
+  it.each([LYRIC_FONT_SIZE_MIN, 20, 24, LYRIC_FONT_SIZE_MAX])("字号 %i 时逐字和普通行的副歌词都明显小于本行原文", (size) => {
+    renderScroller(size);
+    for (const line of [row(0), row(1)]) {
+      const main = parseFloat(line.style.fontSize) * 16;
+      const [romanization, translation] = Array.from(line.children).slice(1).map((node) => {
+        const fontSize = (node as HTMLElement).style.fontSize;
+        expect(fontSize).toMatch(/rem$/);
+        return parseFloat(fontSize) * 16;
+      });
+      expect(romanization).toBeGreaterThanOrEqual(main * 0.64);
+      expect(romanization).toBeLessThanOrEqual(translation!);
+      expect(translation).toBeLessThan(main * 0.79);
+      if (main >= 18) {
+        expect(romanization).toBeCloseTo(main * 0.65, 1);
+        expect(translation).toBeCloseTo(main * 0.7, 1);
+      }
+    }
   });
 
   it("行高跟着字号走（1.4 倍），不会裁字", () => {

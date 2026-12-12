@@ -155,6 +155,8 @@ export interface StyleProfileInput {
   samples: StyleSample[];
   /** 用户自己的歌单名（抽风格词用；没有就传空数组） */
   playlistNames?: string[];
+  /** 本地已识别曲风映射（`trackKey` → 15 项 Discogs 大类 ID 或中文曲风名），按样本亲和权重并入风格标签 */
+  detectedStyles?: Record<string, string>;
   /** 当前时刻（毫秒），测试注入用；缺省 `Date.now()` */
   now?: number;
 }

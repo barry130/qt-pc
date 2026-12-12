@@ -1,3 +1,4 @@
+import { canShowServerRecommendations } from "@/lib/recommend-permissions";
 import { useMemo } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { Radio as RadioIcon, SkipForward, RefreshCw, ThumbsDown, Play, Pause, Square } from "lucide-react";
@@ -9,7 +10,12 @@ import { radioOwnsQueue, useRadioStore } from "@/stores/radio";
 import { useSourceRegistryStore } from "@/stores/sourceRegistry";
 import { readAccountFmSelection } from "@/lib/account-fm-selection";
 import { usePlayerStore } from "@/stores/player";
-import { useRecommendationSourceStore } from "@/stores/recommendation-source";
+import { useSongStyleStore } from "@/stores/song-style";
+import { useRecommendationSession } from "@/hooks/useRecommendationSession";
+import {
+  resolveRecommendationOrigin,
+  useRecommendationSourceStore,
+} from "@/stores/recommendation-source";
 import { RecommendationSourceControl } from "@/components/common/RecommendationSourceControl";
 import { Button, EmptyState, PageHeader, SectionHeader, Segmented } from "@/components/ui";
 import { CollectButton } from "@/components/player/CollectButton";
@@ -60,8 +66,15 @@ export function RadioPage(): React.JSX.Element {
   const advancing = useRadioStore((s) => s.advancing);
   const playing = usePlayerStore((s) => s.state?.status === "playing");
   const toggle = usePlayerStore((s) => s.toggle);
+  const styleAnalysisEnabled = useSongStyleStore((state) => state.styleAnalysisEnabled);
+  const session = useRecommendationSession();
   const fmSource = useRecommendationSourceStore((s) => s.fm);
-  const accountMode = fmSource.origin === "account";
+  const effectiveOrigin = resolveRecommendationOrigin(
+    fmSource.origin,
+    canShowServerRecommendations(styleAnalysisEnabled, session),
+  );
+  const accountMode = effectiveOrigin === "account";
+  const serverMode = effectiveOrigin === "server";
   const catalog = useSourceRegistryStore((s) => s.sources);
   const accountSelection = useRadioStore((s) => s.accountSelection);
   const selectionRevision = useRadioStore((s) => s.selectionRevision);
@@ -87,8 +100,13 @@ export function RadioPage(): React.JSX.Element {
       <PageHeader
         className="px-0 pb-3 pt-3.5"
         title="私人 FM"
-        description={accountMode ? "跟随你的平台口味，让喜欢的音乐接着播放。"
-          : "从收藏和听歌记录中挑选，熟悉的旋律也能换个听法。"}
+        description={
+          accountMode
+            ? "跟随你的平台口味，让喜欢的音乐接着播放。"
+            : serverMode
+              ? t("serverRecommend.fm.description")
+              : "从收藏和听歌记录中挑选，熟悉的旋律也能换个听法。"
+        }
         actions={<>
           {active ? <Button variant="primary" size="sm" icon={<RadioIcon />} onClick={() => void navigate({ to: "/radio/playing" })}>{t("listening.fm.open")}</Button> : null}
           {active ? (
@@ -100,7 +118,13 @@ export function RadioPage(): React.JSX.Element {
               void start(null);
               void navigate({ to: "/radio/playing" });
             }}>
-              {loading ? accountMode ? "正在读取平台 FM…" : "正在挑选…" : "开始收听"}
+              {loading
+                ? accountMode
+                  ? "正在读取平台 FM…"
+                  : serverMode
+                    ? t("serverRecommend.fm.connecting")
+                    : t("serverRecommend.fm.picking")
+                : t("serverRecommend.fm.start")}
             </Button>
           )}
         </>}
@@ -114,6 +138,10 @@ export function RadioPage(): React.JSX.Element {
               <span aria-label="平台 FM 会话" className="hidden shrink-0 whitespace-nowrap text-xs text-muted-foreground @[32rem]:inline"
                 title={`${currentAccount.sourceName} · ${currentAccount.nickname}（${currentAccount.accountId}）· 平台原始顺序`}>
                 已接收 {receivedCount} 首
+              </span>
+            ) : active && serverMode ? (
+              <span aria-label={t("serverRecommend.fm.sessionAria")} className="hidden shrink-0 whitespace-nowrap text-xs text-muted-foreground @[32rem]:inline">
+                {t("serverRecommend.fm.receivedCount", { count: receivedCount })}
               </span>
             ) : null}
           </RecommendationSourceControl>
@@ -141,8 +169,11 @@ export function RadioPage(): React.JSX.Element {
       {error !== null ? <p role="alert" className="mb-3 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">{error}</p> : null}
       {exhausted ? (
         <p role="status" className="mb-3 rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
-          {accountMode ? "平台暂时没有新推荐，队列里的歌曲仍可继续听。"
-            : "这一轮的歌曲已全部排好。多收藏一些歌曲，推荐会更丰富。"}
+          {accountMode
+            ? "平台暂时没有新推荐，队列里的歌曲仍可继续听。"
+            : serverMode
+              ? t("serverRecommend.fm.exhausted")
+              : "这一轮的歌曲已全部排好。多收藏一些歌曲，推荐会更丰富。"}
           <Button size="xs" variant="ghost" disabled={loading} onClick={() => void start(null)}>{t("tools.fm.restart")}</Button>
         </p>
       ) : null}

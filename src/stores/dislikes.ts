@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import * as ipc from "@/services/ipc";
+import { syncServerRecommendPreference } from "@/lib/server-recommend";
 import { trackDbId } from "@/stores/downloads";
 import type { DislikeRule, Track } from "@/types";
 
@@ -96,6 +97,7 @@ export const useDislikesStore = create<DislikesStore>((set, get) => ({
         songRuleIds: { ...s.songRuleIds, [trackDbId(track)]: id },
       }));
       await get().refresh();
+      void syncServerRecommendPreference(track, "block");
     }
     return id > 0;
   },
@@ -144,6 +146,7 @@ export const useDislikesStore = create<DislikesStore>((set, get) => ({
       return { songRuleIds };
     });
     await get().refresh();
+    void syncServerRecommendPreference(track, "neutral");
     return true;
   },
 

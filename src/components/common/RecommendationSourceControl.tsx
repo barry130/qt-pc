@@ -1,13 +1,23 @@
-import { useEffect, useState } from "react";
+import { canShowServerRecommendations } from "@/lib/recommend-permissions";
+import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { Settings2, UserRound } from "lucide-react";
 import { Button, IconButton, Segmented, Select } from "@/components/ui";
 import { cn } from "@/lib/utils";
+import { useT } from "@/lib/i18n";
 import { onSourceMetaAuthChange, prepareSourceMetaAuth, sourceMetaAuthSnapshotIsCurrent, type SourceMetaAuthSnapshot } from "@/lib/source-auth";
-import { useRecommendationSourceStore, type RecommendationFeature, type RecommendationSelection } from "@/stores/recommendation-source";
+import { useRecommendationSession } from "@/hooks/useRecommendationSession";
+import {
+  resolveRecommendationOrigin,
+  useRecommendationSourceStore,
+  type RecommendationFeature,
+  type RecommendationOrigin,
+  type RecommendationSelection,
+} from "@/stores/recommendation-source";
+import { useSongStyleStore } from "@/stores/song-style";
 import { useSourceRegistryStore } from "@/stores/sourceRegistry";
 
-const ORIGIN_OPTIONS: { value: RecommendationSelection["origin"]; label: string }[] = [
+const BASE_ORIGIN_OPTIONS: { value: RecommendationOrigin; label: React.ReactNode }[] = [
   { value: "app", label: "应用推荐" },
   { value: "account", label: "平台账号" },
 ];
@@ -15,8 +25,36 @@ const ORIGIN_OPTIONS: { value: RecommendationSelection["origin"]; label: string 
 /** Daily and FM keep separate choices; selecting an account never changes global AI or auth permission. */
 export function RecommendationSourceControl(props: { feature: RecommendationFeature; value?: RecommendationSelection; className?: string; children?: React.ReactNode }): React.JSX.Element {
   const navigate = useNavigate();
+  const tr = useT();
+  const session = useRecommendationSession();
+  const styleAnalysisEnabled = useSongStyleStore((state) => state.styleAnalysisEnabled);
+  const serverAllowed = canShowServerRecommendations(styleAnalysisEnabled, session);
   const storedSelection = useRecommendationSourceStore((s) => s[props.feature]);
   const selection = props.value ?? storedSelection;
+  const effectiveOrigin = resolveRecommendationOrigin(selection.origin, serverAllowed);
+  const originOptions = useMemo(
+    () =>
+      serverAllowed
+        ? [
+            ...BASE_ORIGIN_OPTIONS,
+            {
+              value: "server" as const,
+              label: (
+                <span className="inline-flex items-center gap-1">
+                  <span>{tr("serverRecommend.originLabel")}</span>
+                  <span className="rounded bg-primary/15 px-1 py-0.5 text-2xs font-semibold leading-none tracking-wide text-primary">
+                    {tr("serverRecommend.betaBadge")}
+                  </span>
+                  <span className="rounded bg-foreground/10 px-1 py-0.5 text-2xs font-medium leading-none">
+                    {tr("serverRecommend.loginBadge")}
+                  </span>
+                </span>
+              ),
+            },
+          ]
+        : BASE_ORIGIN_OPTIONS,
+    [serverAllowed, tr],
+  );
   const load = useRecommendationSourceStore((s) => s.load);
   const setSelection = useRecommendationSourceStore((s) => s.setSelection);
   const sources = useSourceRegistryStore((s) => s.sources);
@@ -29,7 +67,7 @@ export function RecommendationSourceControl(props: { feature: RecommendationFeat
   const supported = sources.filter((source) => source.accountRecommendations?.[props.feature] === true);
   const selectedSource = sources.find((source) => source.id === selection.sourceId);
   const supportedSelection = selectedSource?.accountRecommendations?.[props.feature] === true;
-  const unsupported = selection.origin === "account" && !supportedSelection;
+  const unsupported = effectiveOrigin === "account" && !supportedSelection;
 
   useEffect(() => {
     let current = true;
@@ -40,17 +78,17 @@ export function RecommendationSourceControl(props: { feature: RecommendationFeat
 
   const [authEpoch, setAuthEpoch] = useState(0);
   useEffect(() => onSourceMetaAuthChange((sourceId) => {
-    if (selection.origin !== "account" || (sourceId !== undefined && sourceId !== selection.sourceId)) return;
+    if (effectiveOrigin !== "account" || (sourceId !== undefined && sourceId !== selection.sourceId)) return;
     setAccount(null);
     setAccountProblem(null);
     setAuthEpoch((epoch) => epoch + 1);
-  }), [selection.origin, selection.sourceId]);
+  }), [effectiveOrigin, selection.sourceId]);
 
   useEffect(() => {
     let current = true;
     setAccountProblem(null);
     setAccount(null);
-    if (selection.origin === "account" && supportedSelection) {
+    if (effectiveOrigin === "account" && supportedSelection) {
       void prepareSourceMetaAuth(selection.sourceId).then((snapshot) => {
         if (current && sourceMetaAuthSnapshotIsCurrent(snapshot)) setAccount(snapshot);
       }).catch((err: unknown) => {
@@ -63,16 +101,20 @@ export function RecommendationSourceControl(props: { feature: RecommendationFeat
       });
     }
     return () => { current = false; };
-  }, [selection.origin, selection.sourceId, supportedSelection, authEpoch]);
+  }, [effectiveOrigin, selection.sourceId, supportedSelection, authEpoch]);
 
-  const changeOrigin = (origin: RecommendationSelection["origin"]): void => {
+  const changeOrigin = (origin: RecommendationOrigin): void => {
+    if (origin === "server" && !canShowServerRecommendations(useSongStyleStore.getState().styleAnalysisEnabled)) return;
     const sourceId = selection.sourceId || (origin === "account" ? supported[0]?.id || "" : "");
     if (origin === "account" && sourceId === "") {
       setError(`当前音源包尚未提供${label}的账号推荐，请升级音源包。`);
       return;
     }
     setError(null);
-    void setSelection(props.feature, { origin, sourceId }).catch(() => setError("推荐来源保存失败，请重试。"));
+    void setSelection(props.feature, {
+      origin,
+      sourceId: origin === "server" ? "" : sourceId,
+    }).catch(() => setError(tr("serverRecommend.saveFailed")));
   };
 
   const currentAccount = account?.sourceId === selection.sourceId && sourceMetaAuthSnapshotIsCurrent(account) ? account : null;
@@ -81,9 +123,9 @@ export function RecommendationSourceControl(props: { feature: RecommendationFeat
   return (
     <section aria-label={`${label}设置`} className={cn("@container flex min-w-0 shrink-0 flex-col gap-2", props.className)}>
       <div className="flex min-w-0 flex-wrap items-center gap-2">
-        <Segmented value={selection.origin} options={ORIGIN_OPTIONS} onChange={changeOrigin} label={label}
+        <Segmented value={effectiveOrigin} options={originOptions} onChange={changeOrigin} label={label}
           className="shrink-0 whitespace-nowrap" />
-        {selection.origin === "account" ? (
+        {effectiveOrigin === "account" ? (
           <Select aria-label={props.feature === "daily" ? "每日推荐平台" : "私人 FM 平台"}
             wrapperClassName="w-30 shrink-0 @[24rem]:w-36" value={selection.sourceId} onChange={(event) => {
               setError(null);
@@ -93,7 +135,7 @@ export function RecommendationSourceControl(props: { feature: RecommendationFeat
             {supported.map((source) => <option key={source.id} value={source.id}>{source.name}</option>)}
           </Select>
         ) : null}
-        {selection.origin === "account" && supportedSelection ? (
+        {effectiveOrigin === "account" && supportedSelection ? (
           <div className="flex min-w-10 flex-1 items-center gap-1.5">
             {currentAccount ? (
               <>
@@ -116,7 +158,7 @@ export function RecommendationSourceControl(props: { feature: RecommendationFeat
         ) : null}
         {props.children}
       </div>
-      {selection.origin === "account" && supportedSelection && currentAccountProblem !== null
+      {effectiveOrigin === "account" && supportedSelection && currentAccountProblem !== null
         ? <p role="alert" className="text-xs text-destructive">{currentAccountProblem}</p> : null}
       {unsupported ? (
         <div className="flex flex-wrap items-center gap-2">

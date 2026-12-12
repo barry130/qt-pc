@@ -35,7 +35,6 @@ export interface FontStylePreset {
   id: FontStyleId;
   nameKey: MessageKey;
   descriptionKey: MessageKey;
-  hero?: boolean;
 }
 
 export const FONT_STYLES: readonly FontStylePreset[] = [
@@ -43,7 +42,6 @@ export const FONT_STYLES: readonly FontStylePreset[] = [
     id: "studio",
     nameKey: "appearance.fontStyle.studio",
     descriptionKey: "appearance.fontStyle.studioDesc",
-    hero: true,
   },
   {
     id: "system",

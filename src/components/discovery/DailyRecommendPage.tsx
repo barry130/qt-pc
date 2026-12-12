@@ -1,4 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { canShowServerRecommendations } from "@/lib/recommend-permissions";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useT } from "@/lib/i18n";
 import { useNavigate } from "@tanstack/react-router";
 import { listen } from "@tauri-apps/api/event";
 import { SOURCE_META_CHANGED_EVENT, SOURCE_PACK_CHANGED_EVENT } from "@/services/ipc";
@@ -7,11 +9,18 @@ import { safeAccountRecommendationError } from "@/lib/account-recommendation-err
 import { RefreshCw, SlidersHorizontal } from "lucide-react";
 import type { Track } from "@/types";
 import { usePlayerStore } from "@/stores/player";
-import { useRecommendationSourceStore } from "@/stores/recommendation-source";
+import { useAuthStore } from "@/stores/auth";
+import { useRecommendationSession } from "@/hooks/useRecommendationSession";
+import {
+  resolveRecommendationOrigin,
+  useRecommendationSourceStore,
+} from "@/stores/recommendation-source";
+import { deriveAccountId, useSongStyleStore } from "@/stores/song-style";
 import { useSourceRegistryStore } from "@/stores/sourceRegistry";
 import { RecommendationSourceControl } from "@/components/common/RecommendationSourceControl";
 import { useKeepAliveActive } from "@/components/layout/keepAliveActive";
 import { qtresCoverUrl } from "@/lib/lrc";
+import { setActivePlayAttribution } from "@/lib/server-recommend";
 import { retainTrackSelection, trackSelectionKey } from "@/lib/track-selection";
 import { errMsg } from "@/lib/utils";
 import { toast, toastError } from "@/stores/toast";
@@ -22,6 +31,7 @@ import { DEFAULT_TRACK_SORT, parseTrackSort, sortTracks } from "@/lib/track-sort
 import { BatchBar } from "./BatchBar";
 import { ErrorRetry, TrackRowsSkeleton } from "./Skeletons";
 import { Button, CONTROL_TRACK, DetailHero, EmptyState, HeroCover, HeroEyebrow, HeroPlayButton, HeroTitle } from "@/components/ui";
+import { AddAllToQueueButton } from "@/components/player/AddAllToQueueButton";
 import {
   DAILY_HISTORY_DAYS,
   DAILY_MODE_LABEL,
@@ -69,10 +79,19 @@ import {
  */
 export function DailyRecommendPage(): React.JSX.Element {
   const navigate = useNavigate();
+  const tr = useT();
   const active = useKeepAliveActive();
   const playQueue = usePlayerStore((s) => s.playQueue);
+  const authSession = useRecommendationSession();
+  const styleAnalysisEnabled = useSongStyleStore((state) => state.styleAnalysisEnabled);
+  const serverAllowed = canShowServerRecommendations(styleAnalysisEnabled, authSession);
+  const loggedIn = authSession !== null;
   const dailySource = useRecommendationSourceStore((s) => s.daily);
-  const accountMode = dailySource.origin === "account";
+  const effectiveOrigin = resolveRecommendationOrigin(dailySource.origin, serverAllowed);
+  const accountMode = effectiveOrigin === "account";
+  const serverMode = effectiveOrigin === "server";
+  const serverAccountId = useAuthStore((state) => serverMode ? deriveAccountId(state.session, state.profile) : "");
+  const serverSession = serverMode ? authSession : null;
   const selectionRevision = useRecommendationSourceStore((s) => s.dailyRevision);
   const sourceName = useSourceRegistryStore((s) => s.sources.find((source) => source.id === dailySource.sourceId)?.name ?? dailySource.sourceId);
 
@@ -125,6 +144,10 @@ export function DailyRecommendPage(): React.JSX.Element {
     }
   }, []);
 
+  useLayoutEffect(() => {
+    if (dailySource.origin === "server") invalidate();
+  }, [dailySource.origin, serverSession, serverAccountId, invalidate]);
+
   // Revocation is subscribed while hidden too; initial engine readiness is not a pack replacement.
   useEffect(() => {
     const refresh = (): void => {
@@ -153,7 +176,12 @@ export function DailyRecommendPage(): React.JSX.Element {
         if (disposed) unlisten(); else unlisteners.push(unlisten);
       }).catch(() => undefined);
     }
-    return () => { disposed = true; stopSelection(); stopContext(); for (const unlisten of unlisteners) unlisten(); };
+    return () => {
+      disposed = true;
+      stopSelection();
+      stopContext();
+      for (const unlisten of unlisteners) unlisten();
+    };
   }, [invalidate]);
 
   /** Cache, progress, errors and finally all belong to the same request/provider epoch. */
@@ -174,14 +202,22 @@ export function DailyRecommendPage(): React.JSX.Element {
       if (!isCurrent()) return;
       const snapshot = useRecommendationSourceStore.getState();
       provider = { ...snapshot.daily, revision: snapshot.dailyRevision };
+      const effectiveProviderOrigin = resolveRecommendationOrigin(
+        snapshot.daily.origin,
+        canShowServerRecommendations(useSongStyleStore.getState().styleAnalysisEnabled),
+      );
       let currentMode: DailyRecommendMode | undefined;
       let currentTaste = tasteOverride;
       // Account requests never read or alter the application/global AI and local taste settings.
-      if (provider.origin === "app") {
+      if (effectiveProviderOrigin === "app") {
         const preferences = await Promise.all([readMode(), currentTaste === undefined ? readTaste() : Promise.resolve(currentTaste)]);
         if (!isCurrent()) return;
         [currentMode, currentTaste] = preferences;
         setMode(currentMode); setTaste(currentTaste);
+      } else if (effectiveProviderOrigin === "server") {
+        currentTaste = currentTaste === undefined ? await readTaste() : currentTaste;
+        if (!isCurrent()) return;
+        setTaste(currentTaste);
       }
       let next = checkCache ? await loadTodayResult(currentMode, currentTaste) : null;
       if (!isCurrent()) return;
@@ -205,15 +241,29 @@ export function DailyRecommendPage(): React.JSX.Element {
   const load = useCallback((): Promise<void> => runRequest(false, undefined, true), [runRequest]);
 
   const pickTaste = useCallback(async (next: DailyTaste): Promise<void> => {
-    if (useRecommendationSourceStore.getState().daily.origin === "account" || next === taste || runningRef.current) return;
+    const effectiveCurrent = resolveRecommendationOrigin(
+      useRecommendationSourceStore.getState().daily.origin,
+      canShowServerRecommendations(useSongStyleStore.getState().styleAnalysisEnabled),
+    );
+    if (effectiveCurrent === "account" || next === taste || runningRef.current) return;
     const epoch = providerEpochRef.current;
     setTaste(next);
     try { await saveTaste(next); } catch { /* The explicit taste still applies to this generation. */ }
-    if (aliveRef.current && activeRef.current && epoch === providerEpochRef.current) await generate(true, next);
-  }, [taste, generate]);
+    if (aliveRef.current && activeRef.current && epoch === providerEpochRef.current) {
+      if (effectiveCurrent === "server") {
+        await runRequest(false, next, true);
+      } else {
+        await generate(true, next);
+      }
+    }
+  }, [taste, generate, runRequest]);
 
   const applyStyleSeeds = useCallback(async (names: string[]): Promise<void> => {
-    if (useRecommendationSourceStore.getState().daily.origin === "account" || runningRef.current || names.length === 0) return;
+    const effectiveCurrent = resolveRecommendationOrigin(
+      useRecommendationSourceStore.getState().daily.origin,
+      canShowServerRecommendations(useSongStyleStore.getState().styleAnalysisEnabled),
+    );
+    if (effectiveCurrent !== "app" || runningRef.current || names.length === 0) return;
     const epoch = providerEpochRef.current;
     try { await saveStyleSeeds(names); }
     catch (err) { if (aliveRef.current && activeRef.current && epoch === providerEpochRef.current) toastError(errMsg(err)); return; }
@@ -225,14 +275,21 @@ export function DailyRecommendPage(): React.JSX.Element {
     if (!active) { invalidate(false); return; }
     void load();
     return () => { requestIdRef.current += 1; runningRef.current = false; };
-  }, [active, dailySource.origin, dailySource.sourceId, selectionRevision, providerRefresh, load, invalidate]);
+  }, [active, effectiveOrigin, dailySource.sourceId, selectionRevision, providerRefresh, loggedIn, serverSession, serverAccountId, load, invalidate]);
 
   const songs = useMemo(() => result?.items.map((item) => item.track) ?? [], [result]);
   /** 应用推荐允许显示排序；账号推荐始终保留平台原始顺序。 */
   /** 排序作用在「可见列表」上，所以播放全部 / 批量管理 / TrackList 拿的都是这个顺序 */
   const { key: sortKey, desc: sortDesc } = parseTrackSort(sortValue);
   const sortedTracks = useMemo(() => accountMode ? songs : sortTracks(songs, sortKey, sortDesc), [accountMode, songs, sortKey, sortDesc]);
+  const markDailyAttribution = useCallback((): void => {
+    setActivePlayAttribution(
+      "daily_recommend",
+      result?.origin === "server" ? (result.recommendationId ?? null) : null,
+    );
+  }, [result?.origin, result?.recommendationId]);
   const playAll = useCallback((): void => {
+    markDailyAttribution();
     const epoch = providerEpochRef.current;
     playAbortRef.current?.abort();
     const controller = new AbortController();
@@ -241,7 +298,7 @@ export function DailyRecommendPage(): React.JSX.Element {
     void playQueue(sortedTracks, 0, undefined, isCurrent, controller.signal)
       .catch((err) => { if (isCurrent()) toastError(accountMode ? safeAccountRecommendationError(err).message : errMsg(err)); })
       .finally(() => { if (playAbortRef.current === controller) playAbortRef.current = null; });
-  }, [playQueue, sortedTracks, accountMode]);
+  }, [playQueue, sortedTracks, accountMode, markDailyAttribution]);
   useEffect(() => { if (accountMode) setSortValue(DEFAULT_TRACK_SORT); }, [accountMode, dailySource.sourceId]);
   const styleOptions = result?.coldStart ? (result.styleOptions ?? []) : [];
 
@@ -321,13 +378,24 @@ export function DailyRecommendPage(): React.JSX.Element {
             <HeroEyebrow className="truncate text-2xs">{/* 本地模型精选时把模型名也写出来：用户要能看出「这次真的是哪个模型在挑」 */}
               {accountMode
                 ? `${result?.date ? `${result.date} · ` : ""}${sourceName || "平台账号"} · 平台账号 · ${loading ? progress || "获取中…" : `共 ${songs.length} 首`}`
+                : serverMode
+                  ? tr("serverRecommend.daily.eyebrow", {
+                      datePrefix: result?.date ? `${result.date} · ` : "",
+                      taste: tasteLabel,
+                      status: loading ? progress || tr("serverRecommend.daily.fetchingShort") : tr("serverRecommend.daily.totalCount", { count: songs.length }),
+                    })
                 : result
                   ? `${result.date} · ${modeLabel}${result.model ? ` · ${result.model}` : ""} · ${tasteLabel} · ${loading ? progress || "生成中…" : `共 ${songs.length} 首`}`
                   : "全部已装音源"}</HeroEyebrow>
             <HeroTitle>{result?.title || "每日推荐"}</HeroTitle>
             {/* 摘要只给两行：hero 高度由封面定死，多一行就会把页头撑高 */}
             <p className="mt-1 line-clamp-1 text-xs text-muted-foreground">
-              {result?.summary || (accountMode ? "仅使用所选平台账号的每日推荐，保留平台返回顺序。" : "按你的播放记录挑的，每天换一批")}
+              {result?.summary ||
+                (accountMode
+                  ? "仅使用所选平台账号的每日推荐，保留平台返回顺序。"
+                  : serverMode
+                    ? tr("serverRecommend.daily.heroSummary")
+                    : "按你的播放记录挑的，每天换一批")}
             </p>
             {/* 口味画像 + 本期风格线并排一行：页头高度由封面定死，右侧内容不能
                 再多占一行（用户 2026-10-24：「高度不要超过图片，内容全部往右边搭」）。
@@ -337,7 +405,7 @@ export function DailyRecommendPage(): React.JSX.Element {
                   候选池搜宽后要把「这期覆盖了哪几条线」摊开；老缓存没有 styleLanes、
                   或这次没有风格线证据（空数组）→ chips 部分整块不渲染。 */}
             <div className="mt-1.5 flex min-w-0 items-center gap-2">
-              {!accountMode && result?.profileText ? (
+              {!accountMode && !serverMode && result?.profileText ? (
                 <p
                   className="min-w-0 truncate text-xs text-muted-foreground"
                   title={`口味画像：${result.profileText}`}
@@ -345,7 +413,7 @@ export function DailyRecommendPage(): React.JSX.Element {
                   口味画像：{result.profileText}
                 </p>
               ) : null}
-              {!accountMode && result?.styleLanes?.length ? (
+              {!accountMode && !serverMode && result?.styleLanes?.length ? (
                 <div className="flex shrink-0 items-center gap-1.5">
                   <span className="text-2xs text-muted-foreground">本期风格</span>
                   <ul role="list" aria-label="本期风格" className="flex items-center gap-1.5">
@@ -388,8 +456,9 @@ export function DailyRecommendPage(): React.JSX.Element {
               {!accountMode ? <span className="mx-0.5 h-4 w-px shrink-0 bg-border" aria-hidden /> : null}
 
               <HeroPlayButton disabled={songs.length === 0} onClick={playAll} />
+              <AddAllToQueueButton tracks={sortedTracks} disabled={loading} />
               <IconButton
-                label={accountMode ? "刷新平台推荐" : "换一批"}
+                label={accountMode ? "刷新平台推荐" : serverMode ? tr("serverRecommend.daily.refresh") : "换一批"}
                 variant="outline"
                 size="lg"
                 disabled={loading}
@@ -397,7 +466,7 @@ export function DailyRecommendPage(): React.JSX.Element {
               >
                 <RefreshCw className={loading ? "animate-spin" : undefined} />
               </IconButton>
-              {!accountMode ? <IconButton
+              {!accountMode && !serverMode ? <IconButton
                 label="AI 模式设置"
                 variant="outline"
                 size="lg"
@@ -429,7 +498,7 @@ export function DailyRecommendPage(): React.JSX.Element {
 
       {/* 冷启动：没有播放历史/收藏/风格种子时，先让用户点几个风格当画像起点。
           不选也能看下面这批平台新歌 —— 等于自动兜底"先给内容"，不让新用户对着空页面。 */}
-      {!accountMode && result?.coldStart ? (
+      {!accountMode && !serverMode && result?.coldStart ? (
         <section className="shrink-0 border-b border-border bg-secondary/30 px-6 py-4">
           <p className="text-sm font-medium">你爱听什么风格？</p>
           <p className="mt-0.5 text-xs text-muted-foreground">
@@ -480,7 +549,7 @@ export function DailyRecommendPage(): React.JSX.Element {
 
       <div className="min-h-0 flex-1 overflow-y-auto">
         {error ? (
-          <ErrorRetry message={`${accountMode ? "获取失败" : "生成失败"}：${error}`} onRetry={() => void generate(true)} />
+          <ErrorRetry message={`${accountMode || serverMode ? tr("serverRecommend.daily.fetchErrorPrefix") : tr("serverRecommend.daily.generateErrorPrefix")}：${error}`} onRetry={() => void generate(true)} />
         ) : loading && songs.length === 0 ? (
           <TrackRowsSkeleton rows={8} />
         ) : songs.length === 0 ? (
@@ -499,10 +568,15 @@ export function DailyRecommendPage(): React.JSX.Element {
               showCollect
               showDownload
               reasonOf={reasonOf}
+              onBeforePlay={markDailyAttribution}
               selection={{ ids: selected, onToggle: toggleSelect, onChange: setSelected }}
             />
             <p className="py-4 text-center text-xs text-muted-foreground">
-              {accountMode ? `按平台原始顺序显示，共 ${songs.length} 首；不使用应用曲库补齐或重排。` : <>
+              {accountMode
+                ? `按平台原始顺序显示，共 ${songs.length} 首；不使用应用曲库补齐或重排。`
+                : serverMode
+                  ? tr("serverRecommend.daily.footer", { count: songs.length })
+                  : <>
                 候选来自全部已装音源；心动模式优先收藏（含收藏歌单）；近 {DAILY_HISTORY_DAYS}{" "}
                 天推过的歌会排到后面，同一歌手不会连着排
               </>}

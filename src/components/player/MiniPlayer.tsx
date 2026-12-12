@@ -16,6 +16,7 @@ import { usePlayerStore } from "@/stores/player";
 import { usePlaybackEvents } from "@/hooks/usePlaybackEvents";
 import { useInterpolatedPosition } from "@/hooks/useInterpolatedPosition";
 import { useAppearanceEffect } from "@/hooks/useAppearanceEffect";
+import { useCoverColor } from "@/hooks/useCoverColor";
 import { formatTime } from "@/lib/lrc";
 import { useNowPlayingCover } from "@/hooks/useNowPlayingLocalMedia";
 import { toggleMiniPlayer } from "@/services/ipc";
@@ -48,6 +49,7 @@ export function MiniPlayer(): React.JSX.Element {
   // 迷你窗是独立 React 根，主窗口那套外观 effect 不在这里：自己挂一次，
   // 深色模式 / 皮肤主色 / 字体缩放才与主窗一致（否则小窗永远浅色）
   useAppearanceEffect();
+  useCoverColor();
   const track = usePlayerStore((s) => s.state?.track ?? null);
   const status = usePlayerStore((s) => s.state?.status ?? "stopped");
   const durationMs = usePlayerStore((s) => s.durationMs);

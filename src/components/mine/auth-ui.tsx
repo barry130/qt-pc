@@ -59,7 +59,10 @@ export function AuthInput(props: {
         onKeyDown={(e) => {
           if (e.key === "Enter") props.onEnter?.();
         }}
-        className={cn(props.action && "pr-10")}
+        className={cn(
+          props.action && "pr-10",
+          props.type === "password" && "auth-password-input",
+        )}
       />
       {props.action ? (
         <div className="absolute inset-y-0 right-0 flex items-center pr-1.5">

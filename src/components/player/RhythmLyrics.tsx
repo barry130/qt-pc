@@ -28,12 +28,12 @@ export function RhythmLyrics(props: {
 
   return (
     <section className="qt-rhythm-stage" aria-label="歌词律动" data-playing={playing}>
-      <div className="qt-rhythm-viewport" key={`${index}:${line.timeMs}:${line.text}`}>
+      <div className="qt-rhythm-viewport" key={`${index}:${line.timeMs}:${line.text}`}
+        style={{ "--rhythm-font-scale": scale } as CSSProperties}>
         <div
           className="qt-rhythm-line"
           role="group"
           aria-label={instrumental ? "间奏" : line.text}
-          style={{ "--rhythm-font-scale": scale } as CSSProperties}
         >
           {instrumental ? (
             <span className="qt-rhythm-interlude" aria-hidden>···</span>

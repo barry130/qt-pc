@@ -38,6 +38,7 @@ import { isPlaybackPage, playbackPage } from "@/lib/playback-page";
 import { useAuthStore, isAdmin } from "@/stores/auth";
 import { useDislikesStore } from "@/stores/dislikes";
 import { CollectButton } from "@/components/player/CollectButton";
+import { SongStyleBadge } from "@/components/player/SongStyleBadge";
 import { DownloadButton } from "@/components/mine/DownloadButton";
 import {
   replaceCurrentWithCandidate,
@@ -295,25 +296,17 @@ export function PlayerBar(): React.JSX.Element {
         // 「我要和左边桌面歌词打开后效果一样就行」）。队列面板本身在右侧，
         // 按钮点亮是让用户一眼看出「队列正开着」。
         //
-        // 播放页禁用（用户 m04913）：QueuePanel 是 AppShell 主区里的布局级面板，
-        // 而播放页走 isPlayingPage 分支根本不渲染它 —— 在那儿点这个按钮只会有
-        // 一个亮起来的图标、面板永远不出现，等同于坏按钮，故直接置灰不可点。
         // 私人 FM 期间禁用（用户 m18755「私人 FM 时将播放列表禁止打开」）：FM 用的是
         // 它自己往下补的那条队列，给用户看"播放列表"只会误导（面板里的内容也不属于
-        // 任何歌单），故与播放页同一处理 —— 置灰不可点。
+        // 任何歌单），故置灰不可点。播放详情页（2026-12-10 起放开）：队列面板已改为
+        // AppShell 里的悬浮窗，播放页同样能渲染，因此不再禁用。
         return (
           <ControlButton
             key="queue"
-            label={
-              isPlayingPage
-                ? "播放队列（播放页不可用）"
-                : radioActive
-                  ? "播放队列（私人 FM 期间不可用）"
-                  : "播放队列"
-            }
+            label={radioActive ? "播放队列（私人 FM 期间不可用）" : "播放队列"}
             active={queueOpen}
-            emphasis={!isPlayingPage && !radioActive}
-            disabled={isPlayingPage || radioActive}
+            emphasis={!radioActive}
+            disabled={radioActive}
             onClick={toggleQueue}
           >
             <ListMusic className="h-4 w-4" />
@@ -407,10 +400,9 @@ export function PlayerBar(): React.JSX.Element {
         // 打开后效果一样就行」）指的是队列按钮**自身点亮**——和桌面歌词按钮开启态
         // 同一套填充（见下方 "queue" 分支的 emphasis），不是整条换表面。
         // 先前试过整条换 bg-secondary / 提高不透明度，都被判定为「没有变色」/「不是
-        // 我要的」。播放页不渲染队列面板（AppShell 里 !isPlayingPage 才挂
-        // QueuePanel），且那里播放条走自己的封面色渐变，本分支不受影响。
+        // 我要的」。且那里播放条走自己的封面色渐变，本分支不受影响。
         isPlayingPage ? "border-t" : "border-border/45 bg-card/75",
-        !isPlayingPage && !compactLayout && "h-[74px] w-full rounded-xl border px-4 shadow-[0_4px_20px_-6px_rgba(0,0,0,0.12),inset_0_1px_0_rgba(255,255,255,0.4)] backdrop-blur-xl dark:shadow-[0_6px_24px_-8px_rgba(0,0,0,0.45),inset_0_1px_0_rgba(255,255,255,0.06)]",
+        !isPlayingPage && !compactLayout && "h-[74px] w-full rounded-xl border px-4 shadow-[0_4px_20px_-6px_rgba(0,0,0,0.12),inset_0_1px_0_rgba(255,255,255,0.4)] dark:shadow-[0_6px_24px_-8px_rgba(0,0,0,0.45),inset_0_1px_0_rgba(255,255,255,0.06)]",
         compactLayout && "player-bar-inline border-t border-border/70 bg-background",
       )}
       style={
@@ -467,24 +459,24 @@ export function PlayerBar(): React.JSX.Element {
             </span>
           )}
         </div>
-        <div className={cn("min-w-0 selectable", compactLayout && "flex flex-1 flex-col gap-1")}>
+        <div className={cn("min-w-0 flex-1 selectable", compactLayout && "flex flex-col gap-1")}>
           <div className="truncate text-sm font-medium">
             {track ? track.title : "未在播放"}
           </div>
-          <div className={cn("truncate text-xs text-muted-foreground", compactLayout && "flex items-center gap-2")}>
-            <span className="truncate">{track ? track.singer : "未知"}</span>
-            {compactLayout && track ? <SourceTag platform={cross?.target ?? track.platform} size="xs" /> : null}
+          <div className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
+            <span className="min-w-0 truncate">{track ? track.singer : "未知"}</span>
+            {track ? <SourceTag platform={cross?.target ?? track.platform} size="xs" className="shrink-0" /> : null}
           </div>
-          {/* 平台徽标 + 实际播的码率（不是"请求了什么"，是"真在播什么"）。
-              码率测不出来就只留平台：宁可空着，也不写个 0 kbps 冒充"码率极低"。 */}
+          {/* 实际播的码率（不是"请求了什么"，是"真在播什么"）+ 曲风摘要。
+              码率测不出来就空着，不写 0 kbps 冒充"码率极低"。 */}
           {track && !compactLayout ? (
             <div className="flex min-w-0 items-center gap-1.5 text-muted-foreground/80">
-              <SourceTag platform={cross?.target ?? track.platform} size="xs" />
               {bitrateKbps !== null ? (
-                <span className="truncate text-2xs tabular-nums">
+                <span className="shrink-0 whitespace-nowrap text-2xs tabular-nums" title={`实际码率：${bitrateKbps} kbps`}>
                   {bitrateKbps} kbps
                 </span>
               ) : null}
+              <SongStyleBadge track={track} interactive={false} className="min-w-0" />
             </div>
           ) : null}
         </div>
@@ -996,7 +988,7 @@ function QualityMenu(props: { current: Quality; platform: string }): React.JSX.E
         return (
         <div
           role="menu"
-          className="absolute bottom-full right-0 z-30 mb-2 w-44 overflow-hidden rounded-xl border border-border bg-popover/95 p-1 backdrop-blur-xl text-popover-foreground shadow-raised"
+          className="qt-dropdown-scroll absolute bottom-full right-0 z-30 mb-2 w-44 rounded-xl border border-border bg-popover/95 p-1 backdrop-blur-xl text-popover-foreground shadow-raised"
         >
           {options.map((option) => (
             <Button
@@ -1054,7 +1046,7 @@ function SpeedMenu(props: { current: number }): React.JSX.Element {
         return (
         <div
           role="menu"
-          className="absolute bottom-full right-0 z-30 mb-2 w-28 overflow-hidden rounded-xl border border-border bg-popover/95 p-1 backdrop-blur-xl text-popover-foreground shadow-raised"
+          className="qt-dropdown-scroll absolute bottom-full right-0 z-30 mb-2 w-28 rounded-xl border border-border bg-popover/95 p-1 backdrop-blur-xl text-popover-foreground shadow-raised"
         >
           {SPEED_OPTIONS.map((speed) => (
             <Button

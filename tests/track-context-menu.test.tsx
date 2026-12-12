@@ -41,9 +41,23 @@ vi.mock("@/services/ipc", () => ({
   revealLocalTrack: vi.fn(async () => undefined),
   deleteLocalTrack: vi.fn(async () => undefined),
   getLocalCover: vi.fn(async () => null),
+  styleModelStatus: vi.fn(async () => ({
+    installed: true,
+    runtimeReady: true,
+    downloading: false,
+    progressBytes: 0,
+    totalBytes: 0,
+    modelDir: "",
+    modelId: "discogs-effnet",
+    modelVersion: "discogs-test-v1",
+    error: null,
+  })),
+  styleAnalysisAnalyzeOffline: vi.fn(async () => 1),
+  resolveLocalFile: vi.fn(async () => null),
 }));
 
 import { TrackList } from "@/components/discovery/TrackList";
+import { useSongStyleStore } from "@/stores/song-style";
 import { useToastStore } from "@/stores/toast";
 import type { Track } from "@/types";
 
@@ -84,6 +98,7 @@ describe("列表行右键菜单", () => {
       fn.mockClear();
     }
     useToastStore.setState({ items: [] });
+    useSongStyleStore.setState({ styleAnalysisEnabled: true });
   });
   afterEach(() => {
     cleanup(); // 菜单 portal 在 body 上，不清理会串到下一个用例
@@ -100,6 +115,7 @@ describe("列表行右键菜单", () => {
       "下载",
       "换源…",
       "复制歌曲信息",
+      "识别曲风",
       "查看歌手",
       "查看专辑",
     ]) {
@@ -165,9 +181,24 @@ describe("列表行右键菜单", () => {
     expect(itemButton("下一首播放").disabled).toBe(false);
     expect(itemButton("加入播放队列").disabled).toBe(false);
     expect(itemButton("收藏到歌单…").disabled).toBe(false);
+    expect(itemButton("识别曲风").disabled).toBe(false);
+    fireEvent.click(itemButton("识别曲风"));
+    expect(playTrack).not.toHaveBeenCalled();
+    expect(screen.queryByRole("menu")).toBeNull();
+
+    const reopened = openMenu("歌l1");
+    const removeButton = within(reopened).getByText("从歌单移除").closest("button");
+    if (!removeButton) throw new Error("没找到菜单项「从歌单移除」");
     // 可编辑列表才有移除
-    fireEvent.click(itemButton("从歌单移除"));
+    fireEvent.click(removeButton);
     expect(onRemove).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  it("曲风识别关闭时右键菜单不展示「识别曲风」", () => {
+    useSongStyleStore.setState({ styleAnalysisEnabled: false });
+    render(<TrackList tracks={[track("1")]} />);
+    const menu = openMenu("歌1");
+    expect(within(menu).queryByText("识别曲风")).toBeNull();
   });
 });

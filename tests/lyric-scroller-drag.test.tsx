@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { LyricScroller } from "@/components/player/LyricScroller";
 import type { LyricLine } from "@/lib/lrc";
 
@@ -23,6 +23,7 @@ class TestPointerEvent extends MouseEvent {
 }
 
 let captured = new Map<Element, number>();
+let resize: () => void;
 const capturePointer = vi.fn(function (this: Element, pointerId: number): void {
   captured.set(this, pointerId);
 });
@@ -59,9 +60,11 @@ beforeEach(() => {
   captured = new Map();
   vi.clearAllMocks();
   vi.stubGlobal("PointerEvent", TestPointerEvent);
+  resize = () => {};
   vi.stubGlobal("ResizeObserver", class {
+    constructor(notify: () => void) { resize = notify; }
     observe(): void {}
-    disconnect(): void {}
+    disconnect(): void { resize = () => {}; }
   });
   // 布局使用真实 scrollTop 与不同 row 高度：不能只按固定行号/指针位置猜落点。
   vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(function (this: HTMLElement) {
@@ -92,11 +95,78 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
 describe("主播放歌词 pointer 拖动定位", () => {
+  it("首次进入时在绘制前将当前播放行立即居中", () => {
+    render(<LyricScroller lines={LINES} activeIndex={3} positionMs={40_000} onSeekMs={vi.fn()} />);
+
+    expect(scrollTo).toHaveBeenCalledWith({ top: 200, behavior: "instant" });
+  });
+
+  it("进入后才同步到实际播放进度时，跨屏跳转不从旧位置缓慢滚动", () => {
+    const seek = vi.fn();
+    const view = render(<LyricScroller lines={LINES} activeIndex={0} positionMs={1000} onSeekMs={seek} />);
+    Object.defineProperty(row(4), "offsetTop", { configurable: true, value: 940 });
+    view.rerender(<LyricScroller lines={LINES} activeIndex={4} positionMs={58_000} onSeekMs={seek} />);
+    expect(scrollTo).toHaveBeenLastCalledWith({ top: 840, behavior: "instant" });
+    view.rerender(<LyricScroller lines={LINES} activeIndex={0} positionMs={1000} onSeekMs={seek} />);
+    expect(scrollTo).toHaveBeenLastCalledWith({ top: 20, behavior: "instant" });
+  });
+
+  it("罗马音和字号加载后立即重新居中，正常换行仍平滑跟随", () => {
+    const seek = vi.fn();
+    const view = render(<LyricScroller lines={LINES} activeIndex={3} positionMs={40_000} onSeekMs={seek} />);
+    const double = LINES.map(line => ({ ...line, romanization: "lo maa jam" }));
+    Object.defineProperties(row(3), {
+      offsetTop: { configurable: true, value: 480 },
+      clientHeight: { configurable: true, value: 80 },
+    });
+    view.rerender(<LyricScroller lines={double} activeIndex={3} positionMs={40_000} fontSize={24} onSeekMs={seek} />);
+    expect(scrollTo).toHaveBeenLastCalledWith({ top: 400, behavior: "instant" });
+    scrollTo.mockClear();
+    view.rerender(<LyricScroller lines={double} activeIndex={4} positionMs={58_000} fontSize={24} onSeekMs={seek} />);
+    resize();
+    expect(scrollTo).toHaveBeenCalledExactlyOnceWith({ top: 260, behavior: "smooth" });
+  });
+
+  it("隐藏后显示、窗口缩放和前文重新换行时，当前行不变也重新对齐", () => {
+    render(<LyricScroller lines={LINES} activeIndex={3} positionMs={40_000} onSeekMs={vi.fn()} />);
+    const container = screen.getByTestId("lyric-scroller");
+    scrollTo.mockClear();
+    Object.defineProperty(container, "clientHeight", { configurable: true, value: 0 });
+    resize();
+    expect(scrollTo).not.toHaveBeenCalled();
+    Object.defineProperty(container, "clientHeight", { configurable: true, value: 360 });
+    resize();
+    expect(container.scrollTop).toBe(140);
+    Object.defineProperty(row(3), "offsetTop", { configurable: true, value: 680 });
+    resize();
+    expect(container.scrollTop).toBe(520);
+  });
+
+  it("手动翻词期间不抢位置，最后一次滚动四秒后或点击返回时立即对齐", () => {
+    vi.useFakeTimers();
+    render(<LyricScroller lines={LINES} activeIndex={3} positionMs={40_000} onSeekMs={vi.fn()} />);
+    const container = screen.getByTestId("lyric-scroller");
+    fireEvent.wheel(container, { deltaY: 80 });
+    act(() => vi.advanceTimersByTime(3000));
+    fireEvent.wheel(container, { deltaY: 80 });
+    container.scrollTop = 360;
+    resize();
+    act(() => vi.advanceTimersByTime(1000));
+    expect(container.scrollTop).toBe(360);
+    act(() => vi.advanceTimersByTime(3000));
+    expect(container.scrollTop).toBe(200);
+    fireEvent.wheel(container, { deltaY: 80 });
+    container.scrollTop = 280;
+    fireEvent.click(screen.getByText("回到当前行"));
+    expect(container.scrollTop).toBe(200);
+  });
+
   it("小于阈值仍是单行点击；捕获原始行并还原样式", () => {
     const seek = vi.fn();
     render(<LyricScroller lines={LINES} activeIndex={0} positionMs={1000} onSeekMs={seek} />);

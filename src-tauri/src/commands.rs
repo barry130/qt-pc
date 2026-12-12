@@ -214,8 +214,6 @@ pub async fn source_builtin_request_with_transport(
     // 读取。先保留原始响应字节做一次可靠嗅探，再按原有文本契约交给脚本。
     let raw = res.bytes().await.map_err(crate::astral::sanitize_err)?;
     if let Some(bits) = flac_bits_of(&raw) {
-        // 这是宿主附加的只读元信息，不是上游响应头；键名带 qt 前缀避免与 CDN
-        // 同名头混淆。包侧通过既有 headers 契约读取，未知/解析失败则按未知处理。
         headers.insert("x-qt-flac-bits".to_string(), bits.to_string());
     }
     let text = String::from_utf8_lossy(&raw).into_owned();
@@ -293,7 +291,9 @@ pub async fn cmd_set_resolved_play_url(
             fetched_at: 0,
         },
         cache_epoch,
-    ) { return Err(ProviderError::ResolveStalled); }
+    ) {
+        return Err(ProviderError::ResolveStalled);
+    }
     Ok(())
 }
 
@@ -431,7 +431,10 @@ pub async fn cmd_set_source_qualities(
 
 /// Register a caller-owned manual play ticket before frontend preparation/awaits.
 #[tauri::command(rename = "begin_play_intent")]
-pub fn cmd_begin_play_intent(state: State<'_, AppState>, expected_revision: Option<u64>) -> Option<u64> {
+pub fn cmd_begin_play_intent(
+    state: State<'_, AppState>,
+    expected_revision: Option<u64>,
+) -> Option<u64> {
     match expected_revision {
         Some(expected) => state.engine.begin_play_intent_if_queue_current(expected),
         None => Some(state.engine.begin_play_intent()),
@@ -565,7 +568,10 @@ pub async fn cmd_queue_append_if_current(
     tracks: Vec<Track>,
     expected_revision: u64,
 ) -> Result<QueueAppendReply, String> {
-    state.engine.append_if_current_with_receipt(tracks, expected_revision).await
+    state
+        .engine
+        .append_if_current_with_receipt(tracks, expected_revision)
+        .await
 }
 
 /// Revoke a cancellable append's owner at the shared queue lock, not the actor FIFO.
@@ -847,7 +853,10 @@ pub async fn cmd_resolve_local_file(
 }
 
 /// 两个歌词命令共享可信解析链；歌词窗口传入的 Track 必须先替换成原生快照。
-async fn resolve_track_local_file(state: &AppState, track: &Track) -> Option<LocalFileHit> {
+pub(crate) async fn resolve_track_local_file(
+    state: &AppState,
+    track: &Track,
+) -> Option<LocalFileHit> {
     if track.platform.is_local() {
         let path = crate::cue::strip_cue_suffix(&track.id).to_owned();
         return std::path::Path::new(&path)
@@ -1138,6 +1147,37 @@ pub async fn cmd_set_output_device(
     name: Option<String>,
 ) -> Result<(), String> {
     state.engine.send(AudioCmd::SetOutputDevice { name });
+    Ok(())
+}
+
+/// 读取音频输出模式（shared / adaptive / exclusive，默认 shared）。
+#[tauri::command(rename = "get_output_mode")]
+pub async fn cmd_get_output_mode(state: State<'_, AppState>) -> Result<String, String> {
+    let db = state.db.clone();
+    let raw = tauri::async_runtime::spawn_blocking(move || {
+        let Some(db) = db else {
+            return Ok(None);
+        };
+        db.with(|conn| {
+            crate::db::store::get_setting(conn, crate::audio::engine::SETTING_OUTPUT_MODE)
+        })
+        .map_err(|err| err.to_string())
+    })
+    .await
+    .map_err(|err| format!("读取音频输出模式任务异常: {err}"))??;
+    let mode = raw
+        .as_deref()
+        .and_then(crate::audio::OutputMode::parse)
+        .unwrap_or_default();
+    Ok(mode.as_str().to_string())
+}
+
+/// 切换音频输出模式（shared / adaptive / exclusive）。
+#[tauri::command(rename = "set_output_mode")]
+pub async fn cmd_set_output_mode(state: State<'_, AppState>, mode: String) -> Result<(), String> {
+    let parsed = crate::audio::OutputMode::parse(&mode)
+        .ok_or_else(|| format!("不支持的音频输出模式：{mode}"))?;
+    state.engine.send(AudioCmd::SetOutputMode { mode: parsed });
     Ok(())
 }
 
@@ -1714,6 +1754,66 @@ pub async fn cmd_astral_ai_execute_action(
     state
         .astral
         .ai_execute_action(&action_id, &action_type, success, &message)
+        .await
+}
+
+#[tauri::command(rename = "astral_recommend_listens_batch")]
+pub async fn cmd_astral_recommend_listens_batch(
+    state: State<'_, AppState>,
+    batch: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    state.astral.recommend_listens_batch(batch).await
+}
+
+#[tauri::command(rename = "astral_recommend_anonymous_listens_batch")]
+pub async fn cmd_astral_recommend_anonymous_listens_batch(
+    state: State<'_, AppState>,
+    batch: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    state.astral.recommend_anonymous_listens_batch(batch).await
+}
+
+// Uses the same authenticated transport as uploads; no history API is exposed.
+#[tauri::command(rename = "astral_recommend_feature_status")]
+pub async fn cmd_astral_recommend_feature_status(
+    state: State<'_, AppState>,
+    body: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    state.astral.recommend_feature_status(body).await
+}
+
+#[tauri::command(rename = "astral_recommend_daily")]
+pub async fn cmd_astral_recommend_daily(
+    state: State<'_, AppState>,
+    platforms: Option<Vec<String>>,
+    limit: Option<i64>,
+    taste: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let list = platforms.unwrap_or_default();
+    state
+        .astral
+        .recommend_daily(&list, limit, taste.as_deref())
+        .await
+}
+
+#[tauri::command(rename = "astral_recommend_fm")]
+pub async fn cmd_astral_recommend_fm(
+    state: State<'_, AppState>,
+    body: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    state.astral.recommend_fm(body).await
+}
+
+#[tauri::command(rename = "astral_recommend_preference")]
+pub async fn cmd_astral_recommend_preference(
+    state: State<'_, AppState>,
+    platform: String,
+    track_id: String,
+    value: String,
+) -> Result<serde_json::Value, String> {
+    state
+        .astral
+        .recommend_preference(&platform, &track_id, &value)
         .await
 }
 
@@ -2403,7 +2503,8 @@ pub async fn cmd_open_local_paths(
             album: row.album.clone(),
             pic_url: String::new(),
             duration: row.duration_ms as f64 / 1000.0,
-            recording: Default::default(), music_id: None,
+            recording: Default::default(),
+            music_id: None,
             start_ms: row.start_ms,
             end_ms: row.end_ms,
         })
@@ -3273,7 +3374,9 @@ pub async fn cmd_apply_playlist_follow(
         guard.with_session_epoch(session_epoch, || {
             db.with(|conn| crate::playlist_follow::commit(conn, &input))
         })
-    }).await.map_err(|e| e.to_string())??;
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     if state.astral.has_token() {
         if let Err(error) = cmd_like_flush_pending(state, Some(session_epoch)).await {
             log::warn!("[follow] 已保存，等待同步: {error}");
@@ -5598,7 +5701,8 @@ pub async fn cmd_like_apply(
                             .filter(|pic| !pic.is_empty())
                             .unwrap_or_else(|| local_pic.unwrap_or_default()),
                         duration: local_duration_ms.unwrap_or(0) as f64 / 1000.0,
-                        recording: Default::default(), music_id: if c.hash.is_empty() {
+                        recording: Default::default(),
+                        music_id: if c.hash.is_empty() {
                             None
                         } else {
                             Some(c.hash.clone())
@@ -6084,7 +6188,8 @@ pub async fn cmd_like_reconcile(
             album: album.clone(),
             pic_url: pic.clone(),
             duration: 0.0,
-            recording: Default::default(), music_id: if hash.is_empty() {
+            recording: Default::default(),
+            music_id: if hash.is_empty() {
                 None
             } else {
                 Some(hash.clone())
@@ -7324,7 +7429,8 @@ mod tests {
             album: String::new(),
             pic_url: String::new(),
             duration: 0.0,
-            recording: Default::default(), music_id: None,
+            recording: Default::default(),
+            music_id: None,
             start_ms: None,
             end_ms: None,
         }
@@ -7493,4 +7599,5 @@ mod tests {
         wrong_length[7] = 33;
         assert_eq!(flac_bits_of(&wrong_length), None);
     }
+
 }

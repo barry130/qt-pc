@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Check, Plus } from "lucide-react";
-import { errMsg } from "@/lib/utils";
+import { errMsg, scrollSelectedIntoDropdown } from "@/lib/utils";
 import { buildCollectChoiceAsync, type CollectChoicePlan } from "@/lib/collect-choice";
 import { applyCollectChoice } from "@/lib/apply-collect-choice";
+import { syncServerRecommendPreference } from "@/lib/server-recommend";
 import { CollectChoice } from "./CollectChoice";
 import { useFavoritesStore } from "@/stores/favorites";
 import { toastSuccess, toastUndo } from "@/stores/toast";
@@ -51,6 +52,8 @@ export function CollectMenu(props: {
   } | null>(null);
   const bump = useFavoritesStore((s) => s.bump);
   const scope = useRef(0);
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const scrolledOnceRef = useRef(false);
   const trackRef = useRef(track);
   trackRef.current = track;
   const trackKey = `${track.platform}:${track.id}`;
@@ -70,6 +73,7 @@ export function CollectMenu(props: {
 
   useEffect(() => {
     const token = ++scope.current;
+    scrolledOnceRef.current = false;
     setError(null);
     setPending(null);
     setBusy(false);
@@ -86,11 +90,19 @@ export function CollectMenu(props: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [trackKey]);
 
+  useLayoutEffect(() => {
+    if (pending || scrolledOnceRef.current || items.length === 0 || selected.length === 0) return;
+    if (!listRef.current) return;
+    scrollSelectedIntoDropdown(listRef.current);
+    scrolledOnceRef.current = true;
+  }, [items, selected, pending]);
+
   /** 归属变了，以库里的为准通知宿主 + 让所有列表重新批量判定 */
   const syncLiked = async (token: number): Promise<void> => {
     const liked = await ipc.isFavorite(track).catch(() => false);
     bump();
     if (active(token)) onLikedChange?.(liked);
+    void syncServerRecommendPreference(track, liked ? "like" : "neutral");
   };
 
   const addTo = async (p: MyPlaylistSummary, plan: CollectChoicePlan, existing: Track[], epoch: number, token: number): Promise<void> => {
@@ -219,7 +231,7 @@ export function CollectMenu(props: {
   return (
     <div className={props.className} onClick={(e) => e.stopPropagation()}>
       <div className="px-2 py-1 text-xs text-muted-foreground">{pending ? `歌单：${pending.playlist.name}` : "收藏到歌单"}</div>
-      {!pending ? <div className="max-h-56 overflow-y-auto">
+      {!pending ? <div ref={listRef} className="qt-dropdown-scroll">
         {items.length === 0 ? (
           <div className="px-2 py-2 text-xs text-muted-foreground">
             还没有本地歌单，下面新建一个
@@ -233,6 +245,7 @@ export function CollectMenu(props: {
               <button
                 key={p.pid}
                 type="button"
+                data-selected={on ? "true" : undefined}
                 disabled={busy || pending !== null}
                 onClick={(e) => {
                   // 列表行整行是可点的 div[role=button]，面板在行内，

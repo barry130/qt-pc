@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 const ipcMocks = vi.hoisted(() => ({
   getAppearance: vi.fn(),
@@ -146,6 +146,10 @@ describe("外观字体风格设置", () => {
     const validFile = new File(["dummy-ttf-binary-content"], "LXGWWenKai.ttf", {
       type: "font/ttf",
     });
+    let finishImportSave!: () => void;
+    ipcMocks.setAppearance.mockImplementationOnce(() => new Promise<void>((resolve) => {
+      finishImportSave = resolve;
+    }));
     fireEvent.change(fileInput, { target: { files: [validFile] } });
 
     await waitFor(() => {
@@ -164,7 +168,13 @@ describe("外观字体风格设置", () => {
     const styleNode = document.head.querySelector('style[data-qt-custom-font="1"]');
     expect(styleNode?.textContent).toContain(CUSTOM_FONT_FAMILY);
 
-    fireEvent.click(screen.getByRole("button", { name: "移除字体" }));
+    // The preference updates optimistically, while removal stays disabled until its save settles.
+    const removeButton = screen.getByRole("button", { name: "移除字体" }) as HTMLButtonElement;
+    expect(removeButton.disabled).toBe(true);
+    await waitFor(() => expect(finishImportSave).toBeTypeOf("function"));
+    await act(async () => { finishImportSave(); });
+    expect(removeButton.disabled).toBe(false);
+    fireEvent.click(removeButton);
     await waitFor(() => {
       expect(useAppearanceStore.getState().preference.fontStyle).toBe("studio");
       expect(useAppearanceStore.getState().preference.customFontName).toBe("");

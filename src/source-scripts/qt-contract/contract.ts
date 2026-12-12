@@ -302,13 +302,16 @@ export type RequestBuiltin = (
 /**
  * 宿主持久化的平台总开关（v1）。与聚合入口的 sources 筛选独立叠加。
  * enabled=null 保持包的默认全开；[] 明确全部关闭，绝不能当成未配置。
- * 已配置后新增平台默认关闭。未知 id 保留，换包后原选择可以恢复。
+ * known 记录用户/宿主已经见过的平台集合；已配置后首次出现的新平台由宿主
+ * 自动加入 enabled（明确全关时保持全关）。未知 id 保留，换包后原选择可以恢复。
  * order 只决定同等候选的优先级，不覆盖曲目身份、音质和线路约束。
  */
 export interface SourcePolicy {
   version: 1;
   enabled: string[] | null;
   order: string[];
+  /** 宿主已见过的平台目录快照；旧策略缺省时由 enabled+order 推导。 */
+  known?: string[];
 }
 
 // ---------- 取链方案 ----------

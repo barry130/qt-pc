@@ -6,7 +6,7 @@ import {
 import * as ipc from "@/services/ipc";
 import { errMsg } from "@/lib/utils";
 import { IconButton } from "@/components/common/IconButton";
-import { buttonClass as sharedButtonClass, Pagination, Spinner, Tabs } from "@/components/ui";
+import { buttonClass as sharedButtonClass, ConfirmDialog, Pagination, Spinner, Tabs } from "@/components/ui";
 
 const PAGE_SIZE = 25;
 const buttonClass = sharedButtonClass();
@@ -194,7 +194,8 @@ export default function LibraryMaintenance(): React.JSX.Element {
     finally { pending.current = false; if (mounted.current) setBusy(false); }
   };
 
-  return <section aria-label="曲库维护" className="border-b border-border bg-secondary/20 px-4 py-3">
+  return <>
+    <section aria-label="曲库维护" className="border-b border-border bg-secondary/20 px-4 py-3">
     <Tabs label="维护工具" className="mb-2" value={tab} disabled={busy}
       tabs={[{ value: "duplicates", label: "重复文件检测" }, { value: "organize", label: "整理预览" }, { value: "health", label: "库体检" }]}
       onChange={(key) => { setTab(key); setPage(0); setError(null); }}
@@ -240,13 +241,7 @@ export default function LibraryMaintenance(): React.JSX.Element {
         <p className="mb-1 break-all text-muted-foreground">目标文件夹：{destination}</p>
         <p role="status" className="mb-2">可整理 {preview.ready} 个 · 需处理 {preview.blocked} 个 · 位置未变 {preview.unchanged} 个（仅预览）</p>
         {preview.ready > 0 && <div className="mb-2 flex flex-wrap items-center gap-2">
-          {confirming
-            ? <>
-              <span className="text-destructive">确认移动 {preview.ready} 个文件？原位置不会保留，移动后可以撤销一次。</span>
-              <button type="button" disabled={busy} className={buttonClass} onClick={() => void apply()}>确认整理</button>
-              <button type="button" disabled={busy} className={buttonClass} onClick={() => setConfirming(false)}>取消</button>
-            </>
-            : <button type="button" disabled={busy} className={buttonClass} onClick={() => setConfirming(true)}>开始整理（移动 {preview.ready} 个文件）</button>}
+          <button type="button" disabled={busy} className={buttonClass} onClick={() => setConfirming(true)}>开始整理（移动 {preview.ready} 个文件）</button>
         </div>}
         {preview.entries.length === 0 && <p className="py-2 text-muted-foreground">当前曲库没有可预览的本地文件。</p>}
         <div className="max-h-64 space-y-2 overflow-y-auto">{preview.entries.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE).map((entry) =>
@@ -305,5 +300,18 @@ export default function LibraryMaintenance(): React.JSX.Element {
         </div>}
       </div>}
     </div>
-  </section>;
+    </section>
+    <ConfirmDialog
+      open={confirming && preview !== null}
+      title={`确认移动 ${preview?.ready ?? 0} 个文件？`}
+      description="原位置不会保留；移动后可以撤销一次。"
+      tone="danger"
+      confirmText="确认整理"
+      busy={busy}
+      onConfirm={() => void apply()}
+      onCancel={() => {
+        if (!busy) setConfirming(false);
+      }}
+    />
+  </>;
 }

@@ -40,6 +40,22 @@
   overscroll-behavior: contain;
 }
 
+/* 下拉选择框与菜单统一高度上限（约 6 项），超过时内部滚动，不无限拉长 */
+.qt-dropdown-scroll,
+[data-qt-popover] > .absolute.qt-dropdown-scroll {
+  max-height: min(13rem, 50dvh);
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.qt-dropdown-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.qt-dropdown-scroll::-webkit-scrollbar-thumb {
+  border-width: 1px;
+}
+
 /*
  * shadcn 标准令牌名，通过 @theme inline 桥接 Tailwind。
  * 品牌主色：浅色 #4f46e5（靛蓝 600），深色 #6366f1（靛蓝 500，白字对比 ≥4.5:1）。
@@ -52,6 +68,7 @@
 :root {
   /* 圆角收紧一档（0.75 → 0.625rem）：rounded-xl 从 16px 降到 14px，卡片不再显得鼓胀 */
   --radius: 0.625rem;
+  color-scheme: light;
   --app-font-family:
     "QtStudioSans",
     "Segoe UI Variable Text",
@@ -133,6 +150,7 @@
    * 整套表面色（卡片 / 弹层 / 次级 / 描边…）写到根节点上；这里只是默认皮肤
    * （底色 #161618、侧栏 #121214）的首帧回退值，必须与 surfaceTokens 的输出一致。
    */
+  color-scheme: dark;
   --background: #161618;
   --foreground: #f4f4f5;
   --card: #202022;
@@ -323,6 +341,10 @@
 @layer base {
   * {
     @apply border-border outline-ring/50;
+  }
+  .auth-password-input::-ms-reveal,
+  .auth-password-input::-ms-clear {
+    display: none;
   }
   /* 键盘焦点统一可见：交互审查要求 focus-visible 不丢 */
   :focus-visible {
@@ -580,6 +602,15 @@
 .cv-row:has([aria-expanded="true"], [role="menu"]) {
   /* 恢复绘制溢出：不这么做弹出层会被 paint containment 裁掉 */
   content-visibility: visible;
+}
+.cv-row[aria-current="true"] {
+  content-visibility: visible;
+}
+
+html.qt-theme-switching *,
+html.qt-theme-switching *::before,
+html.qt-theme-switching *::after {
+  transition: none !important;
 }
 
 /*

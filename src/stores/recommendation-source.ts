@@ -3,7 +3,17 @@ import { getSetting, setSetting } from "@/services/ipc";
 import { RECOMMENDATION_SOURCE_KEY } from "@/lib/storageKeys";
 
 export type RecommendationFeature = "daily" | "fm";
-export interface RecommendationSelection { origin: "app" | "account"; sourceId: string }
+export type RecommendationOrigin = "app" | "account" | "server";
+export interface RecommendationSelection { origin: RecommendationOrigin; sourceId: string }
+
+export function resolveRecommendationOrigin(
+  origin: RecommendationOrigin,
+  canUseServer: boolean,
+): RecommendationOrigin {
+  if (origin === "server" && !canUseServer) return "app";
+  return origin;
+}
+
 interface RecommendationSourceStore {
   daily: RecommendationSelection;
   fm: RecommendationSelection;
@@ -17,6 +27,7 @@ const appSelection = (): RecommendationSelection => ({ origin: "app", sourceId: 
 function parseSelection(value: unknown): RecommendationSelection {
   if (!value || typeof value !== "object") return appSelection();
   const raw = value as Record<string, unknown>;
+  if (raw.origin === "server") return { origin: "server", sourceId: "" };
   const sourceId = typeof raw.sourceId === "string" ? raw.sourceId.trim() : "";
   return { origin: raw.origin === "account" && sourceId !== "" ? "account" : "app", sourceId };
 }

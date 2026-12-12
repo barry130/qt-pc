@@ -11,7 +11,7 @@ import { useSourceUpdateStore } from "@/stores/source-update";
 import { toast, toastError, toastSuccess } from "@/stores/toast";
 import { AudioLines, Circle, CircleAlert, CircleCheck, Database, Ellipsis, ExternalLink, Power, Trash2 } from "lucide-react";
 import { SettingRow } from "../controls";
-import { Button, IconButton, Input, Modal, Popover, Segmented } from "@/components/ui";
+import { Button, ConfirmDialog, IconButton, Input, Modal, Popover, Segmented } from "@/components/ui";
 
 export function packLabel(p: SourcePackVo): string {
   return `${packDisplayName(p)} · ${packVersionLabel(p)} (code ${p.versionCode})`;
@@ -52,9 +52,6 @@ function notice(text: string): Receipt {
   return { text, ok: false };
 }
 
-/** 卸载按钮的「两击确认」状态：null = 未武装；否则记录包 id 与计时器 */
-type ArmedUninstall = { packId: string; timer: number };
-
 /** 本会话已提示过的剪贴板链接（同一链接只提示一次，忽略/安装都算） */
 const PROMPTED_CLIPBOARD_LINKS = new Set<string>();
 
@@ -74,7 +71,7 @@ export function SourcePackageSection(): React.JSX.Element {
   /** 安装入口模式：从链接 / 从本地文件（同一条设置行内切换） */
   const [installMode, setInstallMode] = useState<"url" | "file">("url");
   const [installing, setInstalling] = useState(false);
-  const [armed, setArmed] = useState<ArmedUninstall | null>(null);
+  const [uninstallTarget, setUninstallTarget] = useState<SourcePackVo | null>(null);
   const [openPackId, setOpenPackId] = useState<string | null>(null);
   /** 安装预览现场（非 null = 预览确认弹窗开着） */
   const [preview, setPreview] = useState<PackPreviewVo | null>(null);
@@ -100,14 +97,6 @@ export function SourcePackageSection(): React.JSX.Element {
   // Rust 侧包变化（安装/切换/卸载/回滚，含引擎 describe 回填）时同步列表
   useTauriEvent(SOURCE_PACK_CHANGED_EVENT, () => void refresh());
   useTauriEvent(SOURCE_META_CHANGED_EVENT, () => void refresh());
-
-  // 武装态在组件卸载时清理计时器（3 秒自动解除在事件回调里做）
-  useEffect(
-    () => () => {
-      if (armed?.timer) window.clearTimeout(armed.timer);
-    },
-    [armed],
-  );
 
   // 剪贴板链接检测：设置页音源包区挂载 / 窗口重新聚焦时读一次剪贴板，
   // 是「https … .js」直链且本会话没提示过 → 询问是否安装（确认后仍走预览）。
@@ -149,8 +138,8 @@ export function SourcePackageSection(): React.JSX.Element {
   }, [clipboardBusy, preview, clipTip]);
 
   /**
-   * 动作回执按性质分流后走右上角 Toast：成功回执给绿勾；「已是最新 / 发现 N 个 /
-   * 再点一次」这类中性提示走普通样式，不打断也不需要在页面里停留。
+   * 动作回执按性质分流后走右上角 Toast：成功回执给绿勾；「已是最新 / 发现 N 个」
+   * 这类中性提示走普通样式，不打断也不需要在页面里停留。
    *
    * 分流看回执里的 `ok`，不看文案：以前靠「是不是以『已』开头」猜，界面翻成英文
    * 之后就再也猜不出来了 —— 每条回执自己说清是成功还是中性提示。
@@ -232,18 +221,8 @@ export function SourcePackageSection(): React.JSX.Element {
     return success(tr("settings.sourcePackage.switchedPlayPack"));
   };
 
-  /** 两击确认的卸载：第一击武装（3 秒内再点确认），第二击执行 */
+  /** 卸载：菜单选中后在共用确认弹窗里确认执行 */
   const uninstall = async (pack: SourcePackVo): Promise<Receipt> => {
-    if (armed?.packId !== pack.id) {
-      if (armed?.timer) window.clearTimeout(armed.timer);
-      setArmed({
-        packId: pack.id,
-        timer: window.setTimeout(() => setArmed(null), 3000),
-      });
-      return notice(tr("settings.sourcePackage.confirmUninstallAgain"));
-    }
-    if (armed.timer) window.clearTimeout(armed.timer);
-    setArmed(null);
     const wasActivePlay = pack.kind === "play" && local?.activeId === pack.id;
     await uninstallSourcePack(pack.id);
     setOpenPackId(null);
@@ -409,15 +388,13 @@ export function SourcePackageSection(): React.JSX.Element {
                       pack={pack}
                       checked={activeId === pack.id}
                       busy={busy}
-                      armed={armed?.packId === pack.id}
                       open={openPackId === pack.id}
                       onOpenChange={(open) => {
                         setOpenPackId(open ? pack.id : null);
-                        setArmed(null);
                       }}
                       onActivate={() => void run(() => activate(pack.id, kind))}
                       onDisable={isMeta && activeId === pack.id ? () => void run(() => activate("", "meta")) : undefined}
-                      onUninstall={() => void run(() => uninstall(pack))}
+                      onUninstall={() => setUninstallTarget(pack)}
                     />
                   ))}
                 </div>
@@ -537,6 +514,29 @@ export function SourcePackageSection(): React.JSX.Element {
           onCancel={() => setPreview(null)}
         />
       )}
+      <ConfirmDialog
+        open={uninstallTarget !== null}
+        title={tr("settings.sourcePackage.uninstallConfirmTitle", {
+          name: uninstallTarget ? packDisplayName(uninstallTarget) : "",
+        })}
+        description={
+          uninstallTarget?.kind === "play" && local?.activeId === uninstallTarget.id
+            ? tr("settings.sourcePackage.uninstallWillBreakPlay")
+            : tr("settings.sourcePackage.uninstallConfirmDesc")
+        }
+        tone="danger"
+        confirmText={tr("settings.sourcePackage.confirmUninstall")}
+        busy={busy}
+        onConfirm={() => {
+          if (uninstallTarget !== null) {
+            const target = uninstallTarget;
+            void run(() => uninstall(target)).finally(() => setUninstallTarget(null));
+          }
+        }}
+        onCancel={() => {
+          if (!busy) setUninstallTarget(null);
+        }}
+      />
     </div>
   );
 }
@@ -619,13 +619,12 @@ export function InstallPreviewDialog(props: {
   );
 }
 
-/** 包列表单行：单选启用 + 卸载（两击确认，武装态变红） */
+/** 包列表单行：单选启用 + 卸载（确认由页面级共用弹窗负责） */
 
 function PackRow(props: {
   pack: SourcePackVo;
   checked: boolean;
   busy: boolean;
-  armed: boolean;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onActivate: () => void;
@@ -640,10 +639,6 @@ function PackRow(props: {
   const kind = kindText(tr, pack.kind);
   const KindIcon = pack.kind === "meta" ? Database : AudioLines;
   const StatusIcon = props.checked ? CircleCheck : Circle;
-  const activePlayWarn =
-    pack.kind === "play" && props.checked && props.armed
-      ? tr("settings.sourcePackage.uninstallWillBreakPlay")
-      : "";
   const meta = [
     installSourceText(tr, pack.installSource),
     shortUpdateDate(pack.updatedAt),
@@ -699,7 +694,7 @@ function PackRow(props: {
           <div
             role="group"
             aria-label={moreLabel}
-            className="absolute top-full right-0 z-20 mt-1 w-60 max-w-[90cqw] rounded-lg border border-border bg-popover p-1.5 text-popover-foreground shadow-raised"
+            className="qt-dropdown-scroll absolute top-full right-0 z-20 mt-1 w-60 max-w-[90cqw] rounded-lg border border-border bg-popover p-1.5 text-popover-foreground shadow-raised"
             onKeyDown={(event) => {
               if (event.key === "Escape") {
                 event.stopPropagation();
@@ -723,13 +718,17 @@ function PackRow(props: {
                 {tr("settings.sourcePackage.disableDataPack")}
               </Button>
             )}
-            {activePlayWarn && <p role="alert" className="px-2 py-1 text-2xs text-destructive">{activePlayWarn}</p>}
             <Button
-              variant={props.armed ? "danger" : "ghost"} size="xs" className="w-full justify-start text-destructive"
+              variant="ghost" size="xs" className="w-full justify-start text-destructive"
               icon={<Trash2 className="size-3.5" aria-hidden />}
-              disabled={props.busy} onClick={props.onUninstall}
+              disabled={props.busy}
+              onClick={() => {
+                props.onUninstall();
+                close();
+                triggerRef.current?.focus();
+              }}
             >
-              {tr(props.armed ? "settings.sourcePackage.confirmUninstall" : "settings.sourcePackage.uninstall")}
+              {tr("settings.sourcePackage.uninstall")}
             </Button>
           </div>
         )}

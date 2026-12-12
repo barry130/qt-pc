@@ -12,7 +12,7 @@ import { useFavoritesStore } from "@/stores/favorites";
 import { toast, toastSuccess } from "@/stores/toast";
 import { type AudioCacheClearResult, type AudioCacheStats, type UriSchemeState } from "@/types";
 import { DirPicker, NumberField, Segmented, SettingRow, Switch } from "../controls";
-import { Button } from "@/components/ui";
+import { Button, ConfirmDialog } from "@/components/ui";
 
 /** 通用设置：开机自启 / 缓存管理（播放缓存上限 + 分项清理） */
 
@@ -225,11 +225,11 @@ export function GeneralSection(): React.JSX.Element {
     runtimeOptions.map((option) => option.kind),
   );
   // 听歌统计不可再生（累计时长、日榜、最近播放删了就没了），所以默认不勾，
-  // 且勾上后「清理」按钮要走两击确认，不能像可再生缓存那样一键执行。
+  // 且勾上后「清理」按钮要先走确认弹窗，不能像可再生缓存那样一键执行。
   const [clearStats, setClearStats] = useState(false);
   const [clearing, setClearing] = useState(false);
-  // 勾上听歌统计后的第一击只武装，3 秒内再点才真删
-  const [armedStats, setArmedStats] = useState(false);
+  // 勾上听歌统计后，点击「清理」先弹确认
+  const [statsConfirmOpen, setStatsConfirmOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // 日志配置（级别 / 单文件上限 / 保留份数 / 目录）。null = 还没读到
   const [logCfg, setLogCfg] = useState<ipc.LogConfig | null>(null);
@@ -320,13 +320,6 @@ export function GeneralSection(): React.JSX.Element {
   };
 
   const clearCache = async (): Promise<void> => {
-    // 勾了听歌统计就意味着不可逆删除：第一击只武装，不清任何东西，3 秒内再点才真执行
-    if (clearStats && !armedStats) {
-      setArmedStats(true);
-      window.setTimeout(() => setArmedStats(false), 3000);
-      return;
-    }
-    if (armedStats) setArmedStats(false);
     setClearing(true);
     setError(null);
     try {
@@ -672,11 +665,7 @@ export function GeneralSection(): React.JSX.Element {
             <input
               type="checkbox"
               checked={clearStats}
-              onChange={(e) => {
-                setClearStats(e.target.checked);
-                // 取消勾选时把武装状态一起撤掉，避免上一轮的「再点一次」留在界面上
-                if (!e.target.checked) setArmedStats(false);
-              }}
+              onChange={(e) => setClearStats(e.target.checked)}
               className="h-3.5 w-3.5 accent-primary"
             />
             {tr("settings.general.clear.stats")}
@@ -695,7 +684,6 @@ export function GeneralSection(): React.JSX.Element {
               setClearWeb(!allOn);
               setClearRuntime(allOn ? [] : runtimeOptions.map((option) => option.kind));
               setClearStats(!allOn);
-              if (!allOn) setArmedStats(false);
             }}
           >
             {clearAudio &&
@@ -706,15 +694,16 @@ export function GeneralSection(): React.JSX.Element {
               : tr("settings.general.clear.selectAll")}
           </Button>
           <Button
-            variant={armedStats ? "danger" : "outline"}
-            onClick={() => void clearCache()}
+            variant="outline"
+            onClick={() => {
+              if (clearStats) setStatsConfirmOpen(true);
+              else void clearCache();
+            }}
             disabled={clearing || nothingSelected}
           >
             {clearing
               ? tr("settings.general.clear.clearing")
-              : armedStats
-                ? tr("settings.general.clear.confirmAgain")
-                : tr("settings.general.clear.action")}
+              : tr("settings.general.clear.action")}
           </Button>
           <p className="basis-full text-right text-2xs text-muted-foreground">
             {tr("settings.general.clear.footnote")}
@@ -862,6 +851,18 @@ export function GeneralSection(): React.JSX.Element {
         </>
       )}
       {error && <p className="py-2 text-xs text-destructive">{error}</p>}
+      <ConfirmDialog
+        open={statsConfirmOpen}
+        title={tr("settings.general.clear.statsConfirmTitle")}
+        description={tr("settings.general.clear.statsConfirmDesc")}
+        tone="danger"
+        confirmText={tr("settings.general.clear.action")}
+        busy={clearing}
+        onConfirm={() => void clearCache().then(() => setStatsConfirmOpen(false))}
+        onCancel={() => {
+          if (!clearing) setStatsConfirmOpen(false);
+        }}
+      />
     </div>
   );
 }

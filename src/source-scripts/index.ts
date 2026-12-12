@@ -18,6 +18,7 @@
  *   缺播放包时派发 qt-play-pack-missing 事件（PlayPackPrompt 弹安装引导）。
  */
 import * as ipc from "@/services/ipc";
+import { t } from "@/lib/i18n";
 import type {
   Album,
   Artist,
@@ -1275,11 +1276,23 @@ export interface SourceQrSession {
  *  v17 起 bili 扫码确认会随 credential 下发 refresh_token——官方 cookie
  *  刷新协议的凭据副键，调用方落库时并入 extras 持久化） */
 export type SourceQrPoll =
-  | { status: "waiting" | "scanned" | "expired" }
+  | { status: "waiting" | "scanned" | "verification_required" | "expired" }
   | { status: "confirmed"; cookie: string; user: SourceAuthUser; refreshToken?: string };
 
 /** 凭据注入的面：meta = 数据请求（搜索/歌词等），play = 播放/取链请求 */
 export type SourceAuthScope = "meta" | "play";
+
+export interface SourceDailyCheckInResult {
+  status: "claimed" | "unavailable";
+  message: string;
+}
+
+export async function authDailyCheckIn(source: SourceId, cookie: string): Promise<SourceDailyCheckInResult> {
+  return authCall("authDailyCheckIn", () => sourceCall("authDailyCheckIn", { source, cookie }, (payload) => {
+    if ((payload.status !== "claimed" && payload.status !== "unavailable") || typeof payload.message !== "string") return undefined;
+    return { status: payload.status, message: payload.message };
+  }), (entry) => packOutdated(entry, t("sourcePack.metaRevision", { rev: 22 })));
+}
 
 /** v9 入口的缺包提示（与 searchMany/searchMerged 同口径） */
 function packOutdatedV9(entry: string): Error {
@@ -1392,7 +1405,12 @@ export async function authQrPoll(source: SourceId, key: string): Promise<SourceQ
       (p) => (typeof p.status === "string" ? p : undefined),
     );
     if (raw.status !== "confirmed") {
-      if (raw.status === "waiting" || raw.status === "scanned" || raw.status === "expired") {
+      if (
+        raw.status === "waiting" ||
+        raw.status === "scanned" ||
+        raw.status === "verification_required" ||
+        raw.status === "expired"
+      ) {
         return { status: raw.status };
       }
       // 未知状态按过期处理（宿主引导重新生成二维码）
@@ -1409,6 +1427,17 @@ export async function authQrPoll(source: SourceId, key: string): Promise<SourceQ
     }
     return { status: "confirmed", cookie, user, ...(refreshToken !== undefined ? { refreshToken } : {}) };
   });
+}
+
+export async function authQrCompleteVerification(
+  source: SourceId,
+  key: string,
+): Promise<void> {
+  await authCall("authQrCompleteVerification", () =>
+    sourceCall("authQrCompleteVerification", { source, key }, (payload) =>
+      payload.ok === true ? true : undefined,
+    ), (entry) => packOutdated(entry, t("sourcePack.metaRevision", { rev: 41 })),
+  );
 }
 
 /** 导入 Cookie：先经官方登录态接口校验，ok=false 表示 Cookie 无效（不落存储） */

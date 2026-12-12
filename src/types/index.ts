@@ -423,6 +423,7 @@ export interface PlaybackState {
   positionMs: number;
   durationMs: number;
   bufferedMs: number;
+  streamCacheComplete?: boolean | null;
   volume: number;
   muted: boolean;
   playMode: "listLoop" | "oneLoop" | "random";
@@ -552,6 +553,7 @@ export interface RegistrySource {
    * 纯展示用途（真正的注入表在数据包内）。
    */
   auth?: {
+    dailyCheckIn?: boolean;
     methods: string[];
     domains: string[];
     /**

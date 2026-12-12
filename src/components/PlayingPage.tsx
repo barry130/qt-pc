@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useLocation, useNavigate, useRouter } from "@tanstack/react-router";
+import { useNavigate, useRouter, useRouterState } from "@tanstack/react-router";
 import {
   Ban,
   Bug,
@@ -43,6 +43,7 @@ import {
 } from "@/hooks/useLyricFontSize";
 import { useNowPlayingCover } from "@/hooks/useNowPlayingLocalMedia";
 import { LyricFontSizeControl } from "@/components/lyric/LyricFontSizeControl";
+import { SongStyleBadge } from "@/components/player/SongStyleBadge";
 import { LyricOffsetControl } from "@/components/lyric/LyricOffsetControl";
 import { LyricSearchButton } from "@/components/lyric/LyricSearchButton";
 import { Button } from "@/components/ui";
@@ -102,7 +103,7 @@ export function PlayingPage(props: { fm?: boolean } = {}): React.JSX.Element {
   useEffect(() => { void loadStyle(); }, [loadStyle]);
   const navigate = useNavigate();
   const router = useRouter();
-  const pathname = useLocation().pathname;
+  const pathname = useRouterState({ select: (state) => state.location.pathname });
 
   const [lrc, setLrc] = useState("");
   const [translation, setTranslation] = useState("");
@@ -608,8 +609,8 @@ export function PlayingPage(props: { fm?: boolean } = {}): React.JSX.Element {
       return;
     }
     if (pathname !== "/playing") return;
-    if (window.history.length > 1) {
-      window.history.back();
+    if (router.history.canGoBack()) {
+      router.history.back();
     } else {
       void navigate({ to: "/" });
     }
@@ -995,6 +996,7 @@ function TrackInfo(props: { track: Track | null; cross?: CrossSourceHit | null; 
             {bitrateKbps} kbps
           </span>
         )}
+        {track && <SongStyleBadge track={track} interactive />}
       </div>
       {track ? (
         // 歌手在前（音乐 App 惯例），专辑可选展示，用「·」分隔替代全角空格；

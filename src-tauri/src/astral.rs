@@ -621,7 +621,11 @@ impl AstralHttpTransport for ReqwestAstralTransport {
         Box<dyn std::future::Future<Output = Result<AstralHttpResponse, String>> + Send + '_>,
     > {
         Box::pin(async move {
-            send_proxy_upload(request, crate::net_config::configure(reqwest::Client::builder())).await
+            send_proxy_upload(
+                request,
+                crate::net_config::configure(reqwest::Client::builder()),
+            )
+            .await
         })
     }
 }
@@ -3188,6 +3192,75 @@ impl AstralClient {
         }
         self.post_json("app/ai/actions/execute", body, &[], true)
             .await
+    }
+
+    pub async fn recommend_listens_batch(&self, batch: Value) -> Result<Value, String> {
+        self.post_json("app/recommend/listens/batch", batch, &[], true)
+            .await
+    }
+
+    pub async fn recommend_anonymous_listens_batch(&self, batch: Value) -> Result<Value, String> {
+        self.post_json("app/recommend/listens/anonymous-batch", batch, &[], false)
+            .await
+    }
+
+    pub async fn recommend_feature_status(&self, body: Value) -> Result<Value, String> {
+        self.post_json("app/recommend/features/status", body, &[], true).await
+    }
+
+    pub async fn recommend_daily(
+        &self,
+        platforms: &[String],
+        limit: Option<i64>,
+        taste: Option<&str>,
+    ) -> Result<Value, String> {
+        let mut query: Vec<(&str, String)> = Vec::new();
+        let joined_platforms: String = platforms
+            .iter()
+            .map(|item| item.trim())
+            .filter(|item| !item.is_empty())
+            .collect::<Vec<_>>()
+            .join(",");
+        if !joined_platforms.is_empty() {
+            query.push(("platforms", joined_platforms));
+        }
+        if let Some(lim) = limit {
+            query.push(("limit", lim.to_string()));
+        }
+        if let Some(taste_value) = taste
+            .map(|item| item.trim())
+            .filter(|item| !item.is_empty())
+        {
+            query.push(("taste", taste_value.to_string()));
+        }
+        let refs: Vec<(&str, &str)> = query.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        self.get("app/recommend/daily", &refs, true).await
+    }
+
+    pub async fn recommend_fm(&self, body: Value) -> Result<Value, String> {
+        self.post_json("app/recommend/fm", body, &[], true).await
+    }
+
+    pub async fn recommend_preference(
+        &self,
+        platform: &str,
+        track_id: &str,
+        value: &str,
+    ) -> Result<Value, String> {
+        let body = serde_json::json!({
+            "platform": platform,
+            "trackId": track_id,
+            "value": value,
+        });
+        self.request(
+            reqwest::Method::PUT,
+            "app/recommend/preference",
+            &[],
+            Some(body),
+            &[],
+            true,
+        )
+        .await
     }
 }
 

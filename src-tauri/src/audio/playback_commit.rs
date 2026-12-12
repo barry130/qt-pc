@@ -94,6 +94,7 @@ pub fn set_loading_snapshot(state: &mut PlaybackStateSnapshot, track: &Track, st
     state.position_ms = start_ms;
     state.duration_ms = 0;
     state.buffered_ms = 0;
+    state.stream_cache_complete = None;
     state.is_local = false;
     state.bitrate_kbps = None;
 }
@@ -276,6 +277,7 @@ impl PlaybackCommitter {
         snapshot.position_ms = start_ms;
         snapshot.duration_ms = 0;
         snapshot.buffered_ms = 0;
+        snapshot.stream_cache_complete = None;
         snapshot.is_local = false;
         snapshot.bitrate_kbps = None;
         snapshot.error = None;

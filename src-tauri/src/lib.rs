@@ -6,6 +6,8 @@ pub mod app_paths;
 pub mod astral;
 pub mod audio;
 pub mod backup;
+/// 网络广播电台板块（LX-FM 模式）：云听官方 + radio-browser + 央视预置，独立直播音路
+pub mod broadcast;
 pub mod cache;
 pub mod commands;
 pub mod credential_store;
@@ -13,11 +15,10 @@ pub mod cue;
 pub mod db;
 /// 诊断包导出（B8，对照分析文档 §4.13）：日志 + 脱敏配置 + 库版本 + 设备信息 zip
 pub mod diagnostics;
-pub mod download;
 pub mod dlna;
+pub mod download;
 /// 下载成品内嵌封面 / 歌词（「下载存储方式 = 音乐内嵌」，lofty 读写标签）
 pub mod embed;
-mod mp4_tag_layout;
 /// 「外部打开」的待取队列与命令行解析（拖拽入窗 / 命令行参数 / 第二实例转发）
 pub mod external_open;
 /// 文件关联与「设为默认播放器」（第二波）
@@ -33,14 +34,15 @@ pub mod library_scan;
 pub mod library_watch;
 /// 听歌报告只读分页查询
 pub mod listen_report;
+pub mod local;
 /// 本地优先播放（DESIGN §7.13）：解析链 / 替身链 / 启动对账
 pub mod local_first;
-pub mod local;
 pub mod lyric_access;
 pub mod lyric_window;
 pub mod media;
 /// 迷你播放器悬浮窗（第二波）
 pub mod mini_window;
+mod mp4_tag_layout;
 /// 全局网络配置：代理与单源超时（第二波）
 pub mod net_config;
 pub mod net_guard;
@@ -48,13 +50,11 @@ pub mod pack_safety;
 pub mod pack_signature;
 pub mod playlist_cloud;
 pub mod playlist_cover;
-pub mod playlist_io;
 mod playlist_follow;
-pub mod podcast;
-/// 网络广播电台板块（LX-FM 模式）：云听官方 + radio-browser + 央视预置，独立直播音路
-pub mod broadcast;
-pub mod podcast_subtitles;
+pub mod playlist_io;
 pub mod playurl_bridge;
+pub mod podcast;
+pub mod podcast_subtitles;
 /// 私有配置的编译期常量（由 scripts/sync-config.mjs 生成；缺失时 build.rs 补空壳）
 #[cfg(not(any(test, qt_public_test_build)))]
 pub mod private_config;
@@ -67,32 +67,39 @@ pub mod private_config {
     pub const OWN_DOMAINS_ENV: &str = "QT_OWN_DOMAINS";
 }
 pub mod provider;
+#[cfg(test)]
+pub(crate) mod public_test_fixture;
 pub mod qtres;
+#[cfg(test)]
+#[path = "audio/queue_revision_tests.rs"]
+mod queue_release_tests;
+#[cfg(test)]
+mod queue_revision_tests;
+pub mod recognition;
 /// 本地化推荐合辑（第二波）
 pub mod recommend;
-pub mod recognition;
 /// 运行期私有配置（自有域名 / 生产后端 / 官网地址，启动时按顺序找本地文件）
 pub mod runtime_config;
+/// 外部收听上报（A8，对照分析文档 §4.8）：Last.fm / ListenBrainz。
+/// 阈值判定与签名在这里，队列在 `db::store::scrobbles`。
+pub mod scrobble;
 /// 引擎 → 前端替身搜索桥（本地优先池 C，DESIGN §7.13）
 pub mod search_bridge;
 pub mod settings_keys;
 pub mod shortcuts;
-/// 音频文件标签的读 / 写（A2，对照分析文档 §4.2）。
-pub mod tags;
 /// 智能歌单（A5，对照分析文档 §4.5）：规则存库、曲目现算。
 pub mod smart_playlist;
-/// 外部收听上报（A8，对照分析文档 §4.8）：Last.fm / ListenBrainz。
-/// 阈值判定与签名在这里，队列在 `db::store::scrobbles`。
-pub mod scrobble;
-pub mod webview_mem;
 pub mod smtc;
 pub mod source_bundle;
 pub mod source_engine_policy;
-pub mod source_policy;
 pub mod source_install;
 pub mod source_pack_header;
+pub mod source_policy;
 pub mod source_window;
+pub mod style_analysis;
 mod subtitle_models;
+/// 音频文件标签的读 / 写（A2，对照分析文档 §4.2）。
+pub mod tags;
 pub mod taskbar;
 pub mod tray;
 /// 自定义 URI scheme（B4，对照分析文档 §4.13）：`quietmusic://play?path=...`
@@ -100,13 +107,7 @@ pub mod tray;
 pub mod uri_scheme;
 /// 音源账号网页登录（v17 契约 auth.webLogin：官方登录页 + Cookie 捕获）
 pub mod web_login;
-#[cfg(test)]
-pub(crate) mod public_test_fixture;
-#[cfg(test)]
-mod queue_revision_tests;
-#[cfg(test)]
-#[path = "audio/queue_revision_tests.rs"]
-mod queue_release_tests;
+pub mod webview_mem;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -185,10 +186,14 @@ pub(crate) async fn resolve_play_url_script(
             fetched_at: 0,
         },
         crate::playurl_bridge::AskOutcome::NoUrl => return Err(ProviderError::NoPlayableUrl),
-        crate::playurl_bridge::AskOutcome::PolicyBlocked(message) => return Err(ProviderError::SourcePolicy { message }),
+        crate::playurl_bridge::AskOutcome::PolicyBlocked(message) => {
+            return Err(ProviderError::SourcePolicy { message })
+        }
         crate::playurl_bridge::AskOutcome::Stalled => return Err(ProviderError::ResolveStalled),
     };
-    if !cache.set_if_current(key.clone(), reply, generation) { return Err(ProviderError::ResolveStalled); }
+    if !cache.set_if_current(key.clone(), reply, generation) {
+        return Err(ProviderError::ResolveStalled);
+    }
     // fetched_at 由 set 写入当前时间；这里再读一次拿到真实时间戳
     cache.get(&key).ok_or(ProviderError::NoPlayableUrl)
 }
@@ -317,9 +322,8 @@ pub fn run() {
                     Ok(()) => {
                         let directory = db_root.join("data");
                         // 普通快照 IO 失败仍不妨碍启动；凭据卫生失败则根本不生成快照。
-                        let _ = db.with(|conn| {
-                            Ok(crate::db::health::rolling_backup(conn, &directory))
-                        });
+                        let _ =
+                            db.with(|conn| Ok(crate::db::health::rolling_backup(conn, &directory)));
                     }
                     Err(error) => log::warn!("[backup] 启动备份已跳过: {error}"),
                 }
@@ -530,6 +534,7 @@ pub fn run() {
             if let Some(win) = handle.get_webview_window(MAIN_WINDOW_LABEL) {
                 let _ = win.show();
             }
+            style_analysis::spawn_startup_model_check(&handle);
             Ok(())
         })
         // 所有应用命令都过一层来源授权：音源引擎窗口（会把第三方脚本 import
@@ -618,6 +623,8 @@ pub fn run() {
             cmd_set_autostart,
             cmd_list_output_devices,
             cmd_set_output_device,
+            cmd_get_output_mode,
+            cmd_set_output_mode,
             cmd_list_shortcuts,
             cmd_save_shortcuts,
             cmd_resolve_update_url,
@@ -687,6 +694,12 @@ pub fn run() {
             cmd_astral_ai_cancel_request,
             cmd_astral_ai_feedback,
             cmd_astral_ai_execute_action,
+            cmd_astral_recommend_listens_batch,
+            cmd_astral_recommend_anonymous_listens_batch,
+            cmd_astral_recommend_feature_status,
+            cmd_astral_recommend_daily,
+            cmd_astral_recommend_fm,
+            cmd_astral_recommend_preference,
             // 账号（DESIGN §2.3.4；契约同 qt-uniappx AccountApi）
             cmd_astral_login,
             cmd_astral_register,
@@ -807,6 +820,28 @@ pub fn run() {
             podcast_subtitles::cmd_podcast_subtitles_fetch,
             podcast_subtitles::cmd_podcast_subtitles_import,
             podcast_subtitles::cmd_podcast_subtitles_transcribe,
+            // 本地曲风与节拍识别 + 推荐上报队列
+            style_analysis::style_analysis_start,
+            style_analysis::style_analysis_stop,
+            style_analysis::style_analysis_start_cached,
+            style_analysis::style_analysis_analyze_offline,
+            style_analysis::style_analysis_stop_manual,
+            style_analysis::style_read_embedded_tag,
+            style_analysis::style_model_status,
+            style_analysis::style_model_install,
+            style_analysis::style_model_verify,
+            style_analysis::style_model_unload,
+            style_analysis::style_model_cancel,
+            style_analysis::style_model_delete,
+            style_analysis::style_get,
+            style_analysis::style_get_all,
+            style_analysis::style_save,
+            style_analysis::style_clear_all,
+            style_analysis::recommend_queue_list,
+            style_analysis::recommend_queue_ack,
+            style_analysis::recommend_queue_enqueue_feature,
+            style_analysis::recommend_cache_track_feature,
+            style_analysis::recommend_set_play_context,
             podcast_subtitles::cmd_podcast_transcription_models,
             podcast_subtitles::cmd_podcast_subtitles_translate,
             podcast_subtitles::cmd_podcast_translation_status,

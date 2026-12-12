@@ -24,6 +24,15 @@ export interface SkinDef {
   sidebarDark: string;
 }
 
+export interface CoverThemePalette {
+  primaryLight: string;
+  primaryDark: string;
+  bgLight: string;
+  bgDark: string;
+  sidebarLight: string;
+  sidebarDark: string;
+}
+
 export const SKINS: SkinDef[] = [
   {
     // 默认皮肤（2026-12-01 简约化）：底色与侧栏改为近中性的石墨 / 浅灰，
@@ -219,20 +228,31 @@ async function loadCoverImage(url: string): Promise<HTMLImageElement | null> {
 
   const task = (async (): Promise<HTMLImageElement | null> => {
     try {
-      const response = await fetch(url);
-      if (!response.ok) return null;
-      const blob = await response.blob();
-      const blobUrl = URL.createObjectURL(blob);
+      const directUrl = /^(data:|blob:)/i.test(url);
+      let imageSrc = url;
+      let createdBlobUrl: string | null = null;
+      if (!directUrl) {
+        const response = await fetch(url);
+        if (!response.ok) return null;
+        const blob = await response.blob();
+        createdBlobUrl = URL.createObjectURL(blob);
+        imageSrc = createdBlobUrl;
+      }
       const img = new Image();
       try {
         await new Promise<void>((resolve, reject) => {
           img.onload = () => resolve();
           img.onerror = () => reject(new Error("image load failed"));
-          img.src = blobUrl;
+          img.src = imageSrc;
         });
       } finally {
         // 解码完成即可释放 blob URL：Image 已持有位图，后续 drawImage 照常可用
-        URL.revokeObjectURL(blobUrl);
+        if (createdBlobUrl !== null) {
+          URL.revokeObjectURL(createdBlobUrl);
+        }
+      }
+      if (img.naturalWidth === 1 && img.naturalHeight === 1) {
+        return null;
       }
       return img;
     } catch {
@@ -243,16 +263,139 @@ async function loadCoverImage(url: string): Promise<HTMLImageElement | null> {
   coverImageInflight.set(url, task);
   try {
     const img = await task;
-    return cacheSet(coverImageCache, url, img);
+    if (img !== null) {
+      cacheSet(coverImageCache, url, img);
+    }
+    return img;
   } finally {
     coverImageInflight.delete(url);
   }
 }
 
+const HUE_BUCKET_COUNT = 36;
+
+function clampUnit(value: number, minValue: number, maxValue: number): number {
+  return Math.min(maxValue, Math.max(minValue, value));
+}
+
+/**
+ * 从 RGBA 采样数据中按色相桶聚类提取最具代表性的封面主色，
+ * 避免暗底/人像封面按全图均值算成发灰发黑的暗褐色。
+ * 纯黑白灰阶或全透明图返回 null。
+ */
+export function pickDominantCoverColor(rgba: Uint8ClampedArray): Rgb | null {
+  const bucketWeight = new Float64Array(HUE_BUCKET_COUNT);
+  const bucketRed = new Float64Array(HUE_BUCKET_COUNT);
+  const bucketGreen = new Float64Array(HUE_BUCKET_COUNT);
+  const bucketBlue = new Float64Array(HUE_BUCKET_COUNT);
+
+  let opaqueCount = 0;
+  let colorfulCount = 0;
+
+  for (let offset = 0; offset + 3 < rgba.length; offset += 4) {
+    if (rgba[offset + 3] < 128) continue;
+    opaqueCount++;
+    const red = rgba[offset];
+    const green = rgba[offset + 1];
+    const blue = rgba[offset + 2];
+    const maxChannel = Math.max(red, green, blue);
+    const minChannel = Math.min(red, green, blue);
+    if (maxChannel - minChannel < 18) continue;
+
+    const [hue, sat, light] = rgbToHsl(red, green, blue);
+    if (sat < 0.12 || light < 0.06 || light > 0.95) continue;
+
+    const lightWeight = Math.max(0.15, 1 - Math.abs(light - 0.5) * 1.35);
+    const weight = Math.pow(sat, 1.35) * lightWeight;
+    const bin = Math.floor(hue / 10) % HUE_BUCKET_COUNT;
+    bucketWeight[bin] += weight;
+    bucketRed[bin] += red * weight;
+    bucketGreen[bin] += green * weight;
+    bucketBlue[bin] += blue * weight;
+    colorfulCount++;
+  }
+
+  if (opaqueCount === 0 || colorfulCount < Math.max(1, Math.ceil(opaqueCount * 0.015))) {
+    return null;
+  }
+
+  let bestBin = -1;
+  let bestScore = 0;
+  for (let bin = 0; bin < HUE_BUCKET_COUNT; bin++) {
+    const prevBin = (bin + HUE_BUCKET_COUNT - 1) % HUE_BUCKET_COUNT;
+    const nextBin = (bin + 1) % HUE_BUCKET_COUNT;
+    const score = bucketWeight[prevBin] * 0.25 + bucketWeight[bin] + bucketWeight[nextBin] * 0.25;
+    if (score > bestScore) {
+      bestScore = score;
+      bestBin = bin;
+    }
+  }
+
+  if (bestBin < 0) return null;
+
+  const prevBin = (bestBin + HUE_BUCKET_COUNT - 1) % HUE_BUCKET_COUNT;
+  const nextBin = (bestBin + 1) % HUE_BUCKET_COUNT;
+  const neighborFactor = 0.35;
+  const totalWeight =
+    bucketWeight[bestBin] +
+    bucketWeight[prevBin] * neighborFactor +
+    bucketWeight[nextBin] * neighborFactor;
+  if (totalWeight <= 0) return null;
+
+  const sumRed =
+    bucketRed[bestBin] +
+    bucketRed[prevBin] * neighborFactor +
+    bucketRed[nextBin] * neighborFactor;
+  const sumGreen =
+    bucketGreen[bestBin] +
+    bucketGreen[prevBin] * neighborFactor +
+    bucketGreen[nextBin] * neighborFactor;
+  const sumBlue =
+    bucketBlue[bestBin] +
+    bucketBlue[prevBin] * neighborFactor +
+    bucketBlue[nextBin] * neighborFactor;
+
+  return [
+    Math.round(sumRed / totalWeight),
+    Math.round(sumGreen / totalWeight),
+    Math.round(sumBlue / totalWeight),
+  ];
+}
+
+/**
+ * 由封面主色派生整套界面主题色板（浅/深模式主色 + 轻染背景与侧栏底色）。
+ * 结构与 SkinDef 一致，可直接喂给 surfaceTokens() 生成成套表面层级。
+ */
+export function deriveCoverPalette(seed: Rgb): CoverThemePalette {
+  const [hue, sat, light] = rgbToHsl(seed[0], seed[1], seed[2]);
+  const lightSat = clampUnit(sat, 0.48, 0.78);
+  const darkSat = clampUnit(sat, 0.52, 0.8);
+
+  let lightLum = clampUnit(light, 0.38, 0.48);
+  while (lightLum > 0.24 && contrastRatio(hslToRgb(hue, lightSat, lightLum), LIGHT_BACKDROP) < 3.2) {
+    lightLum = Math.max(0.24, lightLum - 0.02);
+  }
+
+  let darkLum = clampUnit(light + 0.14, 0.58, 0.68);
+  while (darkLum < 0.78 && contrastRatio(hslToRgb(hue, darkSat, darkLum), DARK_BACKDROP) < 4.5) {
+    darkLum = Math.min(0.78, darkLum + 0.02);
+  }
+
+  const tintRgb = hslToRgb(hue, clampUnit(sat, 0.5, 0.78), 0.55);
+  return {
+    primaryLight: rgbToHex(hslToRgb(hue, lightSat, lightLum)),
+    primaryDark: rgbToHex(hslToRgb(hue, darkSat, darkLum)),
+    bgLight: rgbToHex(mixRgb(tintRgb, [255, 255, 255], 0.065)),
+    bgDark: rgbToHex(mixRgb(tintRgb, [20, 20, 24], 0.09)),
+    sidebarLight: rgbToHex(mixRgb(tintRgb, [255, 255, 255], 0.12)),
+    sidebarDark: rgbToHex(mixRgb(tintRgb, [26, 26, 32], 0.14)),
+  };
+}
+
 /**
  * 从封面 URL 提取主色。
  * 通过 fetch → blob → canvas 采样，避免 CORS 问题。
- * 跳过灰度色（饱和度 < 15%）和全透明图。
+ * 按色相桶聚类挑选最具代表性的色彩，跳过灰阶和全透明图。
  * 结果缓存，同一 URL 不重复提取。
  */
 export async function extractCoverColor(url: string): Promise<string | null> {
@@ -262,7 +405,7 @@ export async function extractCoverColor(url: string): Promise<string | null> {
   try {
     const img = await loadCoverImage(url);
     if (!img) {
-      return cacheSet(coverColorCache, url, null);
+      return null;
     }
 
     const size = 40;
@@ -283,38 +426,15 @@ export async function extractCoverColor(url: string): Promise<string | null> {
       // 画布被跨源图污染时 getImageData 抛错：按取色失败处理，不拖垮调用方
       return cacheSet(coverColorCache, url, null);
     }
-    let r = 0,
-      g = 0,
-      b = 0,
-      count = 0;
-
-    for (let i = 0; i < data.length; i += 4) {
-      if (data[i + 3] < 128) continue; // 跳过透明像素
-      r += data[i];
-      g += data[i + 1];
-      b += data[i + 2];
-      count++;
-    }
-
-    if (count === 0) {
+    const dominant = pickDominantCoverColor(data);
+    if (!dominant) {
       return cacheSet(coverColorCache, url, null);
     }
 
-    r = Math.round(r / count);
-    g = Math.round(g / count);
-    b = Math.round(b / count);
-
-    // 饱和度检查：跳过灰度色
-    const max = Math.max(r, g, b);
-    const min = Math.min(r, g, b);
-    if (max === 0 || (max - min) / max < 0.15) {
-      return cacheSet(coverColorCache, url, null);
-    }
-
-    const color = `rgb(${r}, ${g}, ${b})`;
+    const color = `rgb(${dominant[0]}, ${dominant[1]}, ${dominant[2]})`;
     return cacheSet(coverColorCache, url, color);
   } catch {
-    return cacheSet(coverColorCache, url, null);
+    return null;
   }
 }
 

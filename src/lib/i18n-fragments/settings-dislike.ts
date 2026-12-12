@@ -20,7 +20,7 @@ export const messages = defineFragment({
     "settings.dislike.kind.song": "歌曲",
     "settings.dislike.unbanAria": "取消屏蔽 {name}",
     "settings.dislike.unban": "取消屏蔽",
-    "settings.dislike.clearHint": "不可恢复；切换分区会自动取消",
+    "settings.dislike.clearHint": "清空后不可恢复，所有屏蔽规则都会被移除。",
   },
   en: {
     "settings.dislike.rules.title": "Block rules",
@@ -37,6 +37,6 @@ export const messages = defineFragment({
     "settings.dislike.kind.song": "Song",
     "settings.dislike.unbanAria": "Unblock {name}",
     "settings.dislike.unban": "Unblock",
-    "settings.dislike.clearHint": "Can't be undone; switching sections cancels this",
+    "settings.dislike.clearHint": "This cannot be undone; all block rules will be removed.",
   },
 });

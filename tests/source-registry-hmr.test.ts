@@ -100,6 +100,11 @@ function loadSourceRegistry(hot: Hot): SourceRegistryModule {
     "@/lib/source-policy": {
       policyOrder: policyModel.policyOrder,
       readSourcePolicy: vi.fn(async () => h.policy),
+      reconcileSourcePolicyCatalog: vi.fn(async (catalog: string[]) => {
+        const next = h.policyError ? null : policyModel.reconcilePolicySourceCatalog(h.policy, catalog);
+        if (next !== null) h.policy = next;
+        return h.policy;
+      }),
       sourcePolicyError: vi.fn(() => h.policyError),
       sourcePolicySnapshot: vi.fn(() => ({
         version: 1,

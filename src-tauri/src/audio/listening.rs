@@ -3,7 +3,7 @@
 //! The engine and public regressions share the original session, thresholds and concrete
 //! database writes. Only clock sampling, final reporting and execution scheduling vary.
 
-use std::sync::{mpsc, Arc};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::Instant;
 
 use crate::db::Database;
@@ -12,6 +12,135 @@ use crate::provider::types::Track;
 const LISTEN_TICK_MAX_MS: i64 = 1_000;
 const LISTEN_JUMP_MAX_MS: u64 = 3_000;
 const LISTEN_FLUSH_MS: i64 = 30_000;
+const RECOMMEND_QUALIFIED_MS: i64 = 30_000;
+const ANONYMOUS_RECOMMEND_ACCOUNT_ID: &str = "anonymous";
+
+#[derive(Clone, Debug)]
+struct RecommendPlayContext {
+    play_source: String,
+    recommendation_id: Option<String>,
+    account_id: String,
+    account_epoch: u64,
+}
+
+impl Default for RecommendPlayContext {
+    fn default() -> Self {
+        Self {
+            play_source: "other".to_owned(),
+            recommendation_id: None,
+            account_id: ANONYMOUS_RECOMMEND_ACCOUNT_ID.to_owned(),
+            account_epoch: 0,
+        }
+    }
+}
+
+fn play_context_slot() -> &'static Mutex<RecommendPlayContext> {
+    static SLOT: OnceLock<Mutex<RecommendPlayContext>> = OnceLock::new();
+    SLOT.get_or_init(|| Mutex::new(RecommendPlayContext::default()))
+}
+
+fn normalize_play_source(raw: &str) -> String {
+    match raw.trim() {
+        "manual" => "manual",
+        "playlist" => "playlist",
+        "daily_recommend" => "daily_recommend",
+        "fm" => "fm",
+        _ => "other",
+    }
+    .to_owned()
+}
+
+fn normalize_end_reason(raw: &str) -> &'static str {
+    match raw.trim() {
+        "completed" => "completed",
+        "user_next" => "user_next",
+        "user_stop" => "user_stop",
+        "playback_error" => "playback_error",
+        "interrupted" => "interrupted",
+        _ => "user_stop",
+    }
+}
+
+/// 前端在发起播放或切换登录账号时更新推荐上报上下文（`playSource`、`recommendationId`、`accountId`）。
+pub fn set_recommend_play_context(
+    play_source: String,
+    recommendation_id: Option<String>,
+    account_id: String,
+) {
+    let mut guard = play_context_slot()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    guard.play_source = normalize_play_source(&play_source);
+    guard.recommendation_id = recommendation_id
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    let next_account_id = if account_id.trim().is_empty() {
+        ANONYMOUS_RECOMMEND_ACCOUNT_ID.to_owned()
+    } else {
+        account_id.trim().to_owned()
+    };
+    if guard.account_id != next_account_id {
+        guard.account_id = next_account_id;
+        guard.account_epoch = guard.account_epoch.wrapping_add(1);
+    }
+}
+
+fn current_recommend_play_context() -> RecommendPlayContext {
+    play_context_slot()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone()
+}
+
+fn current_recommend_account_epoch() -> u64 {
+    play_context_slot()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .account_epoch
+}
+
+pub(crate) fn is_server_recommend_platform(platform: &str) -> bool {
+    let p = platform.trim();
+    !p.is_empty()
+        && p.encode_utf16().count() <= 16
+        && !p.contains(':')
+        && !["local", "podcast", "broadcast"].iter().any(|v| p.eq_ignore_ascii_case(v))
+}
+
+fn is_recommend_eligible_platform(track: &Track) -> bool {
+    !track.platform.as_str().is_empty()
+        && !track.platform.is_local()
+        && !track.platform.is_podcast()
+        && is_server_recommend_platform(track.platform.as_str())
+}
+
+fn format_unix_iso8601_utc(unix_secs: i64) -> String {
+    let secs = unix_secs.max(0);
+    let days = secs / 86_400;
+    let rem = secs % 86_400;
+    let hour = rem / 3_600;
+    let minute = (rem % 3_600) / 60;
+    let second = rem % 60;
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = mp + if mp < 10 { 3 } else { -9 };
+    let year = y + if m <= 2 { 1 } else { 0 };
+    format!("{year:04}-{m:02}-{d:02}T{hour:02}:{minute:02}:{second:02}Z")
+}
+
+fn generate_event_id(started_at_secs: i64) -> String {
+    format!(
+        "evt_{:x}_{:016x}",
+        started_at_secs.max(0),
+        fastrand::u64(..)
+    )
+}
 
 /// Samples the two original clock inputs; it cannot modify a listening session.
 pub trait ListenClock: Send + Sync {
@@ -94,6 +223,19 @@ struct ListenSession {
     finished_written: bool,
     started_at: i64,
     scrobbled: bool,
+    event_id: String,
+    play_source: String,
+    recommendation_id: Option<String>,
+    account_id: String,
+    account_epoch: u64,
+}
+
+struct RecommendPlayEnqueue {
+    item_id: String,
+    account_id: String,
+    platform: String,
+    track_id: String,
+    payload_json: String,
 }
 
 struct ListenSettle {
@@ -103,6 +245,7 @@ struct ListenSettle {
     finished_plays: i64,
     session_ms: i64,
     finished: bool,
+    recommend_play: Option<RecommendPlayEnqueue>,
 }
 
 enum ListenWrite {
@@ -124,19 +267,32 @@ fn schedule_write(
         db.with(|conn| match write {
             ListenWrite::Start(track) => crate::db::store::record_play_history(conn, &track),
             ListenWrite::Settle(s) => {
-                crate::db::store::record_listen(
-                    conn,
-                    &s.track,
-                    s.listened_ms,
-                    s.plays,
-                    s.finished_plays,
-                )?;
-                crate::db::store::update_play_history_progress(
-                    conn,
-                    &s.track,
-                    s.session_ms,
-                    s.finished,
-                )
+                if s.listened_ms > 0 || s.plays > 0 || s.finished_plays > 0 {
+                    crate::db::store::record_listen(
+                        conn,
+                        &s.track,
+                        s.listened_ms,
+                        s.plays,
+                        s.finished_plays,
+                    )?;
+                    crate::db::store::update_play_history_progress(
+                        conn,
+                        &s.track,
+                        s.session_ms,
+                        s.finished,
+                    )?;
+                }
+                if let Some(rec) = s.recommend_play {
+                    crate::db::store::enqueue_qualified_recommend_play(
+                        conn,
+                        &rec.item_id,
+                        &rec.account_id,
+                        &rec.platform,
+                        &rec.track_id,
+                        &rec.payload_json,
+                    )?;
+                }
+                Ok(())
             }
         })
     };
@@ -229,7 +385,7 @@ impl ListenLifecycle {
             .as_ref()
             .is_some_and(|s| !s.track.same_identity(track))
         {
-            self.settle(false, true)
+            self.settle_with_reason(false, true, Some("user_next"))
         } else {
             None
         }
@@ -255,6 +411,8 @@ impl ListenLifecycle {
                 };
             }
         }
+        let started_at = self.clock.unix_seconds();
+        let ctx = current_recommend_play_context();
         self.session = Some(ListenSession {
             track: track.clone(),
             last_pos_ms: position_ms,
@@ -265,8 +423,13 @@ impl ListenLifecycle {
             finished: false,
             counted: false,
             finished_written: false,
-            started_at: self.clock.unix_seconds(),
+            started_at,
             scrobbled: false,
+            event_id: generate_event_id(started_at),
+            play_source: ctx.play_source,
+            recommendation_id: ctx.recommendation_id,
+            account_id: ctx.account_id,
+            account_epoch: ctx.account_epoch,
         });
         self.reporter.now_playing(track.clone());
         ListenMount {
@@ -299,6 +462,16 @@ impl ListenLifecycle {
     }
 
     pub fn settle(&mut self, finished: bool, end: bool) -> Option<ListenWriteAck> {
+        self.settle_with_reason(finished, end, None)
+    }
+
+    pub fn settle_with_reason(
+        &mut self,
+        finished: bool,
+        end: bool,
+        end_reason: Option<&str>,
+    ) -> Option<ListenWriteAck> {
+        let ended_at = self.clock.unix_seconds();
         let (payload, scrobble) = {
             let s = self.session.as_mut()?;
             if finished {
@@ -326,6 +499,82 @@ impl ListenLifecycle {
                 } else {
                     None
                 };
+            let same_account_session = current_recommend_account_epoch() == s.account_epoch;
+            let recommend_play = if end
+                && same_account_session
+                && s.listened_ms >= RECOMMEND_QUALIFIED_MS
+                && !s.account_id.is_empty()
+                && is_recommend_eligible_platform(&s.track)
+            {
+                let reason = if s.finished {
+                    "completed"
+                } else {
+                    normalize_end_reason(end_reason.unwrap_or("user_stop"))
+                };
+                let duration_ms = if s.duration_ms > 0 {
+                    s.duration_ms
+                } else {
+                    (s.track.duration.max(0.0) * 1000.0).round() as i64
+                };
+                let valid_duration_ms = if duration_ms > 0 && duration_ms <= 86_400_000 {
+                    Some(duration_ms)
+                } else {
+                    None
+                };
+                let safe_ended_at = ended_at.max(s.started_at);
+                fn opt_text(raw: &str) -> Option<&str> {
+                    let trimmed = raw.trim();
+                    if trimmed.is_empty() {
+                        None
+                    } else {
+                        Some(trimmed)
+                    }
+                }
+                fn opt_owned(raw: &Option<String>) -> Option<&str> {
+                    raw.as_deref().and_then(opt_text)
+                }
+                // 严禁按任意分隔符强拆歌手字符串（如 AC/DC），无结构化数组时保留单元素
+                let singer_trimmed = s.track.singer.trim();
+                let artists: Vec<&str> = if singer_trimmed.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![singer_trimmed]
+                };
+                let envelope = serde_json::json!({
+                    "play": {
+                        "eventId": s.event_id,
+                        "platform": s.track.platform.as_str(),
+                        "trackId": s.track.id,
+                        "startedAt": format_unix_iso8601_utc(s.started_at),
+                        "endedAt": format_unix_iso8601_utc(safe_ended_at),
+                        "listenedMs": s.listened_ms,
+                        "trackDurationMs": valid_duration_ms,
+                        "endReason": reason,
+                        "playSource": s.play_source,
+                        "recommendationId": s.recommendation_id,
+                    },
+                    "track": {
+                        "platform": s.track.platform.as_str(),
+                        "trackId": s.track.id,
+                        "title": opt_text(&s.track.title),
+                        "artists": artists,
+                        "album": opt_text(&s.track.album),
+                        "picUrl": opt_text(&s.track.pic_url).filter(|url| url.starts_with("http://") || url.starts_with("https://")),
+                        "durationMs": valid_duration_ms,
+                        "recordingVersion": opt_owned(&s.track.recording.version),
+                        "isrc": opt_owned(&s.track.recording.isrc),
+                    },
+                });
+                Some(RecommendPlayEnqueue {
+                    item_id: s.event_id.clone(),
+                    account_id: s.account_id.clone(),
+                    platform: s.track.platform.as_str().to_owned(),
+                    track_id: s.track.id.clone(),
+                    payload_json: envelope.to_string(),
+                })
+            } else {
+                None
+            };
             (
                 ListenSettle {
                     track: s.track.clone(),
@@ -334,6 +583,7 @@ impl ListenLifecycle {
                     finished_plays,
                     session_ms: s.listened_ms,
                     finished: s.finished,
+                    recommend_play,
                 },
                 scrobble,
             )
@@ -341,7 +591,11 @@ impl ListenLifecycle {
         if end {
             self.session = None;
         }
-        let ack = if payload.listened_ms > 0 || payload.plays > 0 || payload.finished_plays > 0 {
+        let ack = if payload.listened_ms > 0
+            || payload.plays > 0
+            || payload.finished_plays > 0
+            || payload.recommend_play.is_some()
+        {
             schedule_write(self.db.clone(), ListenWrite::Settle(payload), self.schedule)
         } else {
             None

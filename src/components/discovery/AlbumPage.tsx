@@ -18,6 +18,7 @@ import { BackButton } from "@/components/layout/BackButton";
 
 
 import { DetailHero, EmptyState, HeroCover, HeroEyebrow, HeroMeta, HeroPlayButton, HeroTitle } from "@/components/ui";
+import { AddAllToQueueButton } from "@/components/player/AddAllToQueueButton";
 /**
  * 专辑页（路由 /album/$platform/$id）。
  *
@@ -217,8 +218,9 @@ function AlbumPageContent({
                   ? `显示 ${visibleSongs.length} / ${songs.length} 首`
                   : `${songs.length} 首歌曲${finished ? "" : "，正在取完其余…"}`}</HeroMeta>
             {songs.length > 0 && (
-              <div className="mt-2">
+              <div className="mt-2 flex items-center gap-2">
                 <HeroPlayButton disabled={loading || visibleSongs.length === 0} onClick={() => void playQueue(sortedSongs, 0)} />
+                <AddAllToQueueButton tracks={sortedSongs} disabled={loading} />
               </div>
             )}
           </div>

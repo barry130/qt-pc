@@ -20,6 +20,10 @@ import { messages as listeningMessages } from "@/lib/i18n-fragments/listening";
 import { messages as listeningToolsMessages } from "@/lib/i18n-fragments/listening-tools";
 import { messages as recognitionMessages } from "@/lib/i18n-fragments/recognition";
 import { messages as discoveryMessages } from "@/lib/i18n-fragments/discovery";
+import { messages as songStyleMessages } from "@/lib/i18n-fragments/song-style";
+import { messages as serverRecommendMessages } from "@/lib/i18n-fragments/server-recommend";
+import { messages as sourceAccountsMessages } from "@/lib/i18n-fragments/source-accounts";
+import { messages as commonActionsMessages } from "@/lib/i18n-fragments/common-actions";
 
 /**
  * 界面语言（B6）：先落一套「界面框架」翻译，正文内容（歌名、歌单名、简介）不译。
@@ -217,6 +221,10 @@ type FragmentMessageKey =
   | keyof (typeof listeningToolsMessages)["zh"]
   | keyof (typeof recognitionMessages)["zh"]
   | keyof (typeof discoveryMessages)["zh"]
+  | keyof (typeof songStyleMessages)["zh"]
+  | keyof (typeof serverRecommendMessages)["zh"]
+  | keyof (typeof sourceAccountsMessages)["zh"]
+  | keyof (typeof commonActionsMessages)["zh"]
 ;
 
 export type MessageKey = BaseMessageKey | FragmentMessageKey;
@@ -389,6 +397,10 @@ const FRAGMENTS = [
   listeningToolsMessages,
   recognitionMessages,
   discoveryMessages,
+  songStyleMessages,
+  serverRecommendMessages,
+  sourceAccountsMessages,
+  commonActionsMessages,
 ] as const;
 
 const zhAll: Record<string, string> = Object.assign({}, zhCN, ...FRAGMENTS.map((f) => f.zh));

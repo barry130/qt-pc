@@ -1,11 +1,10 @@
-import { memo, useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { formatTime, type LyricLine } from "@/lib/lrc";
 import { KaraokeWord } from "@/components/player/KaraokeWord";
 import {
+  companionLyricSize,
   LYRIC_FONT_SIZE_DEFAULT,
   LYRIC_INACTIVE_RATIO,
-  LYRIC_ROMANIZATION_RATIO,
-  LYRIC_TRANSLATION_RATIO,
 } from "@/hooks/useLyricFontSize";
 import { cn } from "@/lib/utils";
 
@@ -73,18 +72,12 @@ export function LyricScroller(props: {
     fontSize = LYRIC_FONT_SIZE_DEFAULT,
   } = props;
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const contentRef = useRef<HTMLDivElement | null>(null);
   const itemRefs = useRef<Array<HTMLDivElement | null>>([]);
+  const followedIndexRef = useRef<number | null>(null);
   const dragRef = useRef<LyricDrag | null>(null);
   const suppressClickRef = useRef(false);
-  /**
-   * 手动滚动后暂停「自动跟随」的截止时间（performance.now 基准）。
-   *
-   * 以前只挡「按住拖拽」（dragRef）：容器是 overflow-y-auto + scroll-smooth，
-   * 滚轮/触控板上滚完全不走 dragRef，于是用户刚往上翻看后面的词，下一次换行
-   * （2~4 秒一次）就被 smooth 拽回当前行——后段歌词根本看不了
-   * （评审 2026-10-29）。滚轮/触控板/滚动条一动手就暂停 4 秒。
-   */
-  const followPausedUntilRef = useRef(0);
+  const resumeTimerRef = useRef<number | null>(null);
   const [followPaused, setFollowPaused] = useState(false);
   const [holding, setHolding] = useState(false);
   const [dragging, setDragging] = useState(false);
@@ -146,40 +139,59 @@ export function LyricScroller(props: {
     };
   }, [cancelDrag]);
 
-  /** 手动滚动 → 暂停跟随（滚动条、滚轮、触控板都会走到这里） */
-  const pauseFollow = useCallback((): void => {
-    followPausedUntilRef.current = performance.now() + 4000;
-    setFollowPaused(true);
-  }, []);
-
-  /** 「回到当前行」：清掉暂停标记，让下面那个 effect 立刻重新对齐 */
   const resumeFollow = useCallback((): void => {
-    followPausedUntilRef.current = 0;
+    if (resumeTimerRef.current !== null) window.clearTimeout(resumeTimerRef.current);
+    resumeTimerRef.current = null;
     setFollowPaused(false);
   }, []);
 
-  useEffect(() => {
-    const el = itemRefs.current[activeIndex];
-    const container = containerRef.current;
-    if (!el || !container || dragRef.current) return;
-    // 用户正在自己翻词：别抢滚动位置（4 秒后或点「回到当前行」再接管）
-    if (performance.now() < followPausedUntilRef.current) return;
-    // 相对定位的容器让 offsetTop 不包含上方曲目信息区的高度。
-    const target = el.offsetTop - container.clientHeight / 2 + el.clientHeight / 2;
-    container.scrollTo({ top: target, behavior: "smooth" });
-  }, [activeIndex, lines, holding, fontSize]);
+  const pauseFollow = useCallback((): void => {
+    if (resumeTimerRef.current !== null) window.clearTimeout(resumeTimerRef.current);
+    resumeTimerRef.current = window.setTimeout(resumeFollow, 4000);
+    setFollowPaused(true);
+  }, [resumeFollow]);
 
-  // 暂停到期后把状态复位（按钮/遮罩靠它决定是否显示「回到当前行」）
-  useEffect(() => {
-    if (!followPaused) return;
-    const remain = followPausedUntilRef.current - performance.now();
-    if (remain <= 0) {
-      setFollowPaused(false);
+  useEffect(() => () => {
+    if (resumeTimerRef.current !== null) window.clearTimeout(resumeTimerRef.current);
+  }, []);
+
+  useLayoutEffect(() => {
+    const row = itemRefs.current[activeIndex];
+    const container = containerRef.current;
+    const content = contentRef.current;
+    if (!row || !container || !content || followPaused) {
+      followedIndexRef.current = null;
       return;
     }
-    const id = window.setTimeout(() => setFollowPaused(false), remain);
-    return () => window.clearTimeout(id);
-  }, [followPaused]);
+    if (holding) return;
+
+    let lastTarget: number | null = null;
+    const center = (): void => {
+      if (dragRef.current || resumeTimerRef.current !== null) return;
+      if (!container.clientHeight || !row.clientHeight) {
+        followedIndexRef.current = null;
+        lastTarget = null;
+        return;
+      }
+      const target = row.offsetTop + (row.clientHeight - container.clientHeight) / 2;
+      if (target === lastTarget) return;
+      const previousIndex = followedIndexRef.current;
+      const nearbyLine = previousIndex !== null && previousIndex !== activeIndex &&
+        Math.abs(target - container.scrollTop) <= container.clientHeight;
+      const behavior = nearbyLine ? "smooth" : "instant";
+      container.scrollTo({ top: target, behavior });
+      followedIndexRef.current = activeIndex;
+      lastTarget = target;
+    };
+
+    center();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(center);
+    observer.observe(container);
+    observer.observe(content);
+    observer.observe(row);
+    return () => observer.disconnect();
+  }, [activeIndex, lines, fontSize, holding, followPaused]);
 
   const startDrag = (event: React.PointerEvent<HTMLDivElement>): void => {
     if (event.button !== 0 || event.isPrimary === false || dragRef.current) return;
@@ -290,10 +302,10 @@ export function LyricScroller(props: {
         ref={containerRef}
         data-testid="lyric-scroller"
         className={cn(
-          "relative h-full overflow-y-auto scroll-smooth px-8 [mask-image:linear-gradient(to_bottom,transparent,black_12%,black_88%,transparent)]",
+          "relative h-full overflow-y-auto px-8 before:block before:h-1/2 after:block after:h-1/2 [mask-image:linear-gradient(to_bottom,transparent,black_12%,black_88%,transparent)]",
           dragging && "cursor-grabbing",
         )}
-        style={{ touchAction: "none" }}
+        style={{ touchAction: "none", overflowAnchor: "none" }}
         onWheel={pauseFollow}
         onTouchMove={pauseFollow}
         onPointerDown={startDrag}
@@ -309,7 +321,7 @@ export function LyricScroller(props: {
           event.stopPropagation();
         }}
       >
-        <div className="mx-auto flex max-w-xl flex-col gap-5 py-[40%]">
+        <div ref={contentRef} className="mx-auto flex max-w-xl flex-col gap-5">
           {lines.map((line, index) => (
             <LyricLineRow
               key={index}
@@ -386,11 +398,7 @@ const LyricLineRow = memo(function LyricLineRow(props: {
     cancelDrag,
     fontSize,
   } = props;
-  // 非高亮行按比例缩小；译文/罗马音统一挂在高亮字号的 0.7 / 0.6 上，
-  // 与改造前 20 / 16 / 14 / 12 的实际观感一致，调字号只等比缩放。
   const basePx = active ? fontSize : fontSize * LYRIC_INACTIVE_RATIO;
-  const translationPx = fontSize * LYRIC_TRANSLATION_RATIO;
-  const romanizationPx = fontSize * LYRIC_ROMANIZATION_RATIO;
   // 行自己的 ref 回调：itemRefs 对象身份稳定、index 不变，回调身份随之稳定，
   // memo 比较才会通过（写在父组件 map 里的内联 ref 每次渲染都是新函数）。
   const setItemRef = useCallback((el: HTMLDivElement | null): void => {
@@ -433,18 +441,18 @@ const LyricLineRow = memo(function LyricLineRow(props: {
       )}
       {line.romanization && (
         <div
-          className={cn("mt-0.5", active
-            ? "text-lyric-highlight/60" : "text-lyric-inactive/50")}
-          style={{ fontSize: remOf(romanizationPx), lineHeight: LYRIC_LINE_HEIGHT }}
+          className={cn("mt-0.5 font-normal", active
+            ? "text-lyric-highlight/70" : "text-lyric-inactive/60")}
+          style={{ fontSize: remOf(companionLyricSize(basePx, "romanization")), lineHeight: LYRIC_LINE_HEIGHT }}
         >
           {line.romanization}
         </div>
       )}
       {line.translation && (
         <div
-          className={cn("mt-1", active
+          className={cn("mt-0.5 font-normal", active
             ? "text-lyric-highlight/80" : "text-lyric-inactive/70")}
-          style={{ fontSize: remOf(translationPx), lineHeight: LYRIC_LINE_HEIGHT }}
+          style={{ fontSize: remOf(companionLyricSize(basePx, "translation")), lineHeight: LYRIC_LINE_HEIGHT }}
         >
           {line.translation}
         </div>

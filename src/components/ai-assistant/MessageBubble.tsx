@@ -354,7 +354,7 @@ function SongRow(props: {
         )}
       >
         {(close) => (
-          <div className="absolute right-0 top-full z-20 mt-1 w-32 rounded-xl border border-border bg-popover/95 p-1 backdrop-blur-xl shadow-raised">
+          <div className="qt-dropdown-scroll absolute right-0 top-full z-20 mt-1 w-32 rounded-xl border border-border bg-popover/95 p-1 backdrop-blur-xl shadow-raised">
             <button
               type="button"
               onClick={(e) => {

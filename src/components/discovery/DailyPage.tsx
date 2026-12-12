@@ -20,6 +20,7 @@ import { ErrorRetry, ListLoadProgress, TrackRowsSkeleton } from "./Skeletons";
 
 
 import { DetailHero, EmptyState, HeroCover, HeroEyebrow, HeroMeta, HeroPlayButton, HeroTitle } from "@/components/ui";
+import { AddAllToQueueButton } from "@/components/player/AddAllToQueueButton";
 /**
  * 每页条数：沿用原实现的 50。
  *
@@ -213,6 +214,7 @@ export function DailyPage(): React.JSX.Element {
             </p>
             <div className="mt-2 flex flex-wrap items-center gap-2">
               <HeroPlayButton disabled={songs.length === 0} onClick={() => void playQueue(sortedSongs, 0)} />
+              <AddAllToQueueButton tracks={sortedSongs} disabled={loading} />
             </div>
           </div>
 

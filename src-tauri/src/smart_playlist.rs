@@ -107,7 +107,10 @@ pub(crate) fn parse_rules(raw: &str) -> SmartRules {
 
 fn like_pattern(value: &str) -> String {
     // LIKE 里的 `%` / `_` 转义成字面量，否则用户搜「100%」会变成通配
-    let escaped = value.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
+    let escaped = value
+        .replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_");
     format!("%{escaped}%")
 }
 
@@ -142,8 +145,8 @@ fn day_column(field: &str) -> Option<&'static str> {
 fn number_expr(field: &str) -> Option<&'static str> {
     Some(match field {
         "year" => "t.year",
-        // BPM（B10）：只喂标签里有的值，未知落 0；筛选时通常配 `gt 0` 或区间
-        "bpm" => "t.bpm",
+        // BPM（B10 + 曲风识别）：优先使用标签 BPM，缺失时回落本地识别的 ts.bpm，未知仍落 0
+        "bpm" => "COALESCE(NULLIF(t.bpm, 0), ts.bpm, 0)",
         "bitrate" => "(t.file_size * 8 / NULLIF(t.duration_ms, 0))",
         "duration" => "(t.duration_ms / 1000)",
         "playCount" => "COALESCE(ps.play_count, 0)",
@@ -175,6 +178,37 @@ fn compile_rule(rule: &SmartRule, now: i64) -> Option<(String, Vec<SqlValue>)> {
     let value = rule.value.trim();
     if value.len() > MAX_VALUE_LEN {
         return None;
+    }
+    // 流派字段同时匹配内嵌 t.genre 与本地识别的 ts.style / ts.style_label
+    if rule.field == "genre" {
+        if value.is_empty() {
+            return None;
+        }
+        return match op {
+            "contains" => {
+                let pat = like_pattern(value);
+                Some((
+                    "(t.genre LIKE ? ESCAPE '\\' OR ts.style LIKE ? ESCAPE '\\' OR ts.style_label LIKE ? ESCAPE '\\')".to_owned(),
+                    vec![SqlValue::Text(pat.clone()), SqlValue::Text(pat.clone()), SqlValue::Text(pat)],
+                ))
+            }
+            "not_contains" => {
+                let pat = like_pattern(value);
+                Some((
+                    "((t.genre IS NULL OR t.genre NOT LIKE ? ESCAPE '\\') AND (ts.style IS NULL OR ts.style NOT LIKE ? ESCAPE '\\') AND (ts.style_label IS NULL OR ts.style_label NOT LIKE ? ESCAPE '\\'))".to_owned(),
+                    vec![SqlValue::Text(pat.clone()), SqlValue::Text(pat.clone()), SqlValue::Text(pat)],
+                ))
+            }
+            "is" => Some((
+                "(t.genre = ? OR ts.style = ? OR ts.style_label = ?)".to_owned(),
+                vec![SqlValue::Text(value.to_string()), SqlValue::Text(value.to_string()), SqlValue::Text(value.to_string())],
+            )),
+            "is_not" => Some((
+                "((t.genre IS NULL OR t.genre <> ?) AND (ts.style IS NULL OR ts.style <> ?) AND (ts.style_label IS NULL OR ts.style_label <> ?))".to_owned(),
+                vec![SqlValue::Text(value.to_string()), SqlValue::Text(value.to_string()), SqlValue::Text(value.to_string())],
+            )),
+            _ => None,
+        };
     }
     // 文本字段
     if let Some(column) = text_column(&rule.field) {
@@ -250,7 +284,11 @@ fn compile_rule(rule: &SmartRule, now: i64) -> Option<(String, Vec<SqlValue>)> {
                         AND ls.platform = t.platform
                         AND ls.sid = substr(t.id, instr(t.id, ':') + 1))";
         return Some((
-            if want { expr.to_string() } else { format!("NOT {expr}") },
+            if want {
+                expr.to_string()
+            } else {
+                format!("NOT {expr}")
+            },
             Vec::new(),
         ));
     }
@@ -280,6 +318,7 @@ pub(crate) fn resolve(
            FROM tracks t
            LEFT JOIN play_stats ps ON ps.track_id = t.id
            LEFT JOIN track_ratings r ON r.key = t.id
+           LEFT JOIN track_styles ts ON ts.track_key = t.id
           WHERE t.missing = 0",
     );
     if !conditions.is_empty() {
@@ -365,7 +404,10 @@ pub(crate) fn update_smart_playlist(
 }
 
 /// 读智能歌单元信息；`pid` 不是智能歌单时返回 None。
-pub(crate) fn smart_playlist(conn: &Connection, pid: &str) -> Result<Option<SmartPlaylistMeta>, rusqlite::Error> {
+pub(crate) fn smart_playlist(
+    conn: &Connection,
+    pid: &str,
+) -> Result<Option<SmartPlaylistMeta>, rusqlite::Error> {
     let row = conn
         .query_row(
             "SELECT p.pid, p.name, s.rules_json, s.limit_n, s.sort, COALESCE(s.updated_at, p.updated_at)
@@ -385,14 +427,16 @@ pub(crate) fn smart_playlist(conn: &Connection, pid: &str) -> Result<Option<Smar
             },
         )
         .optional()?;
-    Ok(row.map(|(pid, name, rules_json, limit, sort, updated_at)| SmartPlaylistMeta {
-        pid,
-        name,
-        rules: parse_rules(&rules_json),
-        limit,
-        sort,
-        updated_at,
-    }))
+    Ok(row.map(
+        |(pid, name, rules_json, limit, sort, updated_at)| SmartPlaylistMeta {
+            pid,
+            name,
+            rules: parse_rules(&rules_json),
+            limit,
+            sort,
+            updated_at,
+        },
+    ))
 }
 
 /// 某个 pid 是不是智能歌单（`get_playlist_tracks` 据此分流）。
@@ -449,7 +493,16 @@ mod tests {
 
     /// 造一首本地曲目 + 可选的统计/评分/收藏，便于按规则命中。
     #[allow(clippy::too_many_arguments)]
-    fn seed(conn: &Connection, title: &str, singer: &str, genre: Option<&str>, year: Option<i64>, play_count: i64, rating: Option<i64>, liked: bool) {
+    fn seed(
+        conn: &Connection,
+        title: &str,
+        singer: &str,
+        genre: Option<&str>,
+        year: Option<i64>,
+        play_count: i64,
+        rating: Option<i64>,
+        liked: bool,
+    ) {
         let path = format!("D:/music/{title}.flac");
         let id = format!("local:{path}");
         conn.execute(
@@ -485,7 +538,8 @@ mod tests {
                 album: "专辑".to_string(),
                 pic_url: String::new(),
                 duration: 200.0,
-                recording: Default::default(), music_id: None,
+                recording: Default::default(),
+                music_id: None,
                 start_ms: None,
                 end_ms: None,
             };
@@ -510,20 +564,71 @@ mod tests {
     #[test]
     fn text_and_number_rules_filter_the_library() {
         let conn = new_conn();
-        seed(&conn, "摇滚五星", "甲", Some("摇滚"), Some(2019), 12, Some(5), false);
-        seed(&conn, "摇滚三星", "乙", Some("摇滚"), Some(2015), 3, Some(3), false);
-        seed(&conn, "民谣五星", "丙", Some("民谣"), Some(2019), 8, Some(5), false);
+        seed(
+            &conn,
+            "摇滚五星",
+            "甲",
+            Some("摇滚"),
+            Some(2019),
+            12,
+            Some(5),
+            false,
+        );
+        seed(
+            &conn,
+            "摇滚三星",
+            "乙",
+            Some("摇滚"),
+            Some(2015),
+            3,
+            Some(3),
+            false,
+        );
+        seed(
+            &conn,
+            "民谣五星",
+            "丙",
+            Some("民谣"),
+            Some(2019),
+            8,
+            Some(5),
+            false,
+        );
 
-        let hit = resolve(&conn, &rules(true, &[("genre", "contains", "摇滚"), ("rating", "gte", "4")]), None, "added_desc").unwrap();
+        let hit = resolve(
+            &conn,
+            &rules(
+                true,
+                &[("genre", "contains", "摇滚"), ("rating", "gte", "4")],
+            ),
+            None,
+            "added_desc",
+        )
+        .unwrap();
         assert_eq!(hit.len(), 1);
         assert_eq!(hit[0].title, "摇滚五星");
 
         // OR：摇滚 或 五星 = 3 首
-        let any = resolve(&conn, &rules(false, &[("genre", "contains", "摇滚"), ("rating", "gte", "5")]), None, "added_desc").unwrap();
+        let any = resolve(
+            &conn,
+            &rules(
+                false,
+                &[("genre", "contains", "摇滚"), ("rating", "gte", "5")],
+            ),
+            None,
+            "added_desc",
+        )
+        .unwrap();
         assert_eq!(any.len(), 3);
 
         // 年份 + 播放次数
-        let year = resolve(&conn, &rules(true, &[("year", "gte", "2018"), ("playCount", "gte", "8")]), None, "added_desc").unwrap();
+        let year = resolve(
+            &conn,
+            &rules(true, &[("year", "gte", "2018"), ("playCount", "gte", "8")]),
+            None,
+            "added_desc",
+        )
+        .unwrap();
         assert_eq!(year.len(), 2);
     }
 
@@ -544,7 +649,13 @@ mod tests {
         assert_eq!(fast[0].title, "快歌");
 
         // 区间：72 落在 70–90
-        let slow = resolve(&conn, &rules(true, &[("bpm", "gte", "70"), ("bpm", "lte", "90")]), None, "title").unwrap();
+        let slow = resolve(
+            &conn,
+            &rules(true, &[("bpm", "gte", "70"), ("bpm", "lte", "90")]),
+            None,
+            "title",
+        )
+        .unwrap();
         assert_eq!(slow.len(), 1);
         assert_eq!(slow[0].title, "慢歌");
 
@@ -556,12 +667,36 @@ mod tests {
     #[test]
     fn unknown_fields_and_bad_values_are_ignored_not_fatal() {
         let conn = new_conn();
-        seed(&conn, "唯一", "甲", Some("摇滚"), Some(2019), 1, None, false);
+        seed(
+            &conn,
+            "唯一",
+            "甲",
+            Some("摇滚"),
+            Some(2019),
+            1,
+            None,
+            false,
+        );
         // 已删除字段 + 垃圾数字：两条都忽略 → 退化成全库
-        let hit = resolve(&conn, &rules(true, &[("mood", "is", "happy"), ("year", "gte", "不是数字")]), None, "added_desc").unwrap();
+        let hit = resolve(
+            &conn,
+            &rules(
+                true,
+                &[("mood", "is", "happy"), ("year", "gte", "不是数字")],
+            ),
+            None,
+            "added_desc",
+        )
+        .unwrap();
         assert_eq!(hit.len(), 1);
         // 未知运算符同样忽略
-        let hit = resolve(&conn, &rules(true, &[("genre", "正则匹配", "摇")]), None, "added_desc").unwrap();
+        let hit = resolve(
+            &conn,
+            &rules(true, &[("genre", "正则匹配", "摇")]),
+            None,
+            "added_desc",
+        )
+        .unwrap();
         assert_eq!(hit.len(), 1);
     }
 
@@ -570,7 +705,12 @@ mod tests {
         let conn = new_conn();
         seed(&conn, "一", "甲", None, None, 0, None, false);
         seed(&conn, "二", "乙", None, None, 0, None, false);
-        assert_eq!(resolve(&conn, &SmartRules::default(), None, "added_desc").unwrap().len(), 2);
+        assert_eq!(
+            resolve(&conn, &SmartRules::default(), None, "added_desc")
+                .unwrap()
+                .len(),
+            2
+        );
     }
 
     #[test]
@@ -580,9 +720,18 @@ mod tests {
         seed(&conn, "一", "甲", None, None, 10, None, false);
         seed(&conn, "二", "甲", None, None, 20, None, false);
         let top = resolve(&conn, &SmartRules::default(), Some(2), "play_count").unwrap();
-        assert_eq!(top.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(), vec!["三", "二"]);
+        assert_eq!(
+            top.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(),
+            vec!["三", "二"]
+        );
         let by_title = resolve(&conn, &SmartRules::default(), None, "title").unwrap();
-        assert_eq!(by_title.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(), vec!["一", "三", "二"]);
+        assert_eq!(
+            by_title
+                .iter()
+                .map(|t| t.title.as_str())
+                .collect::<Vec<_>>(),
+            vec!["一", "三", "二"]
+        );
     }
 
     /// UI 里能选的每种排序都必须能在真实库上执行（C11：`album` 曾引用不存在的列）。
@@ -614,7 +763,10 @@ mod tests {
         // 专辑排序：不同专辑按专辑名，同专辑内按歌名
         let by_album = resolve(&conn, &SmartRules::default(), None, "album").unwrap();
         assert_eq!(
-            by_album.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(),
+            by_album
+                .iter()
+                .map(|t| t.title.as_str())
+                .collect::<Vec<_>>(),
             vec!["乙", "丙"]
         );
     }
@@ -624,10 +776,22 @@ mod tests {
         let conn = new_conn();
         seed(&conn, "喜欢", "甲", None, None, 0, None, true);
         seed(&conn, "没喜欢", "乙", None, None, 0, None, false);
-        let liked = resolve(&conn, &rules(true, &[("liked", "is", "true")]), None, "added_desc").unwrap();
+        let liked = resolve(
+            &conn,
+            &rules(true, &[("liked", "is", "true")]),
+            None,
+            "added_desc",
+        )
+        .unwrap();
         assert_eq!(liked.len(), 1);
         assert_eq!(liked[0].title, "喜欢");
-        let unliked = resolve(&conn, &rules(true, &[("liked", "is", "false")]), None, "added_desc").unwrap();
+        let unliked = resolve(
+            &conn,
+            &rules(true, &[("liked", "is", "false")]),
+            None,
+            "added_desc",
+        )
+        .unwrap();
         assert_eq!(unliked.len(), 1);
         assert_eq!(unliked[0].title, "没喜欢");
     }
@@ -635,9 +799,34 @@ mod tests {
     #[test]
     fn smart_playlist_round_trips_and_snapshots_as_static() {
         let conn = new_conn();
-        seed(&conn, "摇滚五星", "甲", Some("摇滚"), Some(2019), 0, Some(5), false);
-        seed(&conn, "民谣", "丙", Some("民谣"), Some(2019), 0, None, false);
-        let pid = create_smart_playlist(&conn, "我的摇滚", &rules(true, &[("genre", "is", "摇滚")]), None, "title").unwrap();
+        seed(
+            &conn,
+            "摇滚五星",
+            "甲",
+            Some("摇滚"),
+            Some(2019),
+            0,
+            Some(5),
+            false,
+        );
+        seed(
+            &conn,
+            "民谣",
+            "丙",
+            Some("民谣"),
+            Some(2019),
+            0,
+            None,
+            false,
+        );
+        let pid = create_smart_playlist(
+            &conn,
+            "我的摇滚",
+            &rules(true, &[("genre", "is", "摇滚")]),
+            None,
+            "title",
+        )
+        .unwrap();
         assert!(is_smart_playlist(&conn, &pid).unwrap());
 
         let meta = smart_playlist(&conn, &pid).unwrap().unwrap();
@@ -651,9 +840,16 @@ mod tests {
         // 另存为静态歌单：快照当前 2 首
         let static_pid = save_as_static(&conn, &pid, "摇滚快照").unwrap().unwrap();
         assert!(!is_smart_playlist(&conn, &static_pid).unwrap());
-        assert_eq!(crate::db::store::get_playlist_tracks(&conn, &static_pid).unwrap().len(), 2);
+        assert_eq!(
+            crate::db::store::get_playlist_tracks(&conn, &static_pid)
+                .unwrap()
+                .len(),
+            2
+        );
         // 普通歌单「另存为」返回 None
-        assert!(save_as_static(&conn, &static_pid, "再存").unwrap().is_none());
+        assert!(save_as_static(&conn, &static_pid, "再存")
+            .unwrap()
+            .is_none());
     }
 
     #[test]
@@ -661,7 +857,8 @@ mod tests {
         let conn = new_conn();
         seed(&conn, "在", "甲", None, None, 0, None, false);
         seed(&conn, "没了", "乙", None, None, 0, None, false);
-        conn.execute("UPDATE tracks SET missing = 1 WHERE title = '没了'", []).unwrap();
+        conn.execute("UPDATE tracks SET missing = 1 WHERE title = '没了'", [])
+            .unwrap();
         let hit = resolve(&conn, &SmartRules::default(), None, "added_desc").unwrap();
         assert_eq!(hit.len(), 1);
         assert_eq!(hit[0].title, "在");

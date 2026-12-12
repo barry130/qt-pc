@@ -52,6 +52,8 @@
 
 import type { MyPlaylistSummary, PlayStatItem, PlaylistCategory, Track } from "@/types";
 import * as ipc from "@/services/ipc";
+import { hasIdentifiedSongStyle, trackStyleRowToRecord } from "@/lib/song-style";
+import { t } from "@/lib/i18n";
 import { sourceEnabled, sourcePolicyFingerprint, sourcePolicySnapshot, sourcePolicyRevision, waitSourcePolicy } from "@/lib/source-policy";
 import { LOCAL_PLATFORM } from "@/services/ipc";
 import {
@@ -117,8 +119,20 @@ import {
   type AiEngineMode,
 } from "@/lib/ai-mode";
 import { askServerForPicks } from "@/lib/ai-server-picks";
-import { isAdmin, useAuthStore } from "@/stores/auth";
-import { useRecommendationSourceStore } from "@/stores/recommendation-source";
+import { canShowServerRecommendations } from "@/lib/recommend-permissions";
+import { isAdmin, isSessionValid, useAuthStore } from "@/stores/auth";
+import {
+  resolveRecommendationOrigin,
+  useRecommendationSourceStore,
+} from "@/stores/recommendation-source";
+import { currentAccountId, useSongStyleStore } from "@/stores/song-style";
+import {
+  enabledServerRecommendPlatforms,
+  fetchServerDailyRecommend,
+  readServerDailyCache,
+  writeServerDailyCache,
+  type ServerRecommendPayload,
+} from "@/lib/server-recommend";
 import { AccountRecommendationError } from "@/lib/account-recommendation-error";
 import type { AccountRecommendationContext } from "@/lib/account-recommendation";
 import type { AccountDailyCacheValue } from "@/lib/account-daily-cache";
@@ -476,8 +490,10 @@ export interface DailyAccountProvenance {
 export interface DailyRecommendResult {
   sourcePolicy?: string;
   /** Old application results omit origin. mode/requested/taste only describe app origin. */
-  origin?: "app" | "account";
+  origin?: "app" | "account" | "server";
   account?: DailyAccountProvenance;
+  recommendationId?: string;
+  ruleVersion?: number;
   /** 本地日期 `YYYY-MM-DD` */
   date: string;
   /** 实际生效的模式（`server` 会被降级成 `rule`，看 `notice`） */
@@ -742,13 +758,61 @@ async function writeDailyCache(store: DailyCacheStore): Promise<void> {
  *
  * `taste` 同理：换了口味（心动 → 探索）必须重算，否则用户点了没反应。
  */
+function serverDailyTitle(taste: DailyTaste): string {
+  switch (taste) {
+    case "familiar":
+      return t("serverRecommend.daily.titleFamiliar");
+    case "explore":
+      return t("serverRecommend.daily.titleExplore");
+    default:
+      return t("serverRecommend.daily.titleHeart");
+  }
+}
+
+function serverDailyResult(payload: ServerRecommendPayload): DailyRecommendResult {
+  const items: DailyRecommendItem[] = payload.tracks.map((track) => ({
+    track,
+    reason: payload.reasons[`${track.platform}:${track.id}`] ?? t("serverRecommend.reason.default"),
+  }));
+  const empty = items.length === 0 || payload.status === "insufficient_candidates";
+  const notice = empty
+    ? t("serverRecommend.daily.insufficientNotice")
+    : payload.coldStart
+      ? t("serverRecommend.daily.coldStartNotice")
+      : null;
+  return {
+    origin: "server",
+    recommendationId: payload.recommendationId,
+    ruleVersion: payload.ruleVersion,
+    date: payload.date,
+    mode: "rule",
+    requested: "rule",
+    taste: payload.taste,
+    generatedAt: Date.now(),
+    title: serverDailyTitle(payload.taste),
+    summary: empty
+      ? t("serverRecommend.daily.emptySummary")
+      : payload.coldStart
+        ? t("serverRecommend.daily.coldStartSummary")
+        : t("serverRecommend.daily.defaultSummary"),
+    items,
+    notice,
+    coldStart: payload.coldStart,
+  };
+}
+
 export async function loadTodayResult(
   mode?: DailyRecommendMode,
   taste?: DailyTaste,
 ): Promise<DailyRecommendResult | null> {
   await waitSourcePolicy();
   await useRecommendationSourceStore.getState().load();
-  if (useRecommendationSourceStore.getState().daily.origin === "account") {
+  const auth = useAuthStore.getState();
+  const effectiveOrigin = resolveRecommendationOrigin(
+    useRecommendationSourceStore.getState().daily.origin,
+    canShowServerRecommendations(useSongStyleStore.getState().styleAnalysisEnabled),
+  );
+  if (effectiveOrigin === "account") {
     const isCurrent = accountDailySelectionIsCurrent();
     const { getAccountRecommendationContext, assertAccountRecommendationContextCurrent } = await import("@/lib/account-recommendation");
     const { readAccountDailyCache } = await import("@/lib/account-daily-cache");
@@ -759,6 +823,16 @@ export async function loadTodayResult(
     assertDailyCallerCurrent({ isCurrent });
     assertAccountRecommendationContextCurrent(context);
     return cached ? accountDailyResult(context, cached) : null;
+  }
+  if (effectiveOrigin === "server") {
+    if (!isSessionValid(auth.session)) return null;
+    const resolvedTaste = taste ?? (await readTaste());
+    const cached = await readServerDailyCache({
+      accountId: currentAccountId(),
+      taste: resolvedTaste,
+      platforms: enabledServerRecommendPlatforms(),
+    });
+    return cached ? serverDailyResult(cached) : null;
   }
   const cache = await readDailyCache();
   const today = cache.today;
@@ -781,7 +855,11 @@ export async function loadTodayResult(
 /** 清掉当天缓存（「换一批」用；历史记录保留，仍然参与跨天去重） */
 export async function clearTodayResult(): Promise<void> {
   await useRecommendationSourceStore.getState().load();
-  if (useRecommendationSourceStore.getState().daily.origin === "account") {
+  const effectiveOrigin = resolveRecommendationOrigin(
+    useRecommendationSourceStore.getState().daily.origin,
+    canShowServerRecommendations(useSongStyleStore.getState().styleAnalysisEnabled),
+  );
+  if (effectiveOrigin === "account") {
     accountDailyGeneration += 1;
     const isCurrent = accountDailySelectionIsCurrent();
     const { getAccountRecommendationContext } = await import("@/lib/account-recommendation");
@@ -791,6 +869,9 @@ export async function clearTodayResult(): Promise<void> {
     assertDailyCallerCurrent({ isCurrent });
     await clearAccountDailyCache(context, isCurrent);
     assertDailyCallerCurrent({ isCurrent });
+    return;
+  }
+  if (effectiveOrigin === "server") {
     return;
   }
   const cache = await readDailyCache();
@@ -900,12 +981,23 @@ async function loadPlaylistTracks(): Promise<{ tracks: Track[]; names: string[] 
   return { tracks: out, names };
 }
 
+async function loadDetectedTrackStyles(): Promise<ipc.TrackStyleRow[]> {
+  try {
+    const fetchStyles = ipc.styleGetAll;
+    if (typeof fetchStyles !== "function") return [];
+    const rows = await fetchStyles();
+    return Array.isArray(rows) ? rows : [];
+  } catch {
+    return [];
+  }
+}
+
 /**
  * 读本地偏好。任何一路失败都不影响其它路 —— 新用户可能三条都没有，
  * 那时返回空偏好，后面靠「搜索兜底」也能出一批歌。
  */
 export async function loadPreference(): Promise<DailyPreference> {
-  const [singers, recent, favorites, dislikes, playlists, topTracks, styleSeeds] = await Promise.all([
+  const [singers, recent, favorites, dislikes, playlists, topTracks, styleSeeds, trackStyles] = await Promise.all([
     ipc.getTopSingers(12).catch(() => []),
     ipc.listHistory(50).catch(() => []),
     ipc.listFavorites().catch(() => []),
@@ -917,6 +1009,7 @@ export async function loadPreference(): Promise<DailyPreference> {
     // 冷启动时用户手选的风格。和播放记录一起读：它们是同一层输入（"用户告诉我他喜欢什么"），
     // 只是来源不同 —— 一个是听出来的，一个是点出来的。
     readStyleSeeds(),
+    loadDetectedTrackStyles(),
   ]);
   const playlistTracks = playlists.tracks;
   const topSingers: string[] = [];
@@ -983,6 +1076,14 @@ export async function loadPreference(): Promise<DailyPreference> {
   for (const track of playlistTracks) addSample(track, true);
   for (const track of recentTracks) addSample(track);
 
+  const detectedStyles: Record<string, string> = {};
+  for (const row of trackStyles) {
+    const record = trackStyleRowToRecord(row);
+    if (row.trackKey && record && hasIdentifiedSongStyle(record)) {
+      detectedStyles[row.trackKey] = record.style;
+    }
+  }
+
   return {
     topSingers: topSingers.slice(0, SEED_SINGER_MAX),
     recentTracks,
@@ -1005,6 +1106,7 @@ export async function loadPreference(): Promise<DailyPreference> {
     style: buildStyleProfile({
       samples,
       playlistNames: [...playlists.names, ...styleSeeds],
+      detectedStyles,
       now,
     }),
   };
@@ -2424,7 +2526,12 @@ export async function generateDailyRecommend(
   assertDailyCallerCurrent(options);
   // Account recommendations are an independent provider, not another AI mode.
   // Branch before app settings/preferences/history/seeds/search/ranking/AI.
-  if (useRecommendationSourceStore.getState().daily.origin === "account") {
+  const auth = useAuthStore.getState();
+  const effectiveOrigin = resolveRecommendationOrigin(
+    useRecommendationSourceStore.getState().daily.origin,
+    canShowServerRecommendations(useSongStyleStore.getState().styleAnalysisEnabled),
+  );
+  if (effectiveOrigin === "account") {
     const generation = ++accountDailyGeneration;
     const selectionIsCurrent = accountDailySelectionIsCurrent(generation);
     const isCurrent = (): boolean => selectionIsCurrent() && options.isCurrent?.() !== false;
@@ -2456,6 +2563,42 @@ export async function generateDailyRecommend(
     await writeAccountDailyCache(context, value, isCurrent);
     assertCurrent(context);
     return accountDailyResult(context, value);
+  }
+  if (effectiveOrigin === "server") {
+    if (!isSessionValid(auth.session)) {
+      throw new Error(t("serverRecommend.loginRequiredError"));
+    }
+    const resolvedTaste = options.taste ?? (await readTaste());
+    assertDailyCallerCurrent(options);
+    const platforms = enabledServerRecommendPlatforms();
+    const accountId = currentAccountId();
+    if (!options.force) {
+      options.onProgress?.(t("serverRecommend.daily.loadingCache"));
+      const cached = await readServerDailyCache({
+        accountId,
+        taste: resolvedTaste,
+        platforms,
+      });
+      assertDailyCallerCurrent(options);
+      if (cached) return serverDailyResult(cached);
+    }
+    options.onProgress?.(t("serverRecommend.daily.fetching"));
+    const payload = await fetchServerDailyRecommend({
+      taste: resolvedTaste,
+      platforms,
+      limit: 30,
+    });
+    assertDailyCallerCurrent(options);
+    if (payload.tracks.length > 0) {
+      await writeServerDailyCache({
+        accountId,
+        taste: resolvedTaste,
+        platforms,
+        payload,
+      });
+      assertDailyCallerCurrent(options);
+    }
+    return serverDailyResult(payload);
   }
   // 模式与口味互不依赖（各自一次本地设置读），并行取，少一次往返
   const [storedMode, storedTaste] = await Promise.all([

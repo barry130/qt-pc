@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { ClipboardPaste, Heart, ImagePlus, Pencil, Plus, SlidersHorizontal } from "lucide-react";
 import { errMsg } from "@/lib/utils";
 import { useNavigate } from "@tanstack/react-router";
@@ -19,9 +19,8 @@ import { ImportPlaylistDialog } from "./ImportPlaylistDialog";
 import { SmartPlaylistDialog } from "./SmartPlaylistDialog";
 import { IconButton } from "@/components/common/IconButton";
 import { useKeepAliveActive } from "@/components/layout/keepAliveActive";
-import { useDismissOnOutside } from "@/hooks/useDismissOnOutside";
 
-import { EmptyState, Input, PageHeader, RowsSkeleton } from "@/components/ui";
+import { ConfirmDialog, EmptyState, Input, PageHeader, RowsSkeleton } from "@/components/ui";
 /**
  * 我的歌单（路由 /my/playlists，DESIGN §5.3）——「我的歌单」与「收藏」已合成一页。
  *
@@ -43,10 +42,10 @@ import { EmptyState, Input, PageHeader, RowsSkeleton } from "@/components/ui";
  *   剪贴板图标既不同形也说得更准。
  * - 两组行尾的移除入口都不用垃圾桶、用**实心红心**（用户指定）：
  *   歌单详情页里歌单就是恒为已收藏态的实心红心，两处同观感。
- *   在线组列出来的歌单必然处于已收藏态，点红心即取消收藏（不动歌、一次点击）；
- *   本地组点它是删除歌单（曲目归属一起摘掉，走二次确认）—— 图标同款，确认与否才是区别。
- * - 本地歌单的「删除」不可逆（曲目归属一起摘掉），走二次确认；
- *   在线歌单的「取消收藏」只是摘掉一个引用、不动歌，一次点击完成。
+ *   在线组列出来的歌单必然处于已收藏态，点红心先确认再取消收藏（不动歌）；
+ *   本地组点它是删除歌单（曲目归属一起摘掉），同样先确认。
+ * - 本地歌单的「删除」不可逆（曲目归属一起摘掉），确认后才执行；
+ *   在线歌单的「取消收藏」只是摘掉一个引用、不动歌，也统一走确认弹窗。
  */
 export function MyPlaylistsPage(): React.JSX.Element {
   const tr = useT();
@@ -60,15 +59,16 @@ export function MyPlaylistsPage(): React.JSX.Element {
   const [importOpen, setImportOpen] = useState(false);
   /** 智能歌单编辑弹层：null = 关闭；{edit: null} = 新建；带 pid = 改规则 */
   const [smartDialog, setSmartDialog] = useState<{ edit: { pid: string; name: string } | null } | null>(null);
-  /** 正在等第二下确认的本地歌单 pid（删除不可逆，见下方 onRemoveClick） */
-  const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
+  /** 等待确认删除的本地歌单（删除不可逆，见下方 onRemoveClick） */
+  const [removeCandidate, setRemoveCandidate] = useState<MyPlaylistSummary | null>(null);
+  const [removeBusy, setRemoveBusy] = useState(false);
   const bumpFavorites = useFavoritesStore((s) => s.bump);
 
   const load = useCallback(async (): Promise<void> => {
     setLoading(true);
     setError(null);
-    // 列表一换，等确认的那一行可能已经不在了；留着会让下次点删除变成「直接删」
-    setConfirmRemoveId(null);
+    // 列表一换，待确认的歌单可能已经不在了
+    setRemoveCandidate(null);
     try {
       // 打开时先把云端收藏拉回来（未登录 / 后端不可达由 pullLikes 内部吞掉），
       // 别端的建单/删单/改名才能反映到这个列表
@@ -127,13 +127,13 @@ export function MyPlaylistsPage(): React.JSX.Element {
    * 移除：自建歌单是删除（按 pid），云端卡片歌单是取消收藏（不动歌）。
    *
    * 本地歌单的删除不可逆 —— 里面的曲目必然挂在它名下，删单会把归属一起摘掉
-   * （Rust `delete_playlist` 会把失去全部归属的歌下线），所以走二次确认：
-   * 第一下只把这一行切成「确认」态，第二下才真删。在线歌单的「取消收藏」
-   * 只是摘掉一个引用、不动歌，仍然一次点击完成。
+   * （Rust `delete_playlist` 会把失去全部归属的歌下线），所以点击删除后
+   * 先用共用弹窗确认。在线歌单的「取消收藏」
+   * 只是摘掉一个引用、不动歌，同样先确认再执行。
    */
   const remove = async (p: MyPlaylistSummary): Promise<void> => {
     setError(null);
-    setConfirmRemoveId(null);
+    setRemoveBusy(true);
     try {
       if (p.isLocal) {
         await ipc.deletePlaylist(p.pid);
@@ -146,23 +146,16 @@ export function MyPlaylistsPage(): React.JSX.Element {
       await load();
     } catch (err) {
       setError(errMsg(err));
+    } finally {
+      setRemoveBusy(false);
+      setRemoveCandidate(null);
     }
   };
 
-  /** 删除按钮的两段式点击：本地歌单先亮确认，再点才删 */
+  /** 删除按钮：本地歌单删除与在线歌单取消收藏都先弹确认 */
   const onRemoveClick = (p: MyPlaylistSummary): void => {
-    if (p.isLocal && confirmRemoveId !== p.pid) {
-      setConfirmRemoveId(p.pid);
-      return;
-    }
-    void remove(p);
+    setRemoveCandidate(p);
   };
-
-  // 确认态不能一直挂着：点别处 / Esc 就撤回（沿用详情页与 RowActions 的手法），
-  // 免得随手再点一下就把歌单删了
-  const cancelRemove = useCallback(() => setConfirmRemoveId(null), []);
-  const confirmRef = useRef<HTMLSpanElement | null>(null);
-  useDismissOnOutside(confirmRef, confirmRemoveId !== null, cancelRemove);
 
   const open = (p: MyPlaylistSummary): void => {
     if (p.platform === ipc.LOCAL_PLATFORM) {
@@ -312,10 +305,7 @@ export function MyPlaylistsPage(): React.JSX.Element {
               onCancelRename={() => setEditingId(null)}
               onRemove={(p) => onRemoveClick(p)}
               removeLabel="删除歌单"
-              confirmRemoveLabel="确认删除歌单"
               removeIcon={<Heart className="fill-current text-primary" />}
-              confirmRemoveId={confirmRemoveId}
-              confirmRef={confirmRef}
               onChangeCover={(p) => void changeCover(p)}
               onEditRules={(p) => setSmartDialog({ edit: { pid: p.pid, name: p.name } })}
             />
@@ -330,10 +320,9 @@ export function MyPlaylistsPage(): React.JSX.Element {
               onStartRename={() => {}}
               onSaveRename={() => {}}
               onCancelRename={() => setEditingId(null)}
-              onRemove={(p) => void remove(p)}
+              onRemove={(p) => onRemoveClick(p)}
               removeLabel="取消收藏"
               removeIcon={<Heart className="fill-current text-primary" />}
-              confirmRemoveId={null}
               hideRename
             />
           </>
@@ -354,6 +343,28 @@ export function MyPlaylistsPage(): React.JSX.Element {
           onError={(msg) => setError(msg)}
         />
       )}
+      <ConfirmDialog
+        open={removeCandidate !== null}
+        title={
+          removeCandidate?.isLocal
+            ? `确认删除歌单「${removeCandidate.name}」？`
+            : `确认取消收藏歌单「${removeCandidate?.name ?? ""}」？`
+        }
+        description={
+          removeCandidate?.isLocal
+            ? "歌单里的曲目归属会一起移除，且无法恢复。"
+            : "只会取消本地收藏记录，不会影响平台上的歌单。"
+        }
+        tone={removeCandidate?.isLocal ? "danger" : "primary"}
+        confirmText={removeCandidate?.isLocal ? "删除歌单" : "取消收藏"}
+        busy={removeBusy}
+        onConfirm={() => {
+          if (removeCandidate !== null) void remove(removeCandidate);
+        }}
+        onCancel={() => {
+          if (!removeBusy) setRemoveCandidate(null);
+        }}
+      />
     </div>
   );
 }
@@ -372,13 +383,7 @@ function Group(props: {
   onRemove: (p: MyPlaylistSummary) => void;
   /** 图标按钮的无障碍名称（本地=删除歌单 / 在线=取消收藏），也是悬浮提示 */
   removeLabel: string;
-  /** 确认态下的无障碍名称（本地=确认删除歌单）；不传就用 removeLabel */
-  confirmRemoveLabel?: string;
   removeIcon: React.ReactNode;
-  /** 正在等第二下确认的那一行 pid；本地分组用，在线分组传 null */
-  confirmRemoveId: string | null;
-  /** 包住确认态按钮的容器（点外面 / Esc 撤回确认） */
-  confirmRef?: React.RefObject<HTMLSpanElement | null>;
   /** 云端卡片歌单不可改名（名字归云端/音源所有） */
   hideRename?: boolean;
   /** 本地自建歌单换封面；不传则不显示入口（在线歌单封面归音源/云端所有） */
@@ -400,7 +405,6 @@ function Group(props: {
       ) : (
         <ul>
         {props.items.map((p) => {
-          const confirming = props.confirmRemoveId === p.pid;
           return (
             <li
               key={`${p.platform}:${p.pid}`}
@@ -472,22 +476,16 @@ function Group(props: {
                   <ImagePlus />
                 </IconButton>
               )}
-              {/* 本地歌单删除不可逆，与详情页红心同款：第一下把这一行切成确认态
-                  （按钮的无障碍名改口成「确认删除歌单」，右边冒出「再点一次即删除」），
-                  第二下才真删；点别处 / Esc 撤回。提示挂在按钮右侧、名字列是
-                  flex-1，所以冒出来只挤名字，不会把右侧那几个图标按钮顶走。 */}
-              <span ref={confirming ? props.confirmRef : undefined} className="flex items-center gap-2">
+              {/* 本地歌单删除不可逆：点击后由页面级共用确认弹窗接手 */}
+              <span className="flex items-center gap-2">
                 <IconButton
-                  label={confirming ? (props.confirmRemoveLabel ?? props.removeLabel) : props.removeLabel}
+                  label={props.removeLabel}
                   hover="secondary"
                   danger
                   onClick={() => props.onRemove(p)}
                 >
                   {props.removeIcon}
                 </IconButton>
-                {confirming && (
-                  <span className="text-xs text-destructive">再点一次即删除</span>
-                )}
               </span>
             </li>
           );

@@ -53,7 +53,22 @@ import {
   abandonPreparedPlayAction, bindPreparedPlayDependency, capturePauseGeneration, capturePlayActionGeneration, isPlayActionCurrent, isPreparedPlayActionCurrent,
   reservePlayAction, usePlayerStore, type PlayActionResult, type PreparedPlayAction,
 } from "@/stores/player";
-import { useRecommendationSourceStore, type RecommendationSelection } from "@/stores/recommendation-source";
+import { isSessionValid, useAuthStore } from "@/stores/auth";
+import {
+  resolveRecommendationOrigin,
+  useRecommendationSourceStore,
+  type RecommendationOrigin,
+} from "@/stores/recommendation-source";
+import {
+  enabledServerRecommendPlatforms,
+  fetchServerFmBatch,
+  generateRecommendUuid,
+  getActivePlayAttribution,
+  setActivePlayAttribution,
+  syncServerRecommendPreference,
+} from "@/lib/server-recommend";
+import { deriveAccountId, useSongStyleStore } from "@/stores/song-style";
+import { canReadServerRecommendations, canShowServerRecommendations } from "@/lib/recommend-permissions";
 import { accountRecommendationContextIsCurrent, fetchAccountRecommendation, getAccountRecommendationContext, onAccountRecommendationContextChange, type AccountRecommendationContext, type AccountRecommendationPage } from "@/lib/account-recommendation";
 import { safeAccountRecommendationError } from "@/lib/account-recommendation-error";
 import type { AccountFmSelection } from "@/types";
@@ -166,10 +181,12 @@ function parseResumeStash(value: unknown): RadioStash | null {
 }
 
 interface RadioStore {
-  origin: RecommendationSelection["origin"];
+  origin: RecommendationOrigin;
   /** Safe, acknowledged account metadata only; no credential records. */
   account: AccountRecommendationContext | null;
   receivedCount: number;
+  serverRecommendationId: string | null;
+  serverExcludeSongIds: string[];
   accountSelection?: AccountFmSelection;
   selectionRevision: number;
   changeSelection: (selection: AccountFmSelection) => Promise<void>;
@@ -264,6 +281,10 @@ async function pullAccountRadioBatch(
 
 let radioSession = 0;
 let pendingRefill: { session: number; task: Promise<void> } | null = null;
+let pendingServerFmRequest: {
+  session: number;
+  request: NonNullable<Parameters<typeof fetchServerFmBatch>[0]>;
+} | null = null;
 let pendingStartAction: PreparedPlayAction | null = null;
 let pendingStartAbort: AbortController | null = null;
 let pendingAppendAbort: AbortController | null = null;
@@ -306,6 +327,8 @@ export const useRadioStore = create<RadioStore>((set, get) => ({
   origin: "app",
   account: null,
   receivedCount: 0,
+  serverRecommendationId: null,
+  serverExcludeSongIds: [],
   selectionRevision: 0,
   accountSelection: undefined,
   accountCursor: undefined,
@@ -339,6 +362,7 @@ export const useRadioStore = create<RadioStore>((set, get) => ({
     // （含「FM 进行中重新开始但没成」的让位）不会留下过期标记误导下次启动
     writeResumeFlag(false);
     const session = ++radioSession;
+    pendingServerFmRequest = null;
     pendingRestoreAbort?.abort();
     pendingRestoreAbort = null;
     accountQueueActionTicket = null;
@@ -372,8 +396,13 @@ export const useRadioStore = create<RadioStore>((set, get) => ({
       await useRecommendationSourceStore.getState().load();
       if (!current()) return;
       const selection = useRecommendationSourceStore.getState().fm;
-      set({ origin: selection.origin });
-      if (selection.origin === "account") {
+      const auth = useAuthStore.getState();
+      const effectiveOrigin = resolveRecommendationOrigin(
+        selection.origin,
+        canShowServerRecommendations(useSongStyleStore.getState().styleAnalysisEnabled),
+      );
+      set({ origin: effectiveOrigin });
+      if (effectiveOrigin === "account") {
         try {
           const account = await getAccountRecommendationContext("fm");
           if (!current()) return;
@@ -412,6 +441,77 @@ export const useRadioStore = create<RadioStore>((set, get) => ({
           writeResumeFlag(true);
         } catch (error) {
           if (current()) set({ active: false, queueClaimed: false, loading: false, error: safeAccountRecommendationError(error).message });
+        }
+        return;
+      }
+      if (effectiveOrigin === "server") {
+        if (!isSessionValid(auth.session)) {
+          set({ active: false, queueClaimed: false, loading: false, error: translate("serverRecommend.fm.loginRequired") });
+          return;
+        }
+        try {
+          const payload = await fetchServerFmBatch({
+            taste: get().taste,
+            limit: RADIO_BATCH,
+            excludeSongIds: [],
+          });
+          if (!current()) return;
+          const batch = dedupe(payload.tracks);
+          if (batch.length === 0) {
+            set({
+              active: false,
+              queueClaimed: false,
+              loading: false,
+              exhausted: true,
+              error: translate("serverRecommend.fm.empty"),
+            });
+            return;
+          }
+          const before = usePlayerStore.getState();
+          const stash = get().queueClaimed ? get().stash : resumeStash !== undefined ? resumeStash : before.queue.length > 0 ? {
+            queue: [...before.queue], index: Math.min(Math.max(0, before.queueIndex ?? 0), before.queue.length - 1),
+            positionMs: Math.max(0, Math.round(before.positionMs)), playing: before.state?.status === "playing",
+          } : null;
+          const recommendationId = payload.recommendationId || null;
+          setActivePlayAttribution("fm", recommendationId);
+          const receipt = await playBatch(batch);
+          if (!current()) return;
+          if (!receipt?.applied) {
+            set({ active: false, queueClaimed: false, loading: false, error: translate("serverRecommend.fm.queueNotApplied") });
+            return;
+          }
+          const usedKeys = new Set<string>();
+          markUsed(usedKeys, batch);
+          const currentMode = usePlayerStore.getState().state?.playMode ?? "listLoop";
+          const restorePlayMode = currentMode === "listLoop" ? get().restorePlayMode : currentMode;
+          if (currentMode !== "listLoop") void ipc.setPlayMode("listLoop").catch(() => undefined);
+          const queueRevision = typeof receipt.queueRevision === "number" && Number.isSafeInteger(receipt.queueRevision) && receipt.queueRevision >= 1
+            ? receipt.queueRevision
+            : null;
+          set({
+            active: true,
+            queueClaimed: true,
+            loading: false,
+            account: null,
+            stash,
+            restorePlayMode,
+            usedKeys,
+            receivedCount: batch.length,
+            serverRecommendationId: recommendationId,
+            serverExcludeSongIds: payload.songIds.slice(-200),
+            queueRevision,
+            exhausted: false,
+            pool: [],
+            disliked: [],
+            profile: null,
+            quality: undefined,
+            savedKeys: new Set(),
+            playedKeys: new Set(),
+          });
+          writeResumeStash(stash);
+          writeResumeFlag(true);
+        } catch (error) {
+          if (current()) set({ active: false, queueClaimed: false, loading: false, error: errMsg(error) });
         }
         return;
       }
@@ -522,6 +622,7 @@ export const useRadioStore = create<RadioStore>((set, get) => ({
   stop: (restoreOriginal = true) => {
     pendingFmRestoreAbort?.abort();
     radioSession += 1;
+    pendingServerFmRequest = null;
     pendingRestoreAbort?.abort();
     pendingRestoreAbort = null;
     pendingStartAbort?.abort();
@@ -534,7 +635,10 @@ export const useRadioStore = create<RadioStore>((set, get) => ({
     const acceptedAction = accountQueueActionTicket;
     accountQueueActionTicket = null;
     set({
-      origin: useRecommendationSourceStore.getState().fm.origin,
+      origin: resolveRecommendationOrigin(
+        useRecommendationSourceStore.getState().fm.origin,
+        canShowServerRecommendations(useSongStyleStore.getState().styleAnalysisEnabled),
+      ),
       active: false,
       queueClaimed: false,
       restorePlayMode: null,
@@ -550,10 +654,15 @@ export const useRadioStore = create<RadioStore>((set, get) => ({
       accountCursor: undefined,
       queueRevision: null,
       receivedCount: 0,
+      serverRecommendationId: null,
+      serverExcludeSongIds: [],
       accountFailureCount: 0,
       retryAt: 0,
       usedKeys: new Set(),
     });
+    if (getActivePlayAttribution().playSource === "fm") {
+      setActivePlayAttribution("other", null);
+    }
     // 用户停止 FM / 队列让位：清除续播标记，下次启动不再自动进 FM
     writeResumeFlag(false);
     if (restore !== null) {
@@ -666,7 +775,12 @@ export const useRadioStore = create<RadioStore>((set, get) => ({
   },
 
   setTaste: (taste) => {
-    if (useRecommendationSourceStore.getState().fm.origin === "account" || get().taste === taste) return;
+    const effectiveOrigin = resolveRecommendationOrigin(
+      useRecommendationSourceStore.getState().fm.origin,
+      canShowServerRecommendations(useSongStyleStore.getState().styleAnalysisEnabled),
+    );
+    if (effectiveOrigin === "account" || get().taste === taste) return;
+    pendingServerFmRequest = null;
     set({ taste });
     // 口味变了下一批就该按新口味排；已经在队列里的歌不动（不打断正在听的东西）
   },
@@ -748,9 +862,111 @@ export const useRadioStore = create<RadioStore>((set, get) => ({
         }
         return;
       }
+      if (state.origin === "server") {
+        const auth = useAuthStore.getState();
+        if (
+          !isSessionValid(auth.session) ||
+          !canReadServerRecommendations(
+            auth.session,
+            auth.profile,
+            useSongStyleStore.getState().styleAnalysisEnabled,
+          )
+        ) {
+          get().stop(false);
+          return;
+        }
+        if (!queueBelongsToRadio(usePlayerStore.getState().queue, state.usedKeys)) {
+          get().stop(false);
+          return;
+        }
+        if (Date.now() < state.retryAt) return;
+        const currentSession = radioSession;
+        const controller = new AbortController();
+        pendingAppendAbort?.abort();
+        pendingAppendAbort = controller;
+        const current = (): boolean =>
+          currentSession === radioSession &&
+          !controller.signal.aborted &&
+          get().active &&
+          get().queueClaimed &&
+          get().origin === "server" &&
+          get().queueRevision === state.queueRevision;
+        set({ loading: true, error: null });
+        try {
+          // A transport retry must replay the exact request accepted by Astral.
+          // Capture platforms too: the installed source dictionary may change while waiting.
+          if (pendingServerFmRequest?.session !== currentSession ||
+              pendingServerFmRequest.request.taste !== state.taste) {
+            pendingServerFmRequest = { session: currentSession, request: {
+              requestId: generateRecommendUuid(),
+              taste: state.taste,
+              platforms: enabledServerRecommendPlatforms(),
+              limit: Math.max(count, RADIO_BATCH),
+              excludeSongIds: [...state.serverExcludeSongIds],
+            } };
+          }
+          const payload = await fetchServerFmBatch(pendingServerFmRequest.request);
+          if (!current()) return;
+          pendingServerFmRequest = null;
+          const batch = dedupe(payload.tracks).filter((track) => !state.usedKeys.has(trackKey(track)));
+          if (batch.length === 0) {
+            set({ exhausted: true, accountFailureCount: 0, retryAt: 0 });
+            return;
+          }
+          if (!queueBelongsToRadio(usePlayerStore.getState().queue, state.usedKeys)) {
+            get().stop(false);
+            return;
+          }
+          let nextQueueRevision = state.queueRevision;
+          if (state.queueRevision !== null) {
+            const receipt = await ipc.queueAppendIfCurrent(batch, state.queueRevision, controller.signal);
+            if (!current()) return;
+            if (!receipt.applied || receipt.queueRevision <= state.queueRevision) {
+              get().stop(false);
+              return;
+            }
+            nextQueueRevision = receipt.queueRevision;
+          } else {
+            await ipc.queueAppend(batch);
+            if (!current()) return;
+          }
+          const usedKeys = new Set(state.usedKeys);
+          markUsed(usedKeys, batch);
+          const mergedSongIds = Array.from(new Set([...state.serverExcludeSongIds, ...payload.songIds])).slice(-200);
+          const nextRecommendationId = payload.recommendationId || state.serverRecommendationId;
+          setActivePlayAttribution("fm", nextRecommendationId);
+          set({
+            usedKeys,
+            receivedCount: state.receivedCount + batch.length,
+            queueRevision: nextQueueRevision,
+            serverRecommendationId: nextRecommendationId,
+            serverExcludeSongIds: mergedSongIds,
+            exhausted: false,
+            accountFailureCount: 0,
+            retryAt: 0,
+          });
+        } catch (error) {
+          if (!current()) return;
+          const failures = state.accountFailureCount + 1;
+          if (failures >= 3) {
+            set({ error: errMsg(error), accountFailureCount: failures, exhausted: true });
+          } else {
+            const delay = Math.min(60_000, 5_000 * 2 ** (failures - 1));
+            set({ error: errMsg(error), accountFailureCount: failures, retryAt: Date.now() + delay });
+          }
+        } finally {
+          if (pendingAppendAbort === controller) pendingAppendAbort = null;
+          if (currentSession === radioSession) set({ loading: false });
+        }
+        return;
+      }
       if (!state.profile) return;
       const session = radioSession;
-      const current = (): boolean => session === radioSession && get().active && get().queueClaimed && useRecommendationSourceStore.getState().fm.origin === "app";
+      const current = (): boolean => session === radioSession && get().active && get().queueClaimed &&
+        resolveRecommendationOrigin(
+          useRecommendationSourceStore.getState().fm.origin,
+          canShowServerRecommendations(useSongStyleStore.getState().styleAnalysisEnabled),
+        ) === "app";
       // 队列被换走（双击别的歌单/清空队列/插了外曲）：FM 让位，绝不往别人的队列里追加。
       // 传 false：这是用户自己的选择，不要把我们抄下来的旧列表抢回去。
       if (!queueBelongsToRadio(usePlayerStore.getState().queue, state.usedKeys)) {
@@ -847,9 +1063,18 @@ export const useRadioStore = create<RadioStore>((set, get) => ({
 
   dislike: async (track) => {
     const state = get();
-    if (useRecommendationSourceStore.getState().fm.origin === "account") return;
+    const effectiveOrigin = resolveRecommendationOrigin(
+      useRecommendationSourceStore.getState().fm.origin,
+      canShowServerRecommendations(useSongStyleStore.getState().styleAnalysisEnabled),
+    );
+    if (effectiveOrigin === "account") return;
     const session = radioSession;
-    const current = (): boolean => session === radioSession && useRecommendationSourceStore.getState().fm.origin === "app";
+    const current = (): boolean =>
+      session === radioSession &&
+      resolveRecommendationOrigin(
+        useRecommendationSourceStore.getState().fm.origin,
+        canShowServerRecommendations(useSongStyleStore.getState().styleAnalysisEnabled),
+      ) === effectiveOrigin;
     try {
       await ipc.addDislikeSong(track);
     } catch (err) {
@@ -857,20 +1082,23 @@ export const useRadioStore = create<RadioStore>((set, get) => ({
       if (!current()) return;
       set({ error: errMsg(err) });
     }
+    void syncServerRecommendPreference(track, "block");
     if (!current()) return;
     // 池子里同键的候选就地标脏，下一批就不会再挑到它（Rust 侧 check_disliked 才是权威，
     // 这里只是让内存里的标记跟上，省掉一次整池重查）。键统一用 trackKey，
     // 与池子判定的口径一致 —— 双口径（歌名键）会让标记和判定对不上。
     const badKey = trackKey(track);
-    const disliked = state.pool.map((item, index) => {
-      if (state.disliked[index] === true) return true;
-      return trackKey(item) === badKey;
-    });
-    set({ disliked });
+    if (effectiveOrigin === "app") {
+      const disliked = state.pool.map((item, index) => {
+        if (state.disliked[index] === true) return true;
+        return trackKey(item) === badKey;
+      });
+      set({ disliked });
+    }
     const player = usePlayerStore.getState();
     const currentTrack = player.queue[player.queueIndex ?? -1];
     if (currentTrack && trackKey(currentTrack) === badKey) await get().next();
-    if (state.active && !state.exhausted) await get().refill(1);
+    if (get().active && !get().exhausted) await get().refill(1);
   },
 
   ensure: async (remaining) => {
@@ -930,6 +1158,11 @@ export async function reconnectLiveFm(stillMounted: () => boolean, restoredQueue
   await useRecommendationSourceStore.getState().load();
   if (!current()) return;
   const selection = useRecommendationSourceStore.getState().fm;
+  const auth = useAuthStore.getState();
+  const effectiveOrigin = resolveRecommendationOrigin(
+    selection.origin,
+    canShowServerRecommendations(useSongStyleStore.getState().styleAnalysisEnabled),
+  );
   const sameNativeQueue = async (): Promise<boolean> => {
     const queue = await ipc.getQueue();
     if (!current()) return false;
@@ -941,7 +1174,7 @@ export async function reconnectLiveFm(stillMounted: () => boolean, restoredQueue
   };
   const shared = { active: true, queueClaimed: true, restoring: false, usedKeys, queueRevision, stash: parseResumeStash(readResumeStash()),
     restorePlayMode: saved?.restorePlayMode ?? null, taste: saved?.taste ?? useRadioStore.getState().taste, exhausted: saved?.exhausted ?? false };
-  if (selection.origin === "account") {
+  if (effectiveOrigin === "account") {
     const owner = saved?.account;
     if (saved && (!owner || selection.sourceId !== owner.sourceId)) { writeResumeFlag(false); return; }
     let account: AccountRecommendationContext;
@@ -959,6 +1192,24 @@ export async function reconnectLiveFm(stillMounted: () => boolean, restoredQueue
     useRadioStore.setState({ ...shared, origin: "account", account,
       accountSelection: readAccountFmSelection(account.sourceId, account.accountFmOptions),
       accountCursor: owner?.cursor, receivedCount: owner?.receivedCount ?? usedKeys.size });
+  } else if (effectiveOrigin === "server") {
+    if (saved?.account || !isSessionValid(auth.session)) { writeResumeFlag(false); return; }
+    if (!await sameNativeQueue() || !current() || !ownsMirror()) return;
+    setActivePlayAttribution("fm", null);
+    useRadioStore.setState({
+      ...shared,
+      origin: "server",
+      account: null,
+      serverRecommendationId: null,
+      serverExcludeSongIds: [],
+      receivedCount: usedKeys.size,
+      pool: [],
+      disliked: [],
+      profile: null,
+      quality: undefined,
+      savedKeys: new Set(),
+      playedKeys: new Set(),
+    });
   } else {
     if (saved?.account) { writeResumeFlag(false); return; }
     const library = await loadRadioLibrary(current);
@@ -978,6 +1229,32 @@ registerFmNext(() => {
 useRecommendationSourceStore.subscribe((state, previous) => {
   if (state.fmRevision === previous.fmRevision) return;
   useRadioStore.getState().stop(false);
+});
+
+useAuthStore.subscribe((state, previous) => {
+  const radio = useRadioStore.getState();
+  if (radio.origin !== "server" || (!radio.active && !radio.loading && pendingRestoreAbort === null)) return;
+  if (state.session !== previous.session ||
+      deriveAccountId(state.session, state.profile) !== deriveAccountId(previous.session, previous.profile) ||
+      !isSessionValid(state.session) ||
+      !canReadServerRecommendations(
+        state.session,
+        state.profile,
+        useSongStyleStore.getState().styleAnalysisEnabled,
+      )) {
+    radio.stop(false);
+  }
+});
+
+useSongStyleStore.subscribe((state, previous) => {
+  if (state.styleAnalysisEnabled === previous.styleAnalysisEnabled || state.styleAnalysisEnabled) {
+    return;
+  }
+  const radio = useRadioStore.getState();
+  if (radio.origin !== "server" || (!radio.active && !radio.loading && pendingRestoreAbort === null)) {
+    return;
+  }
+  radio.stop(false);
 });
 
 onAccountRecommendationContextChange((feature) => {

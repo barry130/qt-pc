@@ -44,6 +44,8 @@ export function AppearanceSection(): React.JSX.Element {
   );
   const activeFontStyle = normalizeFontStyle(preference.fontStyle);
   const hasCustomFont = preference.customFontName.trim().length > 0;
+  const builtinFontStyles = FONT_STYLES.filter((preset) => preset.id !== "custom");
+  const customFontActive = activeFontStyle === "custom";
 
   const handleSelectFontStyle = async (style: FontStyleId): Promise<void> => {
     if (style !== "custom") {
@@ -209,84 +211,112 @@ export function AppearanceSection(): React.JSX.Element {
         <div
           role="radiogroup"
           aria-label={tr("appearance.fontStyle")}
-          className={`mt-3 grid grid-cols-1 gap-1.5 sm:grid-cols-2 ${CONTROL_TRACK}`}
+          className="mt-3 space-y-2"
         >
-          {FONT_STYLES.map((preset) => {
-            const active = activeFontStyle === preset.id;
-            const description =
-              preset.id === "custom" && hasCustomFont
-                ? preference.customFontName
-                : tr(preset.descriptionKey);
-            return (
-              <Button
-                key={preset.id}
-                variant="choice"
-                selected={active}
+          <div className={`grid grid-cols-1 gap-1.5 sm:grid-cols-2 ${CONTROL_TRACK}`}>
+            {builtinFontStyles.map((preset) => {
+              const active = activeFontStyle === preset.id;
+              return (
+                <Button
+                  key={preset.id}
+                  variant="choice"
+                  selected={active}
+                  role="radio"
+                  aria-checked={active}
+                  disabled={fontBusy}
+                  onClick={() => void handleSelectFontStyle(preset.id)}
+                  className="h-auto w-full justify-start gap-3 p-2.5"
+                >
+                  <span
+                    aria-hidden="true"
+                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-border/60 bg-background/70 text-base text-foreground"
+                    style={{ fontFamily: resolveSampleFontFamily(preset.id, customFontReady) }}
+                  >
+                    {tr("appearance.fontSample")}
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-xs font-medium text-foreground">
+                      {tr(preset.nameKey)}
+                    </span>
+                    <span className="mt-0.5 block truncate text-2xs text-muted-foreground">
+                      {tr(preset.descriptionKey)}
+                    </span>
+                  </span>
+                </Button>
+              );
+            })}
+          </div>
+
+          <div className={CONTROL_TRACK}>
+            <div
+              className={buttonClass({
+                variant: "choice",
+                selected: customFontActive,
+                className: "flex h-auto w-full flex-wrap items-center justify-between gap-2.5 p-2.5",
+              })}
+            >
+              <button
+                type="button"
                 role="radio"
-                aria-checked={active}
+                aria-checked={customFontActive}
                 disabled={fontBusy}
-                onClick={() => void handleSelectFontStyle(preset.id)}
-                className={`h-auto w-full justify-start gap-3 p-2.5 ${preset.hero ? "sm:col-span-2" : ""}`}
+                onClick={() => void handleSelectFontStyle("custom")}
+                className="flex min-w-0 flex-1 items-center gap-3 rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-50"
               >
                 <span
                   aria-hidden="true"
                   className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-border/60 bg-background/70 text-base text-foreground"
-                  style={{ fontFamily: resolveSampleFontFamily(preset.id, customFontReady) }}
+                  style={{ fontFamily: resolveSampleFontFamily("custom", customFontReady) }}
                 >
                   {tr("appearance.fontSample")}
                 </span>
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-xs font-medium text-foreground">
-                    {tr(preset.nameKey)}
+                    {tr("appearance.fontStyle.custom")}
                   </span>
                   <span className="mt-0.5 block truncate text-2xs text-muted-foreground">
-                    {description}
+                    {hasCustomFont
+                      ? tr("appearance.fontImported", { name: preference.customFontName })
+                      : tr("appearance.fontFormats")}
                   </span>
                 </span>
-              </Button>
-            );
-          })}
-        </div>
+              </button>
 
-        <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex min-w-0 flex-wrap items-center gap-2.5">
-            <input
-              ref={fontInputRef}
-              type="file"
-              accept=".ttf,.otf,.woff2,.woff"
-              aria-label={tr("appearance.fontImport")}
-              onChange={(event) => void handleCustomFontFile(event)}
-              className="hidden"
-            />
-            <Button
-              variant="secondary"
-              size="sm"
-              loading={fontBusy}
-              onClick={() => fontInputRef.current?.click()}
-            >
-              {fontBusy
-                ? tr("appearance.fontLoading")
-                : hasCustomFont
-                  ? tr("appearance.fontReplace")
-                  : tr("appearance.fontImport")}
-            </Button>
-            <span className="truncate text-xs text-muted-foreground">
-              {hasCustomFont
-                ? tr("appearance.fontImported", { name: preference.customFontName })
-                : tr("appearance.fontFormats")}
-            </span>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <input
+                  ref={fontInputRef}
+                  type="file"
+                  accept=".ttf,.otf,.woff2,.woff"
+                  aria-label={tr("appearance.fontImport")}
+                  onChange={(event) => void handleCustomFontFile(event)}
+                  className="hidden"
+                />
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  loading={fontBusy}
+                  onClick={() => fontInputRef.current?.click()}
+                >
+                  {fontBusy
+                    ? tr("appearance.fontLoading")
+                    : hasCustomFont
+                      ? tr("appearance.fontReplace")
+                      : tr("appearance.fontImport")}
+                </Button>
+                {hasCustomFont && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    disabled={fontBusy}
+                    onClick={() => void handleRemoveCustomFont()}
+                    className="enabled:hover:text-destructive"
+                  >
+                    {tr("appearance.fontRemove")}
+                  </Button>
+                )}
+              </div>
+            </div>
           </div>
-          {hasCustomFont && (
-            <Button
-              variant="ghost"
-              size="sm"
-              disabled={fontBusy}
-              onClick={() => void handleRemoveCustomFont()}
-              className="enabled:hover:text-destructive"
-            >
-              {tr("appearance.fontRemove")}
-            </Button>
-          )}
         </div>
 
         {fontError !== null && (

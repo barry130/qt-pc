@@ -126,6 +126,7 @@ export function Modal(props: {
     props.description !== undefined ||
     props.icon !== undefined ||
     props.headerLeft !== undefined;
+  const hasBody = props.children !== undefined;
 
   return createPortal(
     <div
@@ -152,7 +153,12 @@ export function Modal(props: {
         )}
       >
         {hasHeader && (
-          <header className="flex shrink-0 items-start gap-3 border-b border-border/60 px-6 py-5">
+          <header
+            className={cn(
+              "flex shrink-0 items-start gap-3 px-6 py-5",
+              hasBody && "border-b border-border/60",
+            )}
+          >
             {props.headerLeft}
             {props.icon !== undefined && <span className="mt-0.5 shrink-0 text-primary">{props.icon}</span>}
             <div className="min-w-0 flex-1">
@@ -174,13 +180,16 @@ export function Modal(props: {
             )}
           </header>
         )}
-        <div className={cn("flex-1 overflow-y-auto overscroll-contain px-6 py-5", props.children !== undefined ? "min-h-12" : "min-h-0", props.bodyClassName)}>
-          {props.children}
-        </div>
+        {hasBody && (
+          <div className={cn("min-h-12 flex-1 overflow-y-auto overscroll-contain px-6 py-5", props.bodyClassName)}>
+            {props.children}
+          </div>
+        )}
         {props.footer !== undefined && (
           <footer
             className={cn(
-              "flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-border/60 px-6 py-4",
+              "flex shrink-0 flex-wrap items-center justify-end gap-2 px-6 py-4",
+              hasBody && "border-t border-border/60",
               props.footerClassName,
             )}
           >

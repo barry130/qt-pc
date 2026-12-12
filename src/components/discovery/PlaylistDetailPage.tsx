@@ -20,7 +20,7 @@ import { SmartPlaylistDialog, describeRules } from "@/components/mine/SmartPlayl
 import { invalidatePlaylistCoverCache } from "@/lib/playlist-cover-cache";
 import { useT } from "@/lib/i18n";
 import { PlaylistShareCard } from "@/components/player/PlaylistShareCard";
-import { useDismissOnOutside } from "@/hooks/useDismissOnOutside";
+import { AddAllToQueueButton } from "@/components/player/AddAllToQueueButton";
 import { toastSuccess } from "@/stores/toast";
 import { PlaylistFollowControls } from "@/components/mine/PlaylistFollowControls";
 
@@ -34,6 +34,7 @@ import {
   HeroTitle,
   Modal,
   Button,
+  ConfirmDialog,
 } from "@/components/ui";
 /**
  * 单首曲目的封面地址。在线曲目直接算 qtres:// 地址；本地曲目读音频内嵌封面
@@ -69,7 +70,7 @@ export type DetailKind = "playlist" | "chart";
  *   favoritePlaylist / unfavoritePlaylist（归属在音源，曲目不受影响）；
  *   本地歌单**恒为已收藏态**（红心常亮，不去查收藏位），取消收藏在语义上
  *   就是删掉整个歌单 —— 摘掉歌单等于把名下曲目的收藏一起摘干净，所以红心
- *   走两段式确认（先换文案 + 点别处撤回，第二下才真删），删完回「我的歌单」；
+ *   走共用确认弹窗，删完回「我的歌单」；
  * - 批量条多页共用（`BatchBar`：歌单 / 榜单 / 每日新歌 / 歌手 / 专辑），
  *   **摆在页头右侧、与「播放全部」同一行**
  *   （`embedded`，与列表之间不再有单独一行），收藏 / 取消收藏**与单曲红心同一套逻辑**：
@@ -178,8 +179,10 @@ function PlaylistDetailContent(props: PlaylistDetailPageProps): React.JSX.Elemen
       setActionError(errMsg(err));
     }
   };
-  /** 本地歌单删单的二次确认态（红心第一下只换文案，第二下才真删） */
+  /** 本地歌单删单的确认弹窗 */
   const [confirmDelete, setConfirmDelete] = useState(false);
+  /** 在线歌单取消收藏的确认弹窗 */
+  const [confirmUnfavorite, setConfirmUnfavorite] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -308,17 +311,23 @@ function PlaylistDetailContent(props: PlaylistDetailPageProps): React.JSX.Elemen
     };
   }, [platform, id, isLocal, isChart]);
 
-  const toggleFavorite = (): void => {
-    if (favoriteBusy || isLocal || isChart || !name) return;
+  const toggleFavorite = async (): Promise<boolean> => {
+    if (favoriteBusy || isLocal || isChart || !name) return false;
     setFavoriteBusy(true);
     const next = !favorited;
     const call = next
       ? ipc.favoritePlaylist(platform, id, name, picUrl, playCount)
       : ipc.unfavoritePlaylist(platform, id, name, picUrl);
-    void call
-      .then(() => setFavorited(next))
-      .catch(() => {})
-      .finally(() => setFavoriteBusy(false));
+    try {
+      await call;
+      setFavorited(next);
+      return true;
+    } catch {
+      // 失败保持原收藏态，让用户可以直接重试
+      return false;
+    } finally {
+      setFavoriteBusy(false);
+    }
   };
 
   /**
@@ -343,21 +352,11 @@ function PlaylistDetailContent(props: PlaylistDetailPageProps): React.JSX.Elemen
     }
   };
 
-  /** 本地歌单红心的两段式点击：先亮确认，再点才删 */
+  /** 本地歌单红心：先弹确认，确认后再删 */
   const handleHeartClick = (): void => {
     if (favoriteBusy || !name) return;
-    if (!confirmDelete) {
-      setConfirmDelete(true);
-      return;
-    }
-    void deleteLocalPlaylist();
+    setConfirmDelete(true);
   };
-
-  // 确认态不能一直挂着：点别处 / Esc 就撤回（沿用 RowActions 的二次确认手法），
-  // 免得随手再点一下红心就把歌单删了
-  const heartRef = useRef<HTMLSpanElement | null>(null);
-  const cancelConfirm = useCallback(() => setConfirmDelete(false), []);
-  useDismissOnOutside(heartRef, isLocal && confirmDelete, cancelConfirm);
 
   const toggleSelect = useCallback((trackId: string): void => {
     setSelected((prev) => {
@@ -501,19 +500,18 @@ function PlaylistDetailContent(props: PlaylistDetailPageProps): React.JSX.Elemen
             ) : null}
             <div className="mt-2 flex flex-wrap items-center gap-2">
               <HeroPlayButton disabled={loading || visibleTracks.length === 0} onClick={() => void playQueue(sortedTracks, 0)} />
+              <AddAllToQueueButton tracks={sortedTracks} disabled={loading} />
               {/* 歌单级收藏只给歌单（榜单没有这个层级），且两颗来源点下去
                   不是一回事：
                   - 在线歌单：收藏 / 取消收藏（归属在音源，曲目不受影响）；
                   - 本地歌单：**恒为已收藏态**，取消收藏 == 删掉整个歌单，
-                    所以走二次确认（原地换文案再点第二下，沿用全项目的确认手法）。 */}
+                    所以先弹共用确认弹窗。 */}
               {!isChart ? (
-                <span ref={heartRef} className="flex items-center gap-2">
+                <span className="flex items-center gap-2">
                   <IconButton
                     label={
                       isLocal
-                        ? confirmDelete
-                          ? "确认删除歌单"
-                          : "已收藏，点击取消收藏（会删除歌单）"
+                        ? "已收藏，点击取消收藏（会删除歌单）"
                         : favorited
                           ? "已收藏，点击取消收藏"
                           : "收藏"
@@ -521,10 +519,17 @@ function PlaylistDetailContent(props: PlaylistDetailPageProps): React.JSX.Elemen
                     variant="outline"
                     size="lg"
                     hover="secondary"
-                    danger={isLocal && confirmDelete}
+                    danger={isLocal}
                     disabled={favoriteBusy || !name}
                     className="h-9 w-9 rounded-lg"
-                    onClick={isLocal ? handleHeartClick : toggleFavorite}
+                    onClick={
+                      isLocal
+                        ? handleHeartClick
+                        : () => {
+                            if (favorited) setConfirmUnfavorite(true);
+                            else void toggleFavorite();
+                          }
+                    }
                   >
                     <Heart
                       className={
@@ -534,9 +539,6 @@ function PlaylistDetailContent(props: PlaylistDetailPageProps): React.JSX.Elemen
                       }
                     />
                   </IconButton>
-                  {isLocal && confirmDelete ? (
-                    <span className="text-xs text-destructive">再点一次即删除歌单</span>
-                  ) : null}
                 </span>
               ) : null}
               {/* 导出只给本地自建歌单（见 exportPlaylist 的注释）：选目录 →
@@ -724,6 +726,34 @@ function PlaylistDetailContent(props: PlaylistDetailPageProps): React.JSX.Elemen
           onError={setActionError}
         />
       )}
+
+      <ConfirmDialog
+        open={confirmDelete}
+        title={tr("playlistAction.deleteTitle", { name: name || tr("playlistAction.unnamed") })}
+        description={tr("playlistAction.deleteDesc")}
+        tone="danger"
+        confirmText={tr("playlistAction.deleteConfirm")}
+        busy={favoriteBusy}
+        onConfirm={() => void deleteLocalPlaylist()}
+        onCancel={() => {
+          if (!favoriteBusy) setConfirmDelete(false);
+        }}
+      />
+      <ConfirmDialog
+        open={confirmUnfavorite}
+        title={tr("playlistAction.unfavoriteTitle", { name: name || tr("playlistAction.unnamed") })}
+        description={tr("playlistAction.unfavoriteDesc")}
+        confirmText={tr("playlistAction.unfavoriteConfirm")}
+        busy={favoriteBusy}
+        onConfirm={() => {
+          void toggleFavorite().then((ok) => {
+            if (ok) setConfirmUnfavorite(false);
+          });
+        }}
+        onCancel={() => {
+          if (!favoriteBusy) setConfirmUnfavorite(false);
+        }}
+      />
     </div>
   );
 }

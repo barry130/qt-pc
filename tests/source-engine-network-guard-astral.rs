@@ -164,7 +164,9 @@ fn client_with_fakes() -> (
     client_with_fakes_at("https://backend.audit.invalid")
 }
 
-fn client_with_fakes_at(base_url: &str) -> (
+fn client_with_fakes_at(
+    base_url: &str,
+) -> (
     AstralClient,
     Arc<crate::db::Database>,
     Arc<FakeCredentialStore>,
@@ -1812,8 +1814,7 @@ async fn stale_upload_ticket_and_caller_cannot_upload_as_a_new_account() {
 
 #[tokio::test]
 async fn proxy_upload_plan_retries_created_and_finishes_with_apply() {
-    let (client, _db, _store, http) =
-        client_with_fakes_at("https://backend.audit.invalid/api/v1/");
+    let (client, _db, _store, http) = client_with_fakes_at("https://backend.audit.invalid/api/v1/");
     http.reply(
         200,
         json!({ "token": "PROXY_UPLOAD_CANARY", "expiresIn": SESSION_TTL }),
@@ -1933,14 +1934,24 @@ async fn proxy_upload_does_not_follow_redirects_or_forward_credentials() {
                 bytes: b"PROXY_REDIRECT_IMAGE_CANARY".to_vec(),
             },
             reqwest::Client::builder().no_proxy(),
-        ).await.unwrap();
-        assert_eq!(response.status, status, "the caller must reject the original redirect response");
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            response.status, status,
+            "the caller must reject the original redirect response"
+        );
         let requests = gateway.requests.lock().unwrap();
         assert_eq!(requests.len(), 1);
         assert!(requests[0].starts_with("POST /upload HTTP/1.1\r\n"));
-        assert!(requests[0].to_ascii_lowercase().contains("satoken: proxy_redirect_token_canary\r\n"));
+        assert!(requests[0]
+            .to_ascii_lowercase()
+            .contains("satoken: proxy_redirect_token_canary\r\n"));
         assert!(requests[0].ends_with("PROXY_REDIRECT_IMAGE_CANARY"));
-        assert!(destination.requests.lock().unwrap().is_empty(), "redirect leaked credentials or image data to another origin");
+        assert!(
+            destination.requests.lock().unwrap().is_empty(),
+            "redirect leaked credentials or image data to another origin"
+        );
     }
 }
 
@@ -1956,22 +1967,34 @@ async fn proxy_upload_keeps_successful_post_body_and_receipt() {
             bytes: b"PROXY_SUCCESS_IMAGE_CANARY".to_vec(),
         },
         reqwest::Client::builder().no_proxy(),
-    ).await.unwrap();
+    )
+    .await
+    .unwrap();
     assert_eq!(response.status, 200);
     assert_eq!(response.body, reply);
     let requests = gateway.requests.lock().unwrap();
     assert_eq!(requests.len(), 1);
     assert!(requests[0].starts_with("POST /upload HTTP/1.1\r\n"));
-    assert!(requests[0].to_ascii_lowercase().contains("content-type: image/png\r\n"));
-    assert!(requests[0].to_ascii_lowercase().contains("satoken: proxy_success_token_canary\r\n"));
+    assert!(requests[0]
+        .to_ascii_lowercase()
+        .contains("content-type: image/png\r\n"));
+    assert!(requests[0]
+        .to_ascii_lowercase()
+        .contains("satoken: proxy_success_token_canary\r\n"));
     assert!(requests[0].ends_with("PROXY_SUCCESS_IMAGE_CANARY"));
 }
 
 #[tokio::test]
 async fn proxy_upload_rejects_invalid_addresses_before_sending_credentials() {
     let (client, _db, _store, http) = client_with_fakes_at("https://backend.audit.invalid/api/v1");
-    http.reply(200, json!({ "token": "PROXY_URL_CANARY", "expiresIn": SESSION_TTL }));
-    client.login("synthetic-account", "synthetic-password").await.unwrap();
+    http.reply(
+        200,
+        json!({ "token": "PROXY_URL_CANARY", "expiresIn": SESSION_TTL }),
+    );
+    client
+        .login("synthetic-account", "synthetic-password")
+        .await
+        .unwrap();
     for path in [
         "",
         "//external.invalid/upload",
@@ -1991,17 +2014,28 @@ async fn proxy_upload_rejects_invalid_addresses_before_sending_credentials() {
 #[tokio::test]
 async fn unreadable_avatar_does_not_reserve_an_upload_intent() {
     let (client, _db, _store, http) = client_with_fakes();
-    http.reply(200, json!({ "token": "UNREADABLE_IMAGE_CANARY", "expiresIn": SESSION_TTL }));
-    client.login("synthetic-account", "synthetic-password").await.unwrap();
+    http.reply(
+        200,
+        json!({ "token": "UNREADABLE_IMAGE_CANARY", "expiresIn": SESSION_TTL }),
+    );
+    client
+        .login("synthetic-account", "synthetic-password")
+        .await
+        .unwrap();
     // 元信息检查能通过的目录，实际读图片必然失败；不能先去后端创建占位任务。
-    let directory = std::env::temp_dir().join(format!("qt-avatar-unreadable-{}.png", fastrand::u64(..)));
+    let directory =
+        std::env::temp_dir().join(format!("qt-avatar-unreadable-{}.png", fastrand::u64(..)));
     std::fs::create_dir(&directory).unwrap();
     let result = client
         .upload_avatar_file_for_epoch(client.session_epoch(), directory.to_str().unwrap())
         .await;
     std::fs::remove_dir(&directory).unwrap();
     assert!(result.is_err());
-    assert_eq!(http.requests.lock().unwrap().len(), 1, "only login should reach HTTP");
+    assert_eq!(
+        http.requests.lock().unwrap().len(),
+        1,
+        "only login should reach HTTP"
+    );
     assert!(http.proxy_puts.lock().unwrap().is_empty());
     assert!(http.uploads.lock().unwrap().is_empty());
 }

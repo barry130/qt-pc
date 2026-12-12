@@ -52,7 +52,7 @@ export function TitleBar(): React.JSX.Element {
       // 表现就是「点了没反应」。
       // 标题栏自身不铺底色：默认主题落在 AppShell 的外框底色上（与侧栏、播放坞同一层），
       // Codex 本来就是透明。
-      className="relative z-20 col-span-2 col-start-2 row-start-1 flex h-11 min-w-0 shrink-0 select-none items-center justify-between codex:h-14"
+      className="relative z-20 col-span-1 col-start-2 row-start-1 flex h-11 min-w-0 shrink-0 select-none items-center justify-between codex:h-14"
     >
       {/* 左：返回 + 全局搜索入口 + 识曲 / 字幕 / 音源切换。
           左沿留 pl-5：返回键的图标与下方内容画布里的页面标题左沿对齐 */}

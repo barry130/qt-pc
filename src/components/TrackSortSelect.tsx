@@ -46,7 +46,7 @@ interface TrackSortSelectProps {
 
 /** 弹层面板的公共样式（absolute 定位由面板自己带，上下文由 Popover 包裹层提供） */
 const PANEL_CLASS =
-  "absolute right-0 top-full z-50 mt-1 overflow-hidden rounded-xl border border-border bg-popover/95 p-1 shadow-raised backdrop-blur-xl";
+  "qt-dropdown-scroll absolute right-0 top-full z-50 mt-1 rounded-xl border border-border bg-popover/95 p-1 shadow-raised backdrop-blur-xl";
 
 export function TrackSortSelect(props: TrackSortSelectProps): JSX.Element {
   const { value, onChange, label = "排序方式", className } = props;

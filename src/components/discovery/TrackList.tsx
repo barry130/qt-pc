@@ -1,20 +1,22 @@
 import { useT } from "@/lib/i18n";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
-import { Ban, Copy, Disc3, Download, Heart, ListEnd, MoreHorizontal, Play, RefreshCw, Star, Tag, User, X } from "lucide-react";
+import { Ban, Copy, Disc3, Download, Heart, ListEnd, MoreHorizontal, Play, RefreshCw, Sparkles, Star, Tag, User, X } from "lucide-react";
 import type { Track } from "@/types";
 import { qtresCoverUrl, formatTime } from "@/lib/lrc";
+import { hasIdentifiedSongStyle, songStyleGroupLabel, songStyleKeyOf } from "@/lib/song-style";
 import { usePlayerStore } from "@/stores/player";
 import { trackDbId, useDownloadsStore } from "@/stores/downloads";
 import { useDislikesStore } from "@/stores/dislikes";
 import { useDislikeFlags } from "@/hooks/useDislikeFlags";
 import { useFavoritesStore } from "@/stores/favorites";
 import { useTrackRatings, useRatingsStore } from "@/stores/ratings";
+import { isUnsupportedStylePlatform, useSongStyleStore, waitingForStyleCache } from "@/stores/song-style";
 import { useFavoriteFlags } from "@/hooks/useFavoriteFlags";
 import { useTrackSelection } from "@/hooks/useTrackSelection";
 import type { TrackSelection } from "@/lib/track-selection";
 import { EmptyState } from "@/components/common/EmptyState";
-import { toastError, toastSuccess } from "@/stores/toast";
+import { toast, toastError, toastSuccess } from "@/stores/toast";
 import { clampQualityForPlatform } from "@/stores/sourceRegistry";
 import { sourceDownloadQualityOf } from "@/lib/source-quality";
 import * as ipc from "@/services/ipc";
@@ -113,6 +115,7 @@ export function TrackList(props: {
    * 包一下，`DailyRecommendPage` 已这么做）。
    */
   reasonOf?: (track: Track) => string | undefined;
+  onBeforePlay?: (track: Track) => void;
 }): React.JSX.Element {
   const {
     tracks,
@@ -124,12 +127,22 @@ export function TrackList(props: {
     selection: selectionProp,
     local,
     reasonOf,
+    onBeforePlay,
   } = props;
   const selection = selectionProp ?? local?.selection;
   const { keyOf, select, selectAll, clear } = useTrackSelection(tracks, selection);
   // 本地曲库页的朴素行：无封面、无下载标记（对齐下载管理的行模板）
   const plainRow = local?.plainRow === true;
-  const play = usePlayerStore((s) => s.play);
+  const storePlay = usePlayerStore((s) => s.play);
+  const onBeforePlayRef = useRef(onBeforePlay);
+  onBeforePlayRef.current = onBeforePlay;
+  const play = useCallback<typeof storePlay>(
+    (track, beforeResolve) => {
+      onBeforePlayRef.current?.(track);
+      return beforeResolve !== undefined ? storePlay(track, beforeResolve) : storePlay(track);
+    },
+    [storePlay],
+  );
   const currentTrackId = usePlayerStore((s) => s.state?.trackId ?? null);
   const currentPlatform = usePlayerStore((s) => s.state?.track?.platform ?? s.state?.sourceId ?? null);
   const downloaded = useDownloadsStore((s) => s.downloaded);
@@ -379,6 +392,39 @@ const TrackRow = memo(function TrackRow(props: TrackRowProps): React.JSX.Element
    */
   const rating = useRatingsStore((state) => state.ratings[trackDbId(t)] ?? 0);
   const rateTrack = useRatingsStore((state) => state.set);
+  const styleKey = songStyleKeyOf(t);
+  const styleAnalysisEnabled = useSongStyleStore((state) => state.styleAnalysisEnabled);
+  const styleSupported = styleAnalysisEnabled && !isUnsupportedStylePlatform(t.platform);
+  const styleRecord = useSongStyleStore((state) => (styleKey ? state.records[styleKey] ?? null : null));
+  const styleAnalyzing = useSongStyleStore(
+    (state) =>
+      styleKey.length > 0 &&
+      (state.analyzingKey === styleKey || state.manualAnalyzingKey === styleKey),
+  );
+  const analyzeOfflineStyle = (): void => {
+    if (!styleSupported || styleAnalyzing) return;
+    if (waitingForStyleCache(usePlayerStore.getState().state, styleKey)) {
+      toast(tr("songStyle.dialog.waitingForCache"));
+      return;
+    }
+    toast(tr("songStyle.menu.started", { title: t.title }));
+    void useSongStyleStore
+      .getState()
+      .analyzeTrackOffline(t)
+      .then(
+        (record) => {
+          const label = hasIdentifiedSongStyle(record)
+            ? songStyleGroupLabel(record.style)
+            : tr("songStyle.unidentified");
+          toastSuccess(tr("songStyle.menu.completed", { title: t.title, style: label }));
+        },
+        (error) => {
+          const reason = errMsg(error);
+          if (reason === "cancelled") return;
+          toastError(tr("songStyle.menu.failed", { reason }));
+        },
+      );
+  };
 
   /** 歌手 / 专辑跳转（行内文字按钮与右键菜单共用一份，避免两处口径漂移） */
   const openArtist = (): void => {
@@ -481,6 +527,23 @@ const TrackRow = memo(function TrackRow(props: TrackRowProps): React.JSX.Element
         separatorBefore: true,
         onSelect: () => setRatingAt({ x, y }),
       },
+      ...(styleSupported
+        ? [
+            {
+              key: "style",
+              label: styleAnalyzing
+                ? tr("songStyle.menu.identifying")
+                : styleRecord && hasIdentifiedSongStyle(styleRecord)
+                  ? tr("songStyle.menu.reidentifyWithStyle", {
+                      style: songStyleGroupLabel(styleRecord.style),
+                    })
+                  : tr("songStyle.menu.identify"),
+              icon: Sparkles,
+              disabled: styleAnalyzing,
+              onSelect: analyzeOfflineStyle,
+            },
+          ]
+        : []),
       {
         key: "artist",
         label: "查看歌手",

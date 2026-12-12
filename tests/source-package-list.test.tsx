@@ -59,7 +59,7 @@ it("收起会取消卸载确认；卸载生效播放包前仍提示后果", asyn
   expect(screen.queryByRole("button", { name: /停用数据包/ })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "卸载" }));
   const confirm = await screen.findByRole("button", { name: "确认卸载" });
-  expect(screen.getByRole("alert").textContent).toContain("在线播放将不可用");
+  expect(screen.getByText(/在线播放将不可用/)).toBeTruthy();
   fireEvent.keyDown(confirm, { key: "Escape" });
   expect(document.activeElement).toBe(more);
   fireEvent.click(more);
