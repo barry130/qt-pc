@@ -33,7 +33,23 @@ Windows / Linux / macOS 桌面端轻量级**本地音乐播放器**。基于 **T
 
 ## 界面预览
 
-![外观与皮肤设置](docs/screenshots/07-appearance-readme.png)
+<table>
+  <tr>
+    <td align="center"><img src="docs/screenshots/01-home.jpg" width="320" alt="首页"><br>首页</td>
+    <td align="center"><img src="docs/screenshots/02-playlists.jpg" width="320" alt="歌单广场"><br>歌单广场</td>
+    <td align="center"><img src="docs/screenshots/03-charts.jpg" width="320" alt="榜单"><br>榜单</td>
+  </tr>
+  <tr>
+    <td align="center"><img src="docs/screenshots/04-source-accounts.jpg" width="320" alt="音源管理"><br>音源管理</td>
+    <td align="center"><img src="docs/screenshots/05-playing.jpg" width="320" alt="播放页"><br>播放页</td>
+    <td align="center"><img src="docs/screenshots/06-settings-source-pack.jpg" width="320" alt="设置与音源包"><br>设置与音源包</td>
+  </tr>
+  <tr>
+    <td align="center"><img src="docs/screenshots/07-appearance.jpg" width="320" alt="外观与皮肤"><br>外观与皮肤</td>
+    <td align="center"><img src="docs/screenshots/08-daily-recommend.jpg" width="320" alt="每日推荐"><br>每日推荐</td>
+    <td></td>
+  </tr>
+</table>
 
 ## 技术栈
 
