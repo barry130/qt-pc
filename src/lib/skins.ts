@@ -6,6 +6,7 @@
  * - 侧边栏色（sidebar）：侧边栏底色，比背景深/浅一档
  * 支持从专辑封面提取主色，动态覆盖 --primary。
  */
+import type { AppearanceColorSet, CustomAppearancePalette } from "@/types";
 
 export interface SkinDef {
   id: string;
@@ -87,6 +88,66 @@ export const SKINS: SkinDef[] = [
     sidebarLight: "#ffedd5",
     sidebarDark: "#2c2620",
   },
+  {
+    id: "obsidian",
+    name: "Obsidian",
+    primaryLight: "#181715",
+    primaryDark: "#f3f1ec",
+    bgLight: "#f4f1ea",
+    bgDark: "#0e0f12",
+    sidebarLight: "#ece9e2",
+    sidebarDark: "#17191f",
+  },
+  {
+    id: "brass",
+    name: "Brass",
+    primaryLight: "#9b733e",
+    primaryDark: "#d4a86a",
+    bgLight: "#f3efe6",
+    bgDark: "#100f0d",
+    sidebarLight: "#eae5da",
+    sidebarDark: "#1a1815",
+  },
+  {
+    id: "celadon",
+    name: "Celadon",
+    primaryLight: "#38685f",
+    primaryDark: "#72afa2",
+    bgLight: "#eff3f0",
+    bgDark: "#0e1413",
+    sidebarLight: "#e5ece8",
+    sidebarDark: "#151e1c",
+  },
+  {
+    id: "slate",
+    name: "Slate",
+    primaryLight: "#466185",
+    primaryDark: "#8ba9cc",
+    bgLight: "#eef1f5",
+    bgDark: "#0f1319",
+    sidebarLight: "#e4e9f0",
+    sidebarDark: "#161c26",
+  },
+  {
+    id: "aurora",
+    name: "Aurora",
+    primaryLight: "#6456d6",
+    primaryDark: "#9c90f2",
+    bgLight: "#f0eff8",
+    bgDark: "#131220",
+    sidebarLight: "#e8e7f3",
+    sidebarDark: "#19182b",
+  },
+  {
+    id: "blossom",
+    name: "Blossom",
+    primaryLight: "#c44776",
+    primaryDark: "#ec82aa",
+    bgLight: "#f9f0f4",
+    bgDark: "#181016",
+    sidebarLight: "#f1e5eb",
+    sidebarDark: "#21161e",
+  },
 ];
 
 export function getSkin(id: string, customColor?: string): SkinDef {
@@ -103,6 +164,50 @@ export function getSkin(id: string, customColor?: string): SkinDef {
     };
   }
   return SKINS.find((s) => s.id === id) ?? SKINS[0];
+}
+
+export function createCustomPalette(skinId: string, customColor: string): CustomAppearancePalette {
+  const skin = getSkin(skinId, customColor);
+  const createMode = (dark: boolean): AppearanceColorSet => {
+    const background = dark ? skin.bgDark : skin.bgLight;
+    const sidebar = dark ? skin.sidebarDark : skin.sidebarLight;
+    const surfaces = surfaceTokens(background, sidebar, dark);
+    return {
+      accent: dark ? skin.primaryDark : skin.primaryLight,
+      background,
+      surface: surfaces?.["--card"] ?? background,
+      text: dark ? "#f4f4f5" : "#18181b",
+      textMuted: dark ? "#a1a1aa" : "#73737b",
+      border: surfaces?.["--border"] ?? (dark ? "#343436" : "#e1e1e1"),
+    };
+  };
+  return { light: createMode(false), dark: createMode(true) };
+}
+
+export function normalizeCustomPalette(
+  value: unknown,
+  fallback: CustomAppearancePalette,
+): CustomAppearancePalette {
+  const candidate = value as Partial<CustomAppearancePalette> | null;
+  const normalizeMode = (mode: unknown, defaults: AppearanceColorSet): AppearanceColorSet => {
+    const colors = mode as Partial<AppearanceColorSet> | null;
+    const color = (key: keyof AppearanceColorSet): string =>
+      typeof colors?.[key] === "string" && /^#[\da-f]{6}$/i.test(colors[key]!)
+        ? colors[key]!
+        : defaults[key];
+    return {
+      accent: color("accent"),
+      background: color("background"),
+      surface: color("surface"),
+      text: color("text"),
+      textMuted: color("textMuted"),
+      border: color("border"),
+    };
+  };
+  return {
+    light: normalizeMode(candidate?.light, fallback.light),
+    dark: normalizeMode(candidate?.dark, fallback.dark),
+  };
 }
 
 /**
@@ -141,7 +246,14 @@ function rgbToHex([r, g, b]: Rgb): string {
   return "#" + [r, g, b].map((c) => c.toString(16).padStart(2, "0")).join("");
 }
 
-export function surfaceTokens(background: string, sidebar: string, dark: boolean): SurfaceTokens | null {
+export type SurfaceTokenOverrides = Partial<Pick<SurfaceTokens, "--card" | "--popover" | "--border" | "--input">>;
+
+export function surfaceTokens(
+  background: string,
+  sidebar: string,
+  dark: boolean,
+  overrides?: SurfaceTokenOverrides,
+): SurfaceTokens | null {
   const bg = hexToRgb(background);
   const side = hexToRgb(sidebar) ?? bg;
   if (!bg || !side) return null;
@@ -150,13 +262,13 @@ export function surfaceTokens(background: string, sidebar: string, dark: boolean
   const on = (base: Rgb, w: number): string => rgbToHex(mixRgb(ink, base, w));
   return {
     // 浅色卡片保持纯白：底色本身就接近白，卡片靠描边与阴影分层
-    "--card": dark ? on(bg, s.card) : "#ffffff",
-    "--popover": dark ? on(bg, s.popover) : "#ffffff",
+    "--card": overrides?.["--card"] ?? (dark ? on(bg, s.card) : "#ffffff"),
+    "--popover": overrides?.["--popover"] ?? (dark ? on(bg, s.popover) : "#ffffff"),
     "--secondary": on(bg, s.secondary),
     "--muted": on(bg, s.muted),
     "--accent": on(bg, s.accent),
-    "--border": on(bg, s.border),
-    "--input": on(bg, s.input),
+    "--border": overrides?.["--border"] ?? on(bg, s.border),
+    "--input": overrides?.["--input"] ?? on(bg, s.input),
     "--sidebar-accent": on(side, s.sidebarAccent),
     "--sidebar-border": on(side, s.sidebarBorder),
   };

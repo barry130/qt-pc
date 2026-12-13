@@ -16,7 +16,9 @@ import { useAppearanceEffect } from "@/hooks/useAppearanceEffect";
 import {
   CUSTOM_FONT_FAMILY,
   CUSTOM_FONT_STACK,
+  isCustomFontLoaded,
   LIGHT_FONT_STACK,
+  loadCustomFontFace,
   SERIF_FONT_STACK,
   STUDIO_FONT_STACK,
   SYSTEM_FONT_STACK,
@@ -205,5 +207,77 @@ describe("外观字体风格设置", () => {
       expect(document.documentElement.dataset.fontStyle).toBe("custom");
       expect(document.documentElement.style.getPropertyValue("--app-font-family")).toBe(CUSTOM_FONT_STACK);
     });
+  });
+
+  it("恢复所有外观默认值并清除自定义色板和字体数据", async () => {
+    const customFontData = "data:font/ttf;base64,QUFBQUFBQUE=";
+    const customPalette = {
+      light: {
+        accent: "#ab1234",
+        background: "#fafafa",
+        surface: "#ffffff",
+        text: "#111111",
+        textMuted: "#666666",
+        border: "#dddddd",
+      },
+      dark: {
+        accent: "#cd5678",
+        background: "#101010",
+        surface: "#202020",
+        text: "#eeeeee",
+        textMuted: "#aaaaaa",
+        border: "#444444",
+      },
+    };
+    await loadCustomFontFace(customFontData);
+    useAppearanceStore.setState({
+      preference: {
+        ...DEFAULT_APPEARANCE,
+        uiTheme: "codex",
+        mode: "dark",
+        skinId: "custom",
+        customColor: "#ab1234",
+        cardStyle: "flat",
+        accentStyle: "crimson",
+        coverRadius: "sharp",
+        wallpaperOpacity: "strong",
+        customPalette,
+        followCoverColor: true,
+        reduceMotion: true,
+        fontScale: 1.2,
+        fontStyle: "custom",
+        customFontName: "MyCustomFont",
+        bgImage: "data:image/png;base64,AAAA",
+      },
+      loaded: true,
+      loadOk: true,
+      saveError: null,
+    });
+
+    render(<AppearanceHost />);
+    fireEvent.click(screen.getByRole("button", { name: "恢复默认" }));
+
+    await waitFor(() => {
+      expect(useAppearanceStore.getState().preference).toMatchObject(DEFAULT_APPEARANCE);
+      expect(useAppearanceStore.getState().preference.customPalette).toBeUndefined();
+      expect(ipcMocks.setAppearance).toHaveBeenCalledWith(expect.objectContaining(DEFAULT_APPEARANCE));
+    });
+    expect(ipcMocks.setSetting).toHaveBeenCalledWith(CUSTOM_FONT_DATA_KEY, "");
+    expect(isCustomFontLoaded()).toBe(false);
+    expect(document.documentElement.dataset.fontStyle).toBe("studio");
+  });
+
+  it("点击自定义文字会切换到自定义皮肤", async () => {
+    render(<AppearanceHost />);
+    const colorInput = screen.getByLabelText("自定义主色") as HTMLInputElement;
+    const openColorPicker = vi.spyOn(colorInput, "click").mockImplementation(() => {});
+
+    fireEvent.click(screen.getByText("自定义"));
+
+    await waitFor(() => {
+      expect(useAppearanceStore.getState().preference.skinId).toBe("custom");
+      expect(useAppearanceStore.getState().preference.accentStyle).toBe("skin");
+    });
+    expect(openColorPicker).not.toHaveBeenCalled();
   });
 });

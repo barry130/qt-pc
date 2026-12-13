@@ -62,7 +62,7 @@ beforeEach(() => {
   routerCanGoBack.mockReset().mockReturnValue(true);
   routerNavigate.mockReset().mockResolvedValue(undefined);
   usePlayerStore.setState({ queueOpen: false });
-  usePlayerBarStore.setState({ visible: [...PLAYER_BAR_DEFAULT_VISIBLE, "queue"], loaded: true });
+  usePlayerBarStore.setState({ visible: [...PLAYER_BAR_DEFAULT_VISIBLE], loaded: true });
   useAppearanceStore.setState((state) => ({
     ...state,
     loaded: true,

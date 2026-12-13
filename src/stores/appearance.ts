@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { getAppearance, setAppearance } from "@/services/ipc";
 import { normalizeFontStyle } from "@/lib/fonts";
+import { createCustomPalette, normalizeCustomPalette } from "@/lib/skins";
 import { DEFAULT_APPEARANCE, type AppearancePreference } from "@/types";
 
 /**
@@ -50,8 +51,25 @@ function mergeAppearance(
   patch?: Partial<AppearancePreference>,
 ): AppearancePreference {
   const merged = { ...DEFAULT_APPEARANCE, ...base, ...patch };
+  const customPalette = merged.customPalette == null
+    ? undefined
+    : normalizeCustomPalette(
+        merged.customPalette,
+        createCustomPalette(merged.skinId, merged.customColor),
+      );
   return {
     ...merged,
+    cardStyle: merged.cardStyle === "flat" ? "flat" : "outlined",
+    accentStyle:
+      merged.accentStyle === "mono" || merged.accentStyle === "crimson" || merged.accentStyle === "brass"
+        ? merged.accentStyle
+        : "skin",
+    coverRadius: merged.coverRadius === "sharp" ? "sharp" : "soft",
+    wallpaperOpacity:
+      merged.wallpaperOpacity === "light" || merged.wallpaperOpacity === "strong"
+        ? merged.wallpaperOpacity
+        : "medium",
+    customPalette,
     fontStyle: normalizeFontStyle(merged.fontStyle),
     customFontName: typeof merged.customFontName === "string" ? merged.customFontName : "",
   };

@@ -620,6 +620,24 @@ export interface SourceRegistry {
 
 /** 外观偏好（DESIGN §9.2 AppearancePreference，存 SQLite settings 表） */
 export type FontStyleId = "studio" | "system" | "light" | "serif" | "custom";
+export type AppearanceCardStyle = "flat" | "outlined";
+export type AppearanceAccentStyle = "skin" | "mono" | "crimson" | "brass";
+export type AppearanceCoverRadius = "sharp" | "soft";
+export type AppearanceWallpaperOpacity = "light" | "medium" | "strong";
+
+export interface AppearanceColorSet {
+  accent: string;
+  background: string;
+  surface: string;
+  text: string;
+  textMuted: string;
+  border: string;
+}
+
+export interface CustomAppearancePalette {
+  light: AppearanceColorSet;
+  dark: AppearanceColorSet;
+}
 
 export interface AppearancePreference {
   uiTheme: "default" | "codex";
@@ -629,6 +647,13 @@ export interface AppearancePreference {
   skinId: string;
   /** 自定义主色（skinId="custom" 时生效） */
   customColor: string;
+  /** 额外皮肤偏好 */
+  cardStyle: AppearanceCardStyle;
+  accentStyle: AppearanceAccentStyle;
+  coverRadius: AppearanceCoverRadius;
+  wallpaperOpacity: AppearanceWallpaperOpacity;
+  /** 浅色与深色模式各自的自定义色板；旧设置没有此字段时沿用 customColor */
+  customPalette?: CustomAppearancePalette;
   /** 跟随封面取色（开启后皮肤主色被封面色覆盖） */
   followCoverColor: boolean;
   /** 减弱动效（跟随系统"减少动态效果"之外的显式开关） */
@@ -649,6 +674,10 @@ export const DEFAULT_APPEARANCE: AppearancePreference = {
   mode: "system",
   skinId: "default",
   customColor: "#6366f1",
+  cardStyle: "outlined",
+  accentStyle: "skin",
+  coverRadius: "soft",
+  wallpaperOpacity: "medium",
   followCoverColor: false,
   reduceMotion: false,
   fontScale: 1.0,

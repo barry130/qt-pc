@@ -20,9 +20,11 @@ import {
   DARK_BACKDROP,
   LIGHT_BACKDROP,
   contrastRatio,
+  createCustomPalette,
   deriveCoverPalette,
   getSkin,
   hexToRgb,
+  normalizeCustomPalette,
   pickDominantCoverColor,
   type Rgb,
 } from "@/lib/skins";
@@ -267,5 +269,71 @@ describe("跟随封面取色联动主题令牌", () => {
         forestSkin.sidebarLight,
       );
     });
+  });
+});
+
+describe("跨模式自定义皮肤", () => {
+  it("将自定义色值写入浅深色主题令牌并同步外观选项", () => {
+    const fallback = createCustomPalette("default", "#6366f1");
+    const customPalette = {
+      light: {
+        accent: "#185abc",
+        background: "#fbf7ef",
+        surface: "#fffdfa",
+        text: "#231f1a",
+        textMuted: "#68635a",
+        border: "#d7cbbc",
+      },
+      dark: {
+        accent: "#a6c8ff",
+        background: "#141821",
+        surface: "#202631",
+        text: "#f1f3f7",
+        textMuted: "#a5adbb",
+        border: "#3c4655",
+      },
+    };
+
+    expect(normalizeCustomPalette({ light: { accent: "not-a-color" } }, fallback).light.accent)
+      .toBe(fallback.light.accent);
+
+    useAppearanceStore.setState({
+      preference: {
+        ...DEFAULT_APPEARANCE,
+        mode: "light",
+        skinId: "custom",
+        customPalette,
+        cardStyle: "flat",
+        coverRadius: "sharp",
+        wallpaperOpacity: "strong",
+      },
+      loaded: true,
+      loadOk: true,
+      saveError: null,
+    });
+
+    render(<ThemeHost />);
+
+    expect(document.documentElement.style.getPropertyValue("--primary")).toBe("#185abc");
+    expect(document.documentElement.style.getPropertyValue("--background")).toBe("#fbf7ef");
+    expect(document.documentElement.style.getPropertyValue("--card")).toBe("#fffdfa");
+    expect(document.documentElement.style.getPropertyValue("--foreground")).toBe("#231f1a");
+    expect(document.documentElement.style.getPropertyValue("--muted-foreground")).toBe("#68635a");
+    expect(document.documentElement.dataset.cardStyle).toBe("flat");
+    expect(document.documentElement.dataset.coverRadius).toBe("sharp");
+    expect(document.documentElement.dataset.wallpaperOpacity).toBe("strong");
+
+    act(() => {
+      useAppearanceStore.setState((state) => ({
+        ...state,
+        preference: { ...state.preference, mode: "dark" },
+      }));
+    });
+
+    expect(document.documentElement.style.getPropertyValue("--primary")).toBe("#a6c8ff");
+    expect(document.documentElement.style.getPropertyValue("--background")).toBe("#141821");
+    expect(document.documentElement.style.getPropertyValue("--card")).toBe("#202631");
+    expect(document.documentElement.style.getPropertyValue("--foreground")).toBe("#f1f3f7");
+    expect(document.documentElement.style.getPropertyValue("--muted-foreground")).toBe("#a5adbb");
   });
 });

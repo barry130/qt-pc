@@ -7,9 +7,10 @@
  * 不关心任何一节自己的取数与交互（那些由各自测试覆盖）。
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render } from "@testing-library/react";
+import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 
-vi.mock("@tanstack/react-router", () => ({ useNavigate: () => vi.fn(async () => {}) }));
+const navigate = vi.hoisted(() => vi.fn());
+vi.mock("@tanstack/react-router", () => ({ useNavigate: () => navigate }));
 vi.mock("@/components/settings/sections/GeneralSection", () => ({
   GeneralSection: () => <div>通用内容</div>,
 }));
@@ -52,13 +53,46 @@ vi.mock("@/components/settings/sections/AppearanceSection", () => ({
 
 import { SettingsPage } from "@/components/SettingsPage";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  navigate.mockClear();
+});
 
 function tabLabels(container: HTMLElement): string[] {
   return [...container.querySelectorAll("button")].map((b) => b.textContent?.trim() ?? "");
 }
 
 describe("设置页页签", () => {
+  it("支持设置别名、多词、输入法和 Esc 清空，回车打开实际设置项", () => {
+    const view = render(<SettingsPage section="general" />);
+    const search = view.getByRole("searchbox", { name: "搜索设置" });
+    fireEvent.change(search, { target: { value: "不存在的功能" } });
+    expect(view.getByRole("status").textContent).toContain("没有匹配");
+    fireEvent.keyDown(search, { key: "Escape" });
+    expect(tabLabels(view.container)).toHaveLength(12);
+    fireEvent.change(search, { target: { value: "缓存" } });
+    expect(view.getByText("清理缓存")).toBeTruthy();
+    fireEvent.change(search, { target: { value: "Discogs  曲风" } });
+    expect(view.getByText("曲风识别")).toBeTruthy();
+    fireEvent.keyDown(search, { key: "Enter", isComposing: true });
+    expect(navigate).not.toHaveBeenCalled();
+    fireEvent.keyDown(search, { key: "Enter" });
+    expect(navigate).toHaveBeenCalledWith({ to: "/settings/$section", params: { section: "sound" }, search: { focus: "settings.sound.styleAnalysis.title" }, state: expect.any(Function) });
+    expect(tabLabels(view.container)).toHaveLength(12);
+  });
+
+  it("异步出现的设置项也能定位，切到别的分区后移除提示", async () => {
+    const view = render(<SettingsPage section="playback" focus="settings.playback.outputDevice.title" />);
+    const target = document.createElement("div");
+    target.dataset.settingTitle = "音频输出设备";
+    target.scrollIntoView = vi.fn();
+    view.getByText("播放内容").append(target);
+    await waitFor(() => expect(target.scrollIntoView).toHaveBeenCalledWith({ block: "center" }));
+    expect(target.classList.contains("bg-primary/10")).toBe(true);
+    view.rerender(<SettingsPage section="general" />);
+    expect(target.classList.contains("bg-primary/10")).toBe(false);
+  });
+
   it("页签里没有「外观」（已提为标题栏皮肤入口的一级页）", () => {
     const { container } = render(<SettingsPage section="general" />);
     const labels = tabLabels(container);

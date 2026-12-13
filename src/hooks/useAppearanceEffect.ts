@@ -60,6 +60,11 @@ export function useAppearanceEffect(): void {
     followCoverColor,
     customColor,
     bgImage,
+    cardStyle,
+    accentStyle,
+    coverRadius,
+    wallpaperOpacity,
+    customPalette,
   } = preference;
 
   // 启动时从 SQLite 读一次
@@ -88,13 +93,32 @@ export function useAppearanceEffect(): void {
       root.dataset.uiTheme = codex ? "codex" : "default";
 
       const paletteSource = activeCoverPalette ?? skin;
-      const activePrimary = isDark ? paletteSource.primaryDark : paletteSource.primaryLight;
+      const customModePalette =
+        !codex && skinId === "custom" && activeCoverPalette === null
+          ? customPalette?.[isDark ? "dark" : "light"] ?? null
+          : null;
+      const accentOverride =
+        accentStyle === "mono"
+          ? isDark ? "#f3f1ec" : "#181715"
+          : accentStyle === "crimson"
+            ? isDark ? "#d64e54" : "#c43b41"
+            : accentStyle === "brass"
+              ? isDark ? "#d4a86a" : "#9b733e"
+              : null;
+      const activePrimary = activeCoverPalette !== null
+        ? (isDark ? paletteSource.primaryDark : paletteSource.primaryLight)
+        : accentOverride ?? customModePalette?.accent ??
+          (isDark ? paletteSource.primaryDark : paletteSource.primaryLight);
       const activeBg = codex
         ? "var(--codex-background)"
-        : isDark ? paletteSource.bgDark : paletteSource.bgLight;
+        : activeCoverPalette !== null
+          ? isDark ? paletteSource.bgDark : paletteSource.bgLight
+          : customModePalette?.background ?? (isDark ? paletteSource.bgDark : paletteSource.bgLight);
       const activeSidebar = codex
         ? "var(--codex-sidebar)"
-        : isDark ? paletteSource.sidebarDark : paletteSource.sidebarLight;
+        : activeCoverPalette !== null
+          ? isDark ? paletteSource.sidebarDark : paletteSource.sidebarLight
+          : customModePalette?.surface ?? (isDark ? paletteSource.sidebarDark : paletteSource.sidebarLight);
       const primary = codex ? "var(--foreground)" : activePrimary;
       if (activeCoverPalette !== null) {
         root.style.setProperty("--cover-primary", activePrimary);
@@ -109,10 +133,31 @@ export function useAppearanceEffect(): void {
       // 否则内联样式会盖过 :root[data-ui-theme="codex"] 里的定义。
       const surfaces = codex
         ? null
-        : surfaceTokens(activeBg, activeSidebar, isDark);
+        : surfaceTokens(
+            activeBg,
+            activeSidebar,
+            isDark,
+            customModePalette
+              ? {
+                  "--card": customModePalette.surface,
+                  "--popover": customModePalette.surface,
+                  "--border": customModePalette.border,
+                  "--input": customModePalette.border,
+                }
+              : undefined,
+          );
       for (const key of SURFACE_TOKEN_KEYS) {
         if (surfaces) root.style.setProperty(key, surfaces[key]);
         else root.style.removeProperty(key);
+      }
+      for (const key of ["--foreground", "--card-foreground", "--popover-foreground", "--secondary-foreground", "--accent-foreground", "--sidebar-foreground"]) {
+        if (customModePalette) root.style.setProperty(key, customModePalette.text);
+        else root.style.removeProperty(key);
+      }
+      if (customModePalette) {
+        root.style.setProperty("--muted-foreground", customModePalette.textMuted);
+      } else {
+        root.style.removeProperty("--muted-foreground");
       }
       root.style.setProperty("--sidebar-base", activeSidebar);
       root.style.setProperty("--sidebar", activeSidebar);
@@ -161,7 +206,7 @@ export function useAppearanceEffect(): void {
     apply();
     mq.addEventListener("change", apply);
     return () => mq.removeEventListener("change", apply);
-  }, [uiTheme, mode, skinId, followCoverColor, customColor, bgImage, coverPalette]);
+  }, [uiTheme, mode, skinId, followCoverColor, customColor, bgImage, cardStyle, accentStyle, customPalette, coverPalette]);
 
   // 背景图片
   useEffect(() => {
@@ -230,5 +275,8 @@ export function useAppearanceEffect(): void {
   useEffect(() => {
     document.documentElement.dataset.skin = skinId;
     document.documentElement.dataset.followCover = uiTheme !== "codex" && followCoverColor ? "1" : "0";
-  }, [uiTheme, skinId, followCoverColor]);
+    document.documentElement.dataset.cardStyle = cardStyle;
+    document.documentElement.dataset.coverRadius = coverRadius;
+    document.documentElement.dataset.wallpaperOpacity = wallpaperOpacity;
+  }, [uiTheme, skinId, followCoverColor, cardStyle, coverRadius, wallpaperOpacity]);
 }

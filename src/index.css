@@ -855,3 +855,15 @@ html.qt-window-hidden *::after {
     --input: #8a8a8a;
   }
 }
+
+:root[data-ui-theme="default"][data-card-style="flat"] [data-surface-card] {
+  border-color: transparent;
+}
+
+:root[data-cover-radius="sharp"] [data-cover-art] {
+  border-radius: 4px;
+}
+
+:root[data-cover-radius="soft"] [data-cover-art] {
+  border-radius: 12px;
+}

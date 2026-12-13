@@ -1,4 +1,5 @@
 import { useRef, useState, useSyncExternalStore } from "react";
+import { RotateCcw } from "lucide-react";
 import { SKINS } from "@/lib/skins";
 import {
   clearStoredCustomFontData,
@@ -20,8 +21,20 @@ import {
 import { useAppearanceStore } from "@/stores/appearance";
 import { SettingRow, Switch, modeOptions } from "../controls";
 import { Button, buttonClass, CONTROL_TRACK, Segmented } from "@/components/ui";
-import type { AppearancePreference, FontStyleId } from "@/types";
-import { useT } from "@/lib/i18n";
+import { DEFAULT_APPEARANCE, type AppearancePreference, type FontStyleId } from "@/types";
+import { useT, type BaseMessageKey } from "@/lib/i18n";
+import { HomeLayoutSetting } from "./HomeLayoutSetting";
+import { AppearanceSkinDetails } from "./AppearanceSkinDetails";
+import { createCustomPalette } from "@/lib/skins";
+
+const SKIN_NAME_KEYS: Partial<Record<string, BaseMessageKey>> = {
+  obsidian: "appearance.skin.obsidian",
+  brass: "appearance.skin.brass",
+  celadon: "appearance.skin.celadon",
+  slate: "appearance.skin.slate",
+  aurora: "appearance.skin.aurora",
+  blossom: "appearance.skin.blossom",
+};
 
 export function AppearanceSection(): React.JSX.Element {
   const tr = useT();
@@ -46,6 +59,22 @@ export function AppearanceSection(): React.JSX.Element {
   const hasCustomFont = preference.customFontName.trim().length > 0;
   const builtinFontStyles = FONT_STYLES.filter((preset) => preset.id !== "custom");
   const customFontActive = activeFontStyle === "custom";
+  const customAccent = preference.skinId === "custom"
+    ? preference.customPalette?.light.accent ?? preference.customColor
+    : preference.customColor;
+
+  const handleCustomAccentChange = (customColor: string): void => {
+    const base = preference.customPalette ?? createCustomPalette(preference.skinId, preference.customColor);
+    void update({
+      skinId: "custom",
+      customColor,
+      accentStyle: "skin",
+      customPalette: {
+        light: { ...base.light, accent: customColor },
+        dark: { ...base.dark, accent: customColor },
+      },
+    });
+  };
 
   const handleSelectFontStyle = async (style: FontStyleId): Promise<void> => {
     if (style !== "custom") {
@@ -141,6 +170,25 @@ export function AppearanceSection(): React.JSX.Element {
     reader.readAsDataURL(file);
   };
 
+  const handleRestoreDefaults = async (): Promise<void> => {
+    setFontError(null);
+    setBgError(null);
+    setFontBusy(true);
+    unloadCustomFontFace();
+
+    try {
+      const savePromise = update({ ...DEFAULT_APPEARANCE, customPalette: undefined });
+      try {
+        await clearStoredCustomFontData();
+      } catch {
+        setFontError(tr("appearance.fontDataClearFailed"));
+      }
+      await savePromise;
+    } finally {
+      setFontBusy(false);
+    }
+  };
+
   return (
     <div className="max-w-4xl">
       {/* 写库失败必须看得见：以前是「界面已生效、重启却回滚」而用户无从察觉（P2-8）。
@@ -180,6 +228,8 @@ export function AppearanceSection(): React.JSX.Element {
           onChange={(mode) => void update({ mode })}
         />
       </SettingRow>
+
+      <HomeLayoutSetting />
 
       <SettingRow
         title={tr("appearance.fontScale")}
@@ -385,38 +435,40 @@ export function AppearanceSection(): React.JSX.Element {
                     className="h-7 w-1.5 rounded-full"
                     style={{ backgroundColor: skin.sidebarLight }}
                   />
-                  <span>{skin.name}</span>
+                  <span>{SKIN_NAME_KEYS[skin.id] ? tr(SKIN_NAME_KEYS[skin.id]!) : skin.name}</span>
                 </Button>
               );
             })}
 
-            <div
-              className={buttonClass({
-                variant: "choice",
-                selected: preference.skinId === "custom" && !codex,
-                className: `h-auto gap-2 p-2 pr-3 ${skinsDisabled ? "opacity-50" : ""}`,
-              })}
-            >
-              <label className={`relative ${skinsDisabled ? "cursor-not-allowed" : "cursor-pointer"}`}>
+            <div className="relative">
+              <Button
+                variant="choice"
+                selected={preference.skinId === "custom" && !codex}
+                disabled={skinsDisabled}
+                onClick={() => void update({ skinId: "custom", accentStyle: "skin" })}
+                className="h-auto gap-2 p-2 pr-3"
+              >
+                <div
+                  className="h-7 w-7 rounded-lg"
+                  style={{ backgroundColor: customAccent }}
+                />
+                <span className="text-xs font-medium">{tr("appearance.custom")}</span>
+              </Button>
+              <label className={`absolute left-2 top-2 h-7 w-7 ${skinsDisabled ? "cursor-not-allowed" : "cursor-pointer"}`}>
                 <input
                   type="color"
                   disabled={skinsDisabled}
-                  value={preference.customColor}
-                  onChange={(e) =>
-                    void update({ skinId: "custom", customColor: e.target.value })
-                  }
+                  value={customAccent}
+                  onChange={(e) => handleCustomAccentChange(e.target.value)}
                   className="absolute inset-0 h-full w-full cursor-pointer opacity-0 disabled:cursor-not-allowed"
                   aria-label={tr("appearance.customColor")}
                 />
-                <div
-                  className="h-7 w-7 rounded-lg"
-                  style={{ backgroundColor: preference.customColor }}
-                />
               </label>
-              <span className="text-xs font-medium">{tr("appearance.custom")}</span>
             </div>
           </div>
         </div>
+
+        <AppearanceSkinDetails />
 
         <div className="border-t border-border py-4">
           <div className="flex items-center justify-between">
@@ -468,6 +520,20 @@ export function AppearanceSection(): React.JSX.Element {
           )}
         </div>
       </fieldset>
+
+      <SettingRow
+        title={tr("appearance.restoreDefaults")}
+        description={tr("appearance.restoreDefaultsHint")}
+      >
+        <Button
+          variant="outline"
+          icon={<RotateCcw className="size-4" />}
+          loading={fontBusy}
+          onClick={() => void handleRestoreDefaults()}
+        >
+          {tr("common.restoreDefault")}
+        </Button>
+      </SettingRow>
     </div>
   );
 }
