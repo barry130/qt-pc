@@ -195,7 +195,7 @@ describe("首页发现音乐卡片", () => {
     expect(screen.queryByText(song.title)).toBeNull();
   });
 
-  it("全部入口允许直接打开未固定的功能，置顶、隐藏和恢复默认互不影响导航", () => {
+  it("全部入口可以直接打开隐藏的功能，上下排序和恢复默认不会触发导航", () => {
     render(<Shortcuts />);
     const open = () => {
       fireEvent.click(screen.getByRole("button", { name: "全部入口" }));
@@ -208,16 +208,38 @@ describe("首页发现音乐卡片", () => {
       expect(screen.queryByRole("dialog")).toBeNull();
     }
     const dialog = open();
-    fireEvent.click(dialog.getByRole("button", { name: "置顶排行榜" }));
-    fireEvent.click(dialog.getByRole("switch", { name: "我的收藏" }));
+    expect(dialog.queryByText(/置顶/)).toBeNull();
+    expect(dialog.getByRole("button", { name: "上移我的收藏" }).hasAttribute("disabled")).toBe(true);
+    expect(dialog.getByRole("button", { name: "下移听歌识曲" }).hasAttribute("disabled")).toBe(true);
+    fireEvent.click(dialog.getByRole("button", { name: "上移本地音乐" }));
+    fireEvent.click(dialog.getByRole("button", { name: "下移我的收藏" }));
+    expect(dialog.getByRole("button", { name: "上移本地音乐" }).hasAttribute("disabled")).toBe(true);
+    fireEvent.click(dialog.getByRole("switch", { name: "最近播放" }));
     fireEvent.click(dialog.getByRole("button", { name: "完成" }));
-    expect(screen.getAllByRole("article")[0].getAttribute("aria-label")).toBe("排行榜");
-    expect(screen.queryByRole("article", { name: "我的收藏" })).toBeNull();
+    expect(screen.getAllByRole("article")[0].getAttribute("aria-label")).toBe("本地音乐");
+    expect(screen.queryByRole("article", { name: "最近播放" })).toBeNull();
+    fireEvent.click(open().getByRole("switch", { name: "最近播放" }));
+    fireEvent.click(screen.getByRole("button", { name: "完成" }));
+    expect(screen.getAllByRole("article").slice(0, 3).map((card) => card.getAttribute("aria-label")))
+      .toEqual(["本地音乐", "最近播放", "我的收藏"]);
     fireEvent.click(open().getByRole("button", { name: "恢复默认" }));
     fireEvent.click(screen.getByRole("button", { name: "完成" }));
     expect(screen.getAllByRole("article")[0].getAttribute("aria-label")).toBe("我的收藏");
-    expect(screen.queryByRole("article", { name: "排行榜" })).toBeNull();
     expect(navigation.navigate).toHaveBeenCalledTimes(4);
+  });
+
+  it("沿用旧版入口顺序，隐藏的入口排序后重新加载仍保留位置和开关状态", async () => {
+    localStorage.setItem("quietmusic.list-preferences.v1", JSON.stringify({ shortcuts: ["charts", "local"] }));
+    vi.resetModules();
+    const previous = await import("@/stores/listPreferences");
+    expect(previous.useListPreferences.getState().shortcutOrder.slice(0, 3)).toEqual(["charts", "local", "favorites"]);
+    previous.moveHomeShortcut("favorites", "local");
+    vi.resetModules();
+    const restored = await import("@/stores/listPreferences");
+    expect(restored.useListPreferences.getState().shortcuts).toEqual(["charts", "local"]);
+    expect(restored.useListPreferences.getState().shortcutOrder.slice(0, 3)).toEqual(["charts", "favorites", "local"]);
+    restored.setHomeShortcut("favorites", "show");
+    expect(restored.useListPreferences.getState().shortcuts).toEqual(["charts", "favorites", "local"]);
   });
 
   it("当前音源不支持的入口隐藏，FM 和广播仍然可用", () => {
@@ -234,7 +256,15 @@ describe("首页发现音乐卡片", () => {
     expect(screen.getByRole("button", { name: "开始收听私人 FM" })).toBeTruthy();
     expect(screen.getByRole("article", { name: "网络广播" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "全部入口" }));
-    expect(within(screen.getByRole("dialog")).queryByRole("button", { name: /每日新歌|歌单广场|排行榜/ })).toBeNull();
+    const dialog = within(screen.getByRole("dialog"));
+    expect(dialog.queryByRole("button", { name: /每日新歌|歌单广场|排行榜/ })).toBeNull();
+    fireEvent.click(dialog.getByRole("button", { name: "上移听歌识曲" }));
+    expect(useListPreferences.getState().shortcutOrder.slice(-5)).toEqual(["recognition", "latest", "playlists", "charts", "podcast"]);
+    expect(screen.queryByRole("article", { name: "听歌识曲" })).toBeNull();
+    fireEvent.click(dialog.getByRole("switch", { name: "听歌识曲" }));
+    fireEvent.click(dialog.getByRole("button", { name: "完成" }));
+    expect(screen.getAllByRole("article").slice(-2).map((card) => card.getAttribute("aria-label")))
+      .toEqual(["听歌识曲", "播客"]);
   });
 
   it("开始 FM 时防止重复点击，未完成的准备过程仍然可以取消", async () => {

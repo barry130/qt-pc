@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import {
-  Antenna, CalendarDays, Clock, Disc3, FileMusic, Flame, Heart, LayoutGrid, Mic, Pin, Podcast, Radio, Sparkles,
+  Antenna, ArrowDown, ArrowUp, CalendarDays, Clock, Disc3, FileMusic, Flame, Heart, LayoutGrid, Mic, Podcast, Radio, Sparkles,
 } from "lucide-react";
-import { Button, Modal, PageHeader, Switch } from "@/components/ui";
+import { Button, IconButton, Modal, PageHeader, Switch } from "@/components/ui";
 import { useKeepAliveActive } from "@/components/layout/keepAliveActive";
 import { useFavoritePlaylistCover } from "@/hooks/useFavoritePlaylistCover";
 import { useT } from "@/lib/i18n";
@@ -11,7 +11,7 @@ import { cn } from "@/lib/utils";
 import { listHistory } from "@/services/ipc";
 import { useAppearanceStore } from "@/stores/appearance";
 import {
-  homeShortcutIds, resetHomeShortcuts, setHomeShortcut, useListPreferences, type HomeShortcut,
+  moveHomeShortcut, resetHomeShortcuts, setHomeShortcut, useListPreferences, type HomeShortcut,
 } from "@/stores/listPreferences";
 import type { Chart, Playlist, Track } from "@/types";
 import { DiscoveryCard, type DiscoveryLayout } from "./DiscoveryCard";
@@ -51,12 +51,12 @@ function AllShortcuts({ available }: { available: HomeShortcut[] }): React.JSX.E
           <Button variant="primary" onClick={close}>{translate("discovery.done")}</Button>
         </>}>
         <div className="divide-y divide-border/60">
-          {available.map((id) => {
+          {available.map((id, index) => {
             const entry = entries[id];
             const label = translate(entry.title);
             const visible = shortcuts.includes(id);
             return (
-              <div key={id} className="flex items-center gap-3 py-2">
+              <div key={id} className="flex items-center gap-2 py-2">
                 <Button variant="ghost" className="min-w-0 flex-1 shrink justify-start px-1 text-sm text-foreground"
                   icon={<entry.icon className="size-4 shrink-0 text-muted-foreground" />} onClick={() => {
                     close();
@@ -64,14 +64,14 @@ function AllShortcuts({ available }: { available: HomeShortcut[] }): React.JSX.E
                   }}>
                   <span className="truncate">{label}</span>
                 </Button>
-                {shortcuts[0] === id ? (
-                  <span className="px-2 text-xs text-primary">{translate("discovery.pinned")}</span>
-                ) : (
-                  <Button variant="ghost" icon={<Pin className="size-3.5" />} aria-label={translate("discovery.pinTitle", { title: label })}
-                    onClick={() => setHomeShortcut(id, "pin")}>
-                    {translate("discovery.pin")}
-                  </Button>
-                )}
+                <IconButton size="lg" label={translate("discovery.moveUp", { title: label })}
+                  disabled={index === 0} onClick={() => moveHomeShortcut(id, available[index - 1])}>
+                  <ArrowUp />
+                </IconButton>
+                <IconButton size="lg" label={translate("discovery.moveDown", { title: label })}
+                  disabled={index === available.length - 1} onClick={() => moveHomeShortcut(id, available[index + 1])}>
+                  <ArrowDown />
+                </IconButton>
                 <Switch label={label} checked={visible} onToggle={() => setHomeShortcut(id, visible ? "hide" : "show")} />
               </div>
             );
@@ -109,6 +109,7 @@ export function DiscoveryShortcuts(props: {
   const active = useKeepAliveActive();
   const codex = useAppearanceStore((store) => store.preference.uiTheme === "codex");
   const shortcuts = useListPreferences((prefs) => prefs.shortcuts);
+  const shortcutOrder = useListPreferences((prefs) => prefs.shortcutOrder);
   const supported = (id: HomeShortcut) => {
     if (id === "latest") return props.showLatest;
     if (id === "playlists") return props.showPlaylists;
@@ -116,7 +117,7 @@ export function DiscoveryShortcuts(props: {
     return true;
   };
   const visible = shortcuts.filter(supported);
-  const available = [...visible, ...homeShortcutIds.filter((id) => supported(id) && !shortcuts.includes(id))];
+  const available = shortcutOrder.filter(supported);
   const favoriteCover = useFavoritePlaylistCover(visible.includes("favorites"));
   const recent = useRecentTrack(active && visible.includes("history"));
   const covers: Partial<Record<HomeShortcut, string | null>> = {

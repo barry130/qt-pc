@@ -16,6 +16,7 @@ interface Preferences {
   hideGuide: boolean;
   order: HomeSection[];
   hidden: HomeSection[];
+  shortcutOrder: HomeShortcut[];
   shortcuts: HomeShortcut[];
 }
 const key = ["quietmusic", "list-preferences", "v1"].join(".");
@@ -29,18 +30,23 @@ function readShortcuts(saved: unknown): HomeShortcut[] {
 function read(): Preferences {
   const defaults: Preferences = {
     density: "standard", doubleClick: false, hideGuide: false,
-    order: homeSectionIds, hidden: [], shortcuts: [...defaultShortcuts],
+    order: homeSectionIds, hidden: [], shortcutOrder: [...homeShortcutIds], shortcuts: [...defaultShortcuts],
   };
   try {
     const value = JSON.parse(localStorage.getItem(key) ?? "{}") as Partial<Preferences>;
     const order = Array.isArray(value.order) ? value.order.filter((section) => homeSectionIds.includes(section)) : [];
+    const shortcuts = readShortcuts(value.shortcuts);
+    // 旧版只保存已显示的入口，沿用它们的顺序，再补齐隐藏的入口。
+    const savedOrder = Array.isArray(value.shortcutOrder) ? readShortcuts(value.shortcutOrder) : shortcuts;
+    const shortcutOrder = [...new Set([...savedOrder, ...homeShortcutIds])];
     return {
       density: value.density === "compact" || value.density === "comfortable" ? value.density : "standard",
       doubleClick: value.doubleClick === true,
       hideGuide: value.hideGuide === true,
       order: [...new Set([...order, ...homeSectionIds])],
       hidden: homeSectionIds.filter((section) => Array.isArray(value.hidden) && value.hidden.includes(section)),
-      shortcuts: readShortcuts(value.shortcuts),
+      shortcutOrder,
+      shortcuts: shortcutOrder.filter((id) => shortcuts.includes(id)),
     };
   } catch { return defaults; }
 }
@@ -49,16 +55,25 @@ useListPreferences.subscribe((prefs) => {
   try { localStorage.setItem(key, JSON.stringify(prefs)); } catch { return; }
 });
 
-export function setHomeShortcut(id: HomeShortcut, action: "show" | "hide" | "pin"): void {
-  useListPreferences.setState(({ shortcuts }) => {
-    const others = shortcuts.filter((item) => item !== id);
-    if (action === "pin") return { shortcuts: [id, ...others] };
-    return { shortcuts: action === "show" ? [...others, id] : others };
+export function setHomeShortcut(id: HomeShortcut, action: "show" | "hide"): void {
+  useListPreferences.setState(({ shortcuts, shortcutOrder }) => ({
+    shortcuts: shortcutOrder.filter((item) => item === id ? action === "show" : shortcuts.includes(item)),
+  }));
+}
+
+export function moveHomeShortcut(id: HomeShortcut, neighbor: HomeShortcut): void {
+  useListPreferences.setState(({ shortcuts, shortcutOrder }) => {
+    // 只交换当前列表中的两个入口，保留其他音源专属入口的位置。
+    const next = [...shortcutOrder];
+    const from = next.indexOf(id);
+    const to = next.indexOf(neighbor);
+    [next[from], next[to]] = [neighbor, id];
+    return { shortcutOrder: next, shortcuts: next.filter((item) => shortcuts.includes(item)) };
   });
 }
 
 export function resetHomeShortcuts(): void {
-  useListPreferences.setState({ shortcuts: [...defaultShortcuts] });
+  useListPreferences.setState({ shortcutOrder: [...homeShortcutIds], shortcuts: [...defaultShortcuts] });
 }
 
 export function playOnClick(detail: number) {
