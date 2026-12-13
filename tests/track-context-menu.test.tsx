@@ -201,4 +201,20 @@ describe("列表行右键菜单", () => {
     const menu = openMenu("歌1");
     expect(within(menu).queryByText("识别曲风")).toBeNull();
   });
+
+  it("推荐理由显示在第二行歌手与专辑后面", () => {
+    render(
+      <TrackList
+        tracks={[track("1")]}
+        reasonOf={() => "契合你的听歌品味"}
+      />,
+    );
+    const singerButton = screen.getByRole("button", { name: "查看歌手：周杰伦" });
+    const albumButton = screen.getByRole("button", { name: "查看专辑：叶惠美" });
+    const reasonNode = screen.getByText("契合你的听歌品味");
+    expect(reasonNode.tagName).toBe("SPAN");
+    expect(reasonNode.parentElement).toBe(singerButton.parentElement);
+    expect(reasonNode.parentElement).toBe(albumButton.parentElement);
+    expect(reasonNode.parentElement?.textContent).toBe("周杰伦·叶惠美·契合你的听歌品味");
+  });
 });

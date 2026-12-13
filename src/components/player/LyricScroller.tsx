@@ -300,6 +300,7 @@ export function LyricScroller(props: {
     <div className="relative h-full">
       <div
         ref={containerRef}
+        data-lyric-scroll
         data-testid="lyric-scroller"
         className={cn(
           "relative h-full overflow-y-auto px-8 before:block before:h-1/2 after:block after:h-1/2 [mask-image:linear-gradient(to_bottom,transparent,black_12%,black_88%,transparent)]",

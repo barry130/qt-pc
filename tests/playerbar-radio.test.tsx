@@ -38,9 +38,8 @@ beforeEach(() => {
   cleanup();
   vi.clearAllMocks();
   usePlayerStore.setState({ queueOpen: false });
-  // 默认展示集不含「播放队列」（见 lib/player-bar.ts），用例里显式打开它
   usePlayerBarStore.setState({
-    visible: [...PLAYER_BAR_DEFAULT_VISIBLE, "queue"],
+    visible: PLAYER_BAR_DEFAULT_VISIBLE,
     loaded: true,
   });
   useRadioStore.setState({ active: false, queueClaimed: false });

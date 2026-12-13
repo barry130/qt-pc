@@ -3,7 +3,7 @@ import { ListPlus } from "lucide-react";
 import type { Track } from "@/types";
 import * as ipc from "@/services/ipc";
 import { useT } from "@/lib/i18n";
-import { errMsg } from "@/lib/utils";
+import { cn, errMsg } from "@/lib/utils";
 import { toastError, toastSuccess } from "@/stores/toast";
 import { IconButton, Spinner } from "@/components/ui";
 
@@ -17,6 +17,8 @@ import { IconButton, Spinner } from "@/components/ui";
 export function AddAllToQueueButton(props: {
   tracks: Track[];
   disabled?: boolean;
+  filtered?: boolean;
+  className?: string;
 }): React.JSX.Element {
   const { tracks, disabled = false } = props;
   const tr = useT();
@@ -37,12 +39,14 @@ export function AddAllToQueueButton(props: {
 
   return (
     <IconButton
-      label={busy ? tr("queueAction.addingAll") : tr("queueAction.addAll")}
+      label={busy ? tr("queueAction.addingAll") : props.filtered
+        ? tr("queueAction.addFiltered", { count: tracks.length })
+        : tr("queueAction.addAll")}
       variant="outline"
       size="lg"
       hover="secondary"
       disabled={disabled || busy || tracks.length === 0}
-      className="h-9 w-9 rounded-lg"
+      className={cn("h-9 w-9 rounded-lg", props.className)}
       onClick={() => void addAll()}
     >
       {busy ? <Spinner size="sm" /> : <ListPlus className="h-4 w-4" />}

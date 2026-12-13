@@ -52,23 +52,18 @@ export function MiniPlayer(): React.JSX.Element {
   useCoverColor();
   const track = usePlayerStore((s) => s.state?.track ?? null);
   const status = usePlayerStore((s) => s.state?.status ?? "stopped");
-  const durationMs = usePlayerStore((s) => s.durationMs);
   const queue = usePlayerStore((s) => s.queue);
   const queueIndex = usePlayerStore((s) => s.queueIndex);
   const toggle = usePlayerStore((s) => s.toggle);
   const nextTrack = usePlayerStore((s) => s.nextTrack);
   const prevTrack = usePlayerStore((s) => s.prevTrack);
-  const seekTo = usePlayerStore((s) => s.seekTo);
   const playAt = usePlayerStore((s) => s.playAt);
-  const position = useInterpolatedPosition();
   const [queueOpen, setQueueOpen] = useState(false);
 
   const playing = status === "playing";
   const loading = status === "loading" || status === "buffering";
   // 在播封面：内嵌优先、在线兜底（本地优先命中时播的是磁盘文件）
   const cover = useNowPlayingCover();
-  const ratio =
-    durationMs > 0 ? Math.min(1, Math.max(0, position / durationMs)) : 0;
 
   // 队列展开/收起时改窗口高度（逻辑像素：与建窗时的 inner_size 同一单位）
   useEffect(() => {
@@ -106,18 +101,6 @@ export function MiniPlayer(): React.JSX.Element {
       });
   }, []);
 
-  const seekByClick = useCallback(
-    (e: ReactPointerEvent<HTMLDivElement>): void => {
-      e.stopPropagation();
-      if (durationMs <= 0) return;
-      const rect = e.currentTarget.getBoundingClientRect();
-      if (rect.width <= 0) return;
-      const p = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
-      void seekTo(Math.round(p * durationMs)).catch(() => {});
-    },
-    [durationMs, seekTo],
-  );
-
   const back = useCallback((): void => {
     // Rust 侧收起迷你窗并唤回主窗
     void toggleMiniPlayer().catch((err: unknown) => {
@@ -143,7 +126,7 @@ export function MiniPlayer(): React.JSX.Element {
         onPointerDown={startDrag}
         className="flex h-[92px] shrink-0 cursor-default items-center gap-3 px-3"
       >
-        <div className="h-14 w-14 shrink-0 overflow-hidden rounded-lg bg-secondary/60">
+        <div data-cover-art className="h-14 w-14 shrink-0 overflow-hidden rounded-lg bg-secondary/60">
           {cover ? (
             <img src={cover} alt="" className="h-full w-full object-cover" />
           ) : (
@@ -160,20 +143,7 @@ export function MiniPlayer(): React.JSX.Element {
           <div className="truncate text-xs text-muted-foreground" title={track?.singer ?? ""}>
             {track?.singer ?? "—"}
           </div>
-          <div
-            onPointerDown={seekByClick}
-            className="group mt-1.5 flex h-3 cursor-pointer items-center gap-2"
-          >
-            <div className="h-1 flex-1 overflow-hidden rounded-full bg-secondary">
-              <div
-                className="h-full rounded-full bg-primary transition-[width] duration-fast"
-                style={{ width: `${ratio * 100}%` }}
-              />
-            </div>
-            <span className="shrink-0 text-3xs tabular-nums text-muted-foreground">
-              {formatTime(position)} / {formatTime(durationMs)}
-            </span>
-          </div>
+          <MiniProgress />
         </div>
 
         <div className="flex shrink-0 items-center gap-0.5" onPointerDown={stop}>
@@ -233,10 +203,59 @@ export function MiniPlayer(): React.JSX.Element {
   );
 }
 
-/**
- * 迷你窗队列行。memo + 稳定 onPlayAt：迷你窗的进度条跟 position 每 ~100ms
- * 重渲染一次，队列行只在「换歌（track 变）/ 播放行切换（current 变）」时重画。
- */
+function MiniProgress(): React.JSX.Element {
+  const position = useInterpolatedPosition();
+  const duration = usePlayerStore((store) => store.durationMs);
+  const canSeek = usePlayerStore((store) => store.state?.cast?.capabilities.seek !== false) && duration > 0;
+  const seekTo = usePlayerStore((store) => store.seekTo);
+  const ratio = duration > 0 ? Math.min(1, Math.max(0, position / duration)) : 0;
+  const time = `${formatTime(position)} / ${formatTime(duration)}`;
+
+  const seek = (target: number): void => {
+    if (canSeek) void seekTo(Math.round(Math.min(duration, Math.max(0, target)))).catch(() => {});
+  };
+
+  return (
+    <div className="mt-1.5 flex h-3 items-center gap-2" onPointerDown={(event) => event.stopPropagation()}>
+      <div
+        role="slider"
+        aria-label="播放进度"
+        aria-disabled={!canSeek}
+        aria-valuemin={0}
+        aria-valuemax={duration}
+        aria-valuenow={Math.round(ratio * duration)}
+        aria-valuetext={time}
+        tabIndex={canSeek ? 0 : -1}
+        className={cn("flex h-full min-w-0 flex-1 items-center", canSeek && "cursor-pointer")}
+        onPointerDown={(event) => {
+          if (!canSeek || event.button !== 0) return;
+          const rect = event.currentTarget.getBoundingClientRect();
+          if (rect.width > 0) seek(((event.clientX - rect.left) / rect.width) * duration);
+        }}
+        onKeyDown={(event) => {
+          if (!canSeek) return;
+          const targets: Record<string, number> = {
+            Home: 0, End: duration, ArrowLeft: position - 5000, ArrowRight: position + 5000,
+            ArrowDown: position - 5000, ArrowUp: position + 5000,
+          };
+          if (!Object.hasOwn(targets, event.key)) return;
+          event.preventDefault();
+          event.stopPropagation();
+          seek(targets[event.key]);
+        }}
+      >
+        <div className="h-1 w-full overflow-hidden rounded-full bg-secondary">
+          <div
+            className="h-full rounded-full bg-primary transition-[width] duration-fast"
+            style={{ width: `${ratio * 100}%` }}
+          />
+        </div>
+      </div>
+      <span className="shrink-0 text-3xs tabular-nums text-muted-foreground">{time}</span>
+    </div>
+  );
+}
+
 const MiniQueueRow = memo(function MiniQueueRow(props: {
   track: Track;
   index: number;

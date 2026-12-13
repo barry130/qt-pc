@@ -31,6 +31,7 @@ import { trackSelectionKey } from "@/lib/track-selection";
 import { CollectButton as PlayerCollectButton } from "@/components/player/CollectButton";
 import { CollectButton as RowCollectButton } from "@/components/mine/CollectButton";
 import * as choices from "@/lib/collect-choice";
+import { useAuthStore } from "@/stores/auth";
 
 const song = (platform: string, id = "1", title = "稻香"): Track => ({
   platform, id, title, singer: "周杰伦", album: "魔杰座", duration: 220, picUrl: "",
@@ -41,6 +42,29 @@ let playlists: Map<string, Track[]>, session: number;
 function summary(pid: string): MyPlaylistSummary {
   return { id: pid, pid, name: pid === "p1" ? "回归歌单" : pid === "p2" ? "其他歌单" : "新歌单", platform: "local", picUrl: "", trackCount: playlists.get(pid)?.length ?? 0, createdAt: 0, updatedAt: 0, isLocal: true };
 }
+
+it("快捷收藏按账号隔离，取消快捷收藏不影响其他歌单", async () => {
+  const original = useAuthStore.getState();
+  useAuthStore.setState({ session: { expiresAt: Date.now() + 900000, persistence: "memory-only" }, profile: { id: "quick-account" } });
+  const ui = render(<RowCollectButton track={a} favorited />);
+  try {
+    const button = ui.getByRole("button", { name: "已收藏，点击管理收藏" });
+    fireEvent.click(button);
+    fireEvent.click(await ui.findByRole("button", { name: "设为快捷歌单「回归歌单」" }));
+    fireEvent.click(button);
+    fireEvent.click(button);
+    await waitFor(() => expect(io.remove).toHaveBeenCalledExactlyOnceWith("p1", [a], 7));
+    expect(playlists.get("p2")).toEqual([a]);
+    await waitFor(() => expect(button.getAttribute("aria-expanded")).toBe("false"));
+    act(() => useAuthStore.setState({ session: { expiresAt: Date.now() + 100000, persistence: "memory-only" }, profile: { id: "other-account" } }));
+    fireEvent.click(button);
+    expect(await ui.findByRole("button", { name: "设为快捷歌单「回归歌单」" })).toBeTruthy();
+    expect(io.add).not.toHaveBeenCalled();
+  } finally {
+    ui.unmount();
+    useAuthStore.setState(original);
+  }
+});
 beforeEach(() => {
   vi.clearAllMocks();
   session = 7;

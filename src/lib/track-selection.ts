@@ -44,17 +44,29 @@ export function retainTrackSelection(
   selected: Set<string>,
   keyOf: TrackSelectionKey = trackSelectionKey,
 ): Set<string> {
+  if (selected.size === 0) return selected;
   const visible = new Set(tracks.map(keyOf));
   const next = new Set([...selected].filter((key) => visible.has(key)));
   return next.size === selected.size ? selected : next;
 }
 
+const searchTexts = new WeakMap<Track, string>();
+
+function searchableText(track: Track): string {
+  const cached = searchTexts.get(track);
+  if (cached !== undefined) return cached;
+  const filename = track.platform === "local" ? track.id.slice(Math.max(track.id.lastIndexOf("/"), track.id.lastIndexOf("\\")) + 1) : "";
+  const text = `${track.title}\n${track.singer}\n${track.album}\n${filename}`.toLocaleLowerCase();
+  searchTexts.set(track, text);
+  return text;
+}
+
 /** 标题 / 歌手 / 专辑的本地检索，空白与大小写不影响匹配。 */
-export function filterTracks(tracks: Track[], query: string): Track[] {
+export function filterTracks(tracks: Track[], query: string, aliases?: WeakMap<Track, string>): Track[] {
   const terms = query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
   if (terms.length === 0) return tracks;
   return tracks.filter((track) => {
-    const text = `${track.title}\n${track.singer}\n${track.album}`.toLocaleLowerCase();
-    return terms.every((term) => text.includes(term));
+    const text = searchableText(track);
+    return terms.every((term) => text.includes(term) || aliases?.get(track)?.includes(term));
   });
 }

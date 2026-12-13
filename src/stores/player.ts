@@ -13,6 +13,14 @@ import { qualityShortLabel } from "@/lib/quality";
 import { toast } from "@/stores/toast";
 import { requestFmNext } from "@/lib/fm-navigation";
 
+let finishPreparation: (() => void) | undefined;
+
+export function cancelPreparingTrack(track: Track): void {
+  if (usePlayerStore.getState().preparingTrack !== track) return;
+  finishPreparation?.();
+  nextPlayGeneration();
+}
+
 /**
  * 播放状态 store（DESIGN §12.1）。
  * - state：Rust 全量快照（语义变化才推送），前端不持有播放真值
@@ -28,22 +36,37 @@ import { requestFmNext } from "@/lib/fm-navigation";
  * 降档回退阶梯在 `@/lib/quality-fallback`（引擎取链桥共用同一份实现，
  * 否则「点一下能放、自动播下一集就报无法播放」）。
  */
-async function preResolvePlayUrl(track: Track | undefined): Promise<void> {
-  if (!track || track.platform === "local") return;
+async function preResolvePlayUrl(track: Track | undefined, generation: number, signal?: AbortSignal): Promise<void> {
+  if (!track || track.platform === "local" || generation !== playActionSeq || signal?.aborted) return;
   // 音质按平台独立（lib/source-quality）：未配置的平台回落旧全局键/320。
   // 存量默认档可能是旧第三方档名（v11 官方清单生效时）：先归一再取链与比对
   const wanted = normalizeQualityForSource(track.platform, sourcePlayQualityOf(track.platform));
   // 同专辑已知上限时不再提示「只能提供 X」：那不是本次降档，而是这张专辑的既定
   // 事实（有声书一本几百集，逐集弹同一句提示等于噪声）。
   const known = peekQualityCeiling(track.platform, track.album);
+  const cancelled = new Promise<null>((resolve) => {
+    finishPreparation = () => resolve(null);
+  });
+  const clear = () => {
+    if (generation === playActionSeq && usePlayerStore.getState().preparingTrack === track) {
+      finishPreparation = undefined;
+      usePlayerStore.setState({ preparingTrack: null });
+    }
+  };
+  signal?.addEventListener("abort", clear, { once: true });
+  usePlayerStore.setState({ preparingTrack: track });
   try {
-    const res = await resolvePlayUrlWithFallback(track, wanted);
+    const res = await Promise.race([resolvePlayUrlWithFallback(track, wanted), cancelled]);
+    if (!res || generation !== playActionSeq || signal?.aborted) return;
     if (res.url.length > 0 && res.quality !== (res.requestedQuality ?? wanted) && known === null) {
       // 回执让用户知道「听到的是 128K 而不是请求的 320K」，不静默降档
       toast(`当前音源只能提供 ${qualityShortLabel(res.quality)}：${track.title}`);
     }
   } catch {
     // 静默：引擎侧会再问一次脚本桥（playurl_bridge）
+  } finally {
+    signal?.removeEventListener("abort", clear);
+    clear();
   }
 }
 
@@ -94,6 +117,13 @@ let playActionSeq = 0;
 // (FM must still be able to restore the original queue after a pause).
 let pauseActionSeq = 0;
 
+function nextPlayGeneration(): number {
+  const generation = ++playActionSeq;
+  finishPreparation = undefined;
+  if (usePlayerStore.getState().preparingTrack) usePlayerStore.setState({ preparingTrack: null });
+  return generation;
+}
+
 /** Capture the current playback generation before awaiting a user-requested operation. */
 export function capturePlayActionGeneration(): number { return playActionSeq; }
 export function capturePauseGeneration(): number { return pauseActionSeq; }
@@ -112,7 +142,7 @@ const preparedDependencies = new WeakMap<Promise<unknown>, PreparedRecord>();
 
 /** Register synchronously, before the caller starts its settings write. */
 export async function reservePlayAction(expectedRevision?: number): Promise<PreparedPlayAction | null> {
-  const gen = ++playActionSeq;
+  const gen = nextPlayGeneration();
   const nativeTicket = await beginPlayIntent(expectedRevision);
   if (nativeTicket === null) return null;
   if (gen !== playActionSeq) { abandonPlayIntent(nativeTicket); return null; }
@@ -149,7 +179,7 @@ export function abandonPreparedPlayAction(handle: PreparedPlayAction): void {
 
 function startPlayAction(dependency?: Promise<unknown>, expectedRevision?: number): { gen: number; intent: Promise<number | null> } {
   const record = dependency ? preparedDependencies.get(dependency) : undefined;
-  if (!record) return { gen: ++playActionSeq, intent: beginPlayIntent(expectedRevision) };
+  if (!record) return { gen: nextPlayGeneration(), intent: beginPlayIntent(expectedRevision) };
   // A pre-existing reservation cannot be retroactively claimed as conditional ownership.
   if (expectedRevision !== record.expectedRevision || record.phase !== "bound" || record.gen !== playActionSeq) {
     releasePreparedRecord(record);
@@ -206,6 +236,7 @@ export interface PlayActionResult {
 
 interface PlayerStore {
   state: PlaybackState | null;
+  preparingTrack: Track | null;
   /**
    * 高频播放进度（250ms tick 写入）。
    *
@@ -322,6 +353,7 @@ const initialSnapshot: PlaybackState = {
 
 export const usePlayerStore = create<PlayerStore>((set, get) => ({
   state: initialSnapshot,
+  preparingTrack: null,
   positionMs: 0,
   durationMs: 0,
   bufferedMs: 0,
@@ -485,7 +517,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
       if (gen !== playActionSeq) return;
       if (beforeResolve) await beforeResolve;
       if (gen !== playActionSeq) return;
-      await preResolvePlayUrl(track);
+      await preResolvePlayUrl(track, gen);
       if (gen !== playActionSeq) return;
       // 队列增删全在 Rust 引擎线程原子完成，前端只镜像 queue-changed。
       await ipc.playTrack(track, sourcePlayQualityOf(track.platform), playIntent);
@@ -515,7 +547,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
       if (!current()) return { applied: false, ticket: gen, target: null };
       if (beforeResolve) await beforeResolve;
       if (!current()) return { applied: false, ticket: gen, target: null };
-      if (pausedPositionMs === undefined) await preResolvePlayUrl(tracks[startIndex]);
+      if (pausedPositionMs === undefined) await preResolvePlayUrl(tracks[startIndex], gen, signal);
       if (!current()) return { applied: false, ticket: gen, target: null };
       const receipt = pausedPositionMs !== undefined
         ? await ipc.playQueue(tracks, startIndex, playIntent, expectedRevision, pausedPositionMs)
@@ -531,13 +563,13 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
   },
 
   playAt: async (index) => {
-    const gen = ++playActionSeq;
+    const gen = nextPlayGeneration();
     const playIntent = await beginPlayIntent();
     if (playIntent === null) return;
     try {
       if (gen !== playActionSeq) return;
       const { queue } = get();
-      await preResolvePlayUrl(queue[index]);
+      await preResolvePlayUrl(queue[index], gen);
       if (gen !== playActionSeq) return;
       await ipc.playAt(index, playIntent);
     } finally {
@@ -550,7 +582,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
       const pending = requestFmNext();
       if (pending) return pending;
     }
-    const gen = ++playActionSeq;
+    const gen = nextPlayGeneration();
     const pauseGen = pauseActionSeq;
     const playIntent = await beginPlayIntent();
     if (playIntent === null) return;
@@ -561,7 +593,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
       const { queue, queueIndex } = get();
       if (st && queue.length > 0 && queueIndex !== null && st.playMode !== "random") {
         const nextIndex = (queueIndex + 1) % queue.length;
-        await preResolvePlayUrl(queue[nextIndex]);
+        await preResolvePlayUrl(queue[nextIndex], gen);
         if (gen !== playActionSeq || pauseGen !== pauseActionSeq) return;
       }
       await ipc.next(playIntent);
@@ -571,7 +603,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
   },
 
   prevTrack: async () => {
-    const gen = ++playActionSeq;
+    const gen = nextPlayGeneration();
     const playIntent = await beginPlayIntent();
     if (playIntent === null) return;
     try {
@@ -581,7 +613,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
       // 随机模式的上一首由引擎选择，不能预解析队列前一行。
       if (st && st.playMode !== "random" && queue.length > 0 && queueIndex !== null) {
         const prevIndex = (queueIndex - 1 + queue.length) % queue.length;
-        await preResolvePlayUrl(queue[prevIndex]);
+        await preResolvePlayUrl(queue[prevIndex], gen);
         if (gen !== playActionSeq) return;
       }
       await ipc.previous(playIntent);

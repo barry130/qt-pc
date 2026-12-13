@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { Track } from "@/types";
 
 /** 每个列表实例的缓存有上限；当前列表本身超过上限时允许保留整张列表。 */
@@ -97,5 +97,6 @@ export function useTrackFlags(
   }, [tracks, version, query, keyOf]);
 
   // render 阶段就按当前 key 映射，搜索切换后的第一帧也不会闪到别行。
-  return tracks.map((track) => snapshot.version === version && snapshot.values.get(keyOf(track)) === true);
+  return useMemo(() => tracks.map((track) => snapshot.version === version && snapshot.values.get(keyOf(track)) === true),
+    [tracks, snapshot, version, keyOf]);
 }

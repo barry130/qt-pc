@@ -32,7 +32,7 @@ import type {
   MouseEvent as ReactMouseEvent,
   PointerEvent as ReactPointerEvent,
 } from "react";
-import { usePlayerStore } from "@/stores/player";
+import { cancelPreparingTrack, usePlayerStore } from "@/stores/player";
 import { radioOwnsQueue, useRadioStore } from "@/stores/radio";
 import { isPlaybackPage, playbackPage } from "@/lib/playback-page";
 import { useAuthStore, isAdmin } from "@/stores/auth";
@@ -45,7 +45,8 @@ import {
   SourceSwitchPanel,
 } from "@/components/player/SourceSwitchPanel";
 import { ShareCardPanel } from "@/components/player/ShareCardPanel";
-import { qualityOptionsFromRegistry, qualityShortLabel } from "@/lib/quality";
+import { qualityOptionsFromRegistry } from "@/lib/quality";
+import { playbackFormat } from "@/lib/audio-format";
 import { PLAYER_BAR_BUTTONS, splitPlayerBarButtons } from "@/lib/player-bar";
 import { normalizeQualityForSource, useSourceQualities } from "@/stores/sourceRegistry";
 import { usePlayerBarStore } from "@/stores/playerBar";
@@ -95,6 +96,34 @@ import { Button } from "@/components/ui/button";
  * 不会跟着重跑一遍渲染函数。频谱画布与音量控件无 props，命中率 100%。
  */
 const SpectrumBackgroundMemo = memo(SpectrumBackground);
+
+function PreparingNotice({ error }: { error?: string | null }): React.JSX.Element | null {
+  const track = usePlayerStore((store) => store.preparingTrack);
+  if (track) return <DelayedNotice key={`${track.platform}:${track.id}`} track={track} />;
+  return error ? (
+    <div className="pointer-events-none absolute bottom-full left-1/2 mb-1 max-w-[60%] -translate-x-1/2 truncate rounded-md bg-destructive/10 px-3 py-1 text-xs text-destructive shadow">
+      {error}
+    </div>
+  ) : null;
+}
+
+function DelayedNotice({ track }: { track: Track }): React.JSX.Element | null {
+  const translate = useT();
+  const [visible, setVisible] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setVisible(true), 350);
+    return () => clearTimeout(timer);
+  }, []);
+  if (!visible) return null;
+  return (
+    <div className="absolute bottom-full left-1/2 mb-1 flex max-w-[60%] -translate-x-1/2 items-center gap-2 rounded-md border bg-card px-3 py-1 text-xs text-foreground shadow">
+      <span role="status" className="truncate">{translate("tools.track.preparingTitle", { name: track.title })}{track.singer && ` · ${track.singer}`}</span>
+      <button type="button" className="shrink-0 rounded p-1 text-primary hover:underline" aria-label={translate("tools.track.cancelPreparing", { name: track.title })} onClick={() => cancelPreparingTrack(track)}>
+        {translate("common.cancel")}
+      </button>
+    </div>
+  );
+}
 const VolumeControlMemo = memo(VolumeControl);
 const PitchMenuMemo = memo(PitchMenu);
 const DesktopLyricButtonMemo = memo(DesktopLyricButton);
@@ -134,6 +163,7 @@ export function PlayerBar(): React.JSX.Element {
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   // 队列面板是布局级组件（挂在 AppShell 主区右侧），开关状态放 store 里共享
   const queueOpen = usePlayerStore((s) => s.queueOpen);
+  const queueLength = usePlayerStore((store) => store.queue?.length ?? 0);
   const toggleQueue = usePlayerStore((s) => s.toggleQueue);
 
   /*
@@ -188,9 +218,6 @@ export function PlayerBar(): React.JSX.Element {
   useEffect(() => {
     void loadBarButtons();
   }, [loadBarButtons]);
-  // 本地曲目那条禁用的音质占位按钮也要按注册表档位取短标（"母带 24bit" →
-  // "24bit"），否则同一档位在音质菜单里叫 24bit、在本地占位里叫 FLAC24BIT。
-  const barQualities = useSourceQualities(track?.platform ?? null);
   const visibleBarIds = useMemo(() => {
     return PLAYER_BAR_BUTTONS.filter((meta) => {
       if (meta.adminOnly && !showPlayUrl) return false;
@@ -217,10 +244,12 @@ export function PlayerBar(): React.JSX.Element {
     // "禁用本地音乐之前不展示的那些"）。
     if (track?.platform === "local") {
       if (id === "quality") {
+        const format = playbackFormat(track);
+        const label = format || "本地";
         return (
-          <ControlButton key="quality" label="音质（本地音乐不可选）" disabled>
+          <ControlButton key="quality" label={`本地音乐${format ? ` · ${label}` : ""}${bitrateKbps ? ` · ${bitrateKbps} kbps` : ""}`} disabled>
             <span className={cn("flex h-full min-w-12 items-center justify-center px-2.5 text-xs font-medium tabular-nums", compactLayout && "player-bar-quality-label block h-auto min-w-0 px-0")}>
-              {qualityShortLabel(quality ?? "320", barQualities)}
+              {label}
             </span>
           </ControlButton>
         );
@@ -304,12 +333,20 @@ export function PlayerBar(): React.JSX.Element {
           <ControlButton
             key="queue"
             label={radioActive ? "播放队列（私人 FM 期间不可用）" : "播放队列"}
+            hint={radioActive ? undefined : `${t("queue.title", { count: queueLength })} · Ctrl+J`}
             active={queueOpen}
             emphasis={!radioActive}
             disabled={radioActive}
             onClick={toggleQueue}
           >
-            <ListMusic className="h-4 w-4" />
+            <span className="relative">
+              <ListMusic className="h-4 w-4" />
+              {!radioActive && queueLength > 0 && (
+                <span aria-hidden className="absolute -right-2.5 -top-2 rounded-full bg-background px-0.5 text-3xs font-medium leading-3 tabular-nums text-foreground">
+                  {queueLength > 99 ? "99+" : queueLength}
+                </span>
+              )}
+            </span>
           </ControlButton>
         );
       case "download":
@@ -431,11 +468,7 @@ export function PlayerBar(): React.JSX.Element {
       {/* 播放失败提示（REQUIREMENTS §3.1：重取仍失败时提示不可播放）。
           暂停态也显示：掉设备（拔耳机 / 蓝牙断开）是「暂停 + 说明」而不是错误态，
           状态是 paused，只在 error 态显示的话这句说明就没人看得见。 */}
-      {playError && (status === "error" || status === "paused") && (
-        <div className="pointer-events-none absolute bottom-full left-1/2 mb-1 max-w-[60%] -translate-x-1/2 truncate rounded-md bg-destructive/10 px-3 py-1 text-xs text-destructive shadow">
-          {playError}
-        </div>
-      )}
+      <PreparingNotice error={status === "error" || status === "paused" ? playError : null} />
       {/* 封面 + 歌名/歌手（点击打开/收起播放页） */}
       <button
         type="button"
@@ -444,7 +477,7 @@ export function PlayerBar(): React.JSX.Element {
         onClick={togglePlayingPage}
         className={cn("-ml-1.5 flex w-56 min-w-0 items-center gap-3 rounded-xl px-1.5 py-1 text-left transition-colors duration-fast hover:bg-secondary/50", compactLayout && "ml-0 w-auto gap-2 rounded-lg px-0 py-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40")}
       >
-        <div className={cn("flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-secondary ring-1 ring-inset ring-foreground/[0.06]", compactLayout && "h-11 w-11")}>
+        <div data-cover-art className={cn("flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-secondary ring-1 ring-inset ring-foreground/[0.06]", compactLayout && "h-11 w-11")}>
           {cover ? (
             <img
               src={cover}
@@ -1521,6 +1554,7 @@ function SourceSwitchButton(props: { track: Track }): React.JSX.Element {
 
 function ControlButton(props: {
   label: string;
+  hint?: string;
   /** 开启态语义：只写 aria-pressed，**不再决定外观**（外观由 emphasis 决定） */
   active?: boolean;
   /**
@@ -1544,7 +1578,7 @@ function ControlButton(props: {
 }): React.JSX.Element {
   // 悬停提示走自绘 tooltip（原生 title 有 1s 延迟、深色皮肤下是系统白框）；
   // 这一处覆盖播放条全部图标按钮：上一首/播放/下一首/模式/队列/音量/收藏…
-  const hint = useHint(props.label);
+  const hint = useHint(props.hint ?? props.label);
   const filled = props.active === true && props.emphasis === true;
   const fill =
     props.tone === "destructive"

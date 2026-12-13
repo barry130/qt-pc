@@ -7,10 +7,6 @@
  * 相等、中间的播放键保持大致居中。
  *
  * 存储：设置键 playerBar.visibleButtons 存**展示哪些**的 id 白名单（JSON）。
- * 旧键 playerBar.hiddenButtons（存被关掉的 id）作废：新口径下「默认只开
- * 收藏/播放模式/桌面歌词/下载/音质/音量」只能用白名单表达——黑名单表达
- * 不了一个「新增按钮默认关闭」的语义，用户升级进来会在旧值下看到不该
- * 默认出现的新按钮。白名单里的未知 id / 重复 id 一律清洗掉。
  *
  * 名额：除音量（slot:"end"，固定在播放条最右侧）以外最多同时展示
  * PLAYER_BAR_MAX_VISIBLE 个（用户要求「除了音量外最多展示10个」）。
@@ -80,7 +76,7 @@ export const PLAYER_BAR_BUTTONS: PlayerBarButtonMeta[] = [
   {
     id: "queue",
     label: "播放队列",
-    hint: "展开 / 收起播放队列面板",
+    hint: "展开 / 收起播放队列面板（Ctrl+J）",
     adminOnly: false,
     slot: "inline",
   },
@@ -94,7 +90,7 @@ export const PLAYER_BAR_BUTTONS: PlayerBarButtonMeta[] = [
   {
     id: "quality",
     label: "音质",
-    hint: "切换当前歌曲音质（本地音乐不显示）",
+    hint: "切换在线歌曲音质，本地音乐显示文件格式",
     adminOnly: false,
     slot: "inline",
   },
@@ -152,11 +148,11 @@ export const PLAYER_BAR_BUTTONS: PlayerBarButtonMeta[] = [
 /** 除音量外最多展示多少个 inline 按钮（用户要求「除了音量外最多展示10个」） */
 export const PLAYER_BAR_MAX_VISIBLE = 10;
 
-/** 首次运行（设置里没有这个键）时的默认展示集：收藏/播放模式/桌面歌词/下载/音质/音量 */
 export const PLAYER_BAR_DEFAULT_VISIBLE: string[] = [
   "collect",
   "mode",
   "desktopLyric",
+  "queue",
   "download",
   "quality",
   "volume",

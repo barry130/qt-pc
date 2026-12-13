@@ -11,6 +11,8 @@ import { QueuePanel } from "@/components/player/QueuePanel";
 import { usePlayerStore } from "@/stores/player";
 import { log } from "@/lib/logger";
 import * as toast from "@/stores/toast";
+import { editQueueWithUndo } from "@/lib/queue-undo";
+import { packageContinuation } from "@/stores/packageContinuation";
 
 const QUEUE: Track[] = ["A", "B", "C"].map((title) => ({
   id: title.toLowerCase(),
@@ -48,6 +50,70 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+});
+
+describe("播放队列搜索", () => {
+  it.each([8, 9])("清空后撤销时检查队列版本 %i，保留 2:31 暂停位置", async (revision) => {
+    vi.spyOn(ipc, "getQueue").mockResolvedValueOnce({ tracks: QUEUE, index: 0, queueRevision: 7 })
+      .mockResolvedValueOnce({ tracks: [], index: null, queueRevision: revision });
+    vi.spyOn(ipc, "clearQueue").mockResolvedValue(undefined);
+    const restore = vi.fn(async () => ({ applied: true, ticket: 0, target: null }));
+    const previous = usePlayerStore.getState().playQueue;
+    usePlayerStore.setState({ playQueue: restore, positionMs: 151000, state: { ...initialPlaybackState, status: "paused", track: QUEUE[0] } });
+    try {
+      await editQueueWithUndo("clear");
+      const undo = toast.useToastStore.getState().items.at(-1)?.action;
+      expect(undo).toBeTruthy();
+      if (revision === 8) {
+        await undo?.run();
+        expect(restore).toHaveBeenCalledWith(QUEUE, 0, undefined, expect.any(Function), undefined, 8, 151000);
+      } else {
+        await expect(undo?.run()).rejects.toThrow("队列或播放状态已改变");
+        expect(restore).not.toHaveBeenCalled();
+      }
+    } finally { usePlayerStore.setState({ playQueue: previous, positionMs: 0 }); }
+  });
+
+  it("补装音源包保留目标，改选后不再允许继续", async () => {
+    const pending = packageContinuation({ track: QUEUE[1] });
+    expect(pending.valid()).toBe(true);
+    await usePlayerStore.getState().nextTrack();
+    expect(pending.valid()).toBe(false);
+  });
+
+  it("筛选后按原始下标播放和移除，重复歌曲分别保留，禁用整队操作", () => {
+    const remove = vi.spyOn(ipc, "queueRemoveAt").mockResolvedValue(undefined);
+    const repeated = { ...QUEUE[1], singer: "Singer Two" };
+    usePlayerStore.setState({ queue: [QUEUE[0], repeated, QUEUE[2], repeated] });
+    render(<QueuePanel />);
+    const search = screen.getByRole("searchbox", { name: "搜索播放队列" });
+    fireEvent.change(search, { target: { value: "album TWO" } });
+    const matches = screen.getAllByText("B").map((node) => node.closest<HTMLElement>("[data-queue-index]")!);
+    expect(matches.map((match) => match.dataset.queueIndex)).toEqual(["1", "3"]);
+    expect(screen.queryByText("A")).toBeNull();
+    fireEvent.keyDown(matches[0], { key: "a", ctrlKey: true });
+    expect(screen.queryByRole("button", { name: /全选|清空|保存到歌单|批量管理/ })).toBeNull();
+    fireEvent.click(matches[1]);
+    expect(usePlayerStore.getState().playAt).toHaveBeenCalledWith(3);
+    fireEvent.click(within(matches[0]).getByRole("button", { name: "从队列移除" }));
+    expect(remove).toHaveBeenCalledWith(1);
+  });
+
+  it("定位当前曲清空筛选，Esc 先清词再收起，Ctrl+J 重新打开", () => {
+    render(<QueuePanel />);
+    const search = screen.getByRole("searchbox");
+    fireEvent.change(search, { target: { value: "不存在" } });
+    expect(screen.getByText("没有匹配的歌曲")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "定位当前播放" }));
+    expect(row("A").getAttribute("aria-current")).toBe("true");
+    fireEvent.change(search, { target: { value: "不存在" } });
+    fireEvent.keyDown(search, { key: "Escape" });
+    expect(row("A")).toBeTruthy();
+    fireEvent.keyDown(search, { key: "Escape" });
+    expect(usePlayerStore.getState().queueOpen).toBe(false);
+    fireEvent.keyDown(window, { key: "j", ctrlKey: true });
+    expect(screen.getByRole("searchbox")).toBeTruthy();
+  });
 });
 
 describe("播放队列：选择快照", () => {
@@ -156,6 +222,48 @@ describe("播放队列：键盘范围与按钮语义", () => {
 });
 
 describe("播放队列：当前播放定位", () => {
+  it("长队列筛选后的键盘跳转和播放保留原下标，清除筛选能定位被隐藏的当前曲", async () => {
+    const queue = Array.from({ length: 1479 }, (_, index) => ({
+      ...QUEUE[0], id: String(index), title: `歌曲 ${index}`, singer: index % 2 === 0 ? "甲组" : "乙组",
+    }));
+    usePlayerStore.setState({ queue, queueIndex: 936 });
+    render(<QueuePanel />);
+    const locate = screen.getByRole("button", { name: "定位当前播放" });
+    fireEvent.click(locate);
+    expect(row("歌曲 936").getAttribute("aria-current")).toBe("true");
+    const search = screen.getByRole("searchbox") as HTMLInputElement;
+    fireEvent.change(search, { target: { value: "乙组" } });
+    expect(screen.getByText("739 / 1479")).toBeTruthy();
+    expect(screen.queryByText("歌曲 936")).toBeNull();
+    fireEvent.keyDown(row("歌曲 1"), { key: "End" });
+    expect(document.activeElement).toBe(row("歌曲 1477"));
+    fireEvent.keyDown(document.activeElement!, { key: "ArrowUp" });
+    expect(document.activeElement).toBe(row("歌曲 1475"));
+    fireEvent.keyDown(document.activeElement!, { key: "Enter" });
+    expect(usePlayerStore.getState().playAt).toHaveBeenCalledWith(1475);
+    fireEvent.keyDown(document.activeElement!, { key: "Home" });
+    expect(document.activeElement).toBe(row("歌曲 1"));
+    fireEvent.click(locate);
+    expect(search.value).toBe("");
+    await screen.findByText("歌曲 936");
+    expect(row("歌曲 936").getAttribute("aria-current")).toBe("true");
+  });
+
+  it("1479 首队列能定位未挂载的当前行，键盘跳到末尾也按原下标播放", () => {
+    const queue = Array.from({ length: 1479 }, (_, index) => ({ ...QUEUE[0], id: String(index), title: `歌曲 ${index}` }));
+    usePlayerStore.setState({ queue, queueIndex: 936 });
+    const { container } = render(<QueuePanel />);
+    expect(container.querySelectorAll("[data-queue-index]").length).toBeLessThan(50);
+    fireEvent.click(screen.getByRole("button", { name: "定位当前播放" }));
+    expect(row("歌曲 936").getAttribute("aria-current")).toBe("true");
+    fireEvent.keyDown(row("歌曲 936"), { key: "End" });
+    expect(document.activeElement).toBe(row("歌曲 1478"));
+    fireEvent.keyDown(document.activeElement!, { key: "Enter" });
+    expect(usePlayerStore.getState().playAt).toHaveBeenCalledWith(1478);
+    fireEvent.keyDown(row("歌曲 1478"), { key: "Home" });
+    expect(document.activeElement).toBe(row("歌曲 0"));
+  });
+
   it("打开时当前曲目尚未同步：同步后定位一次，不打断后续手动浏览", () => {
     const frames: FrameRequestCallback[] = [];
     vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {

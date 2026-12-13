@@ -1,9 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Heart } from "lucide-react";
 import type { Track } from "@/types";
 import * as ipc from "@/services/ipc";
 import { useFavoritesStore } from "@/stores/favorites";
 import { CollectMenu } from "@/components/mine/CollectMenu";
+import { useQuickPlaylist } from "@/hooks/useQuickPlaylist";
 import { Popover } from "@/components/common/Popover";
 import { useT } from "@/lib/i18n";
 
@@ -27,14 +28,20 @@ export function CollectButton(props: { track: Track | null; large?: boolean }): 
 
   // 当前曲目是否已被收藏（面板没开时也要能点亮红心）
   const [liked, setLiked] = useState(false);
+  const { quick, member, label } = useQuickPlaylist(track, liked);
+  const [quickPid, setQuickPid] = useState("");
+  const id = track?.id;
+  const platform = track?.platform;
+  const latest = useRef(track);
+  latest.current = track;
   useEffect(() => {
-    if (!track) {
+    if (!id || !platform || !latest.current) {
       setLiked(false);
       return;
     }
     let cancelled = false;
     void ipc
-      .isFavorite(track)
+      .isFavorite(latest.current)
       .then((v) => {
         if (!cancelled) setLiked(v);
       })
@@ -45,7 +52,7 @@ export function CollectButton(props: { track: Track | null; large?: boolean }): 
       cancelled = true;
     };
     // version 参与依赖：在列表行里收藏了同一首歌，播放条的红心也要跟着亮
-  }, [track, version]);
+  }, [id, platform, version]);
 
   // 播放快照会重新创建 track；同一首的进度/元数据刷新不能清掉版本选择。
   useEffect(() => setOpen(false), [track?.platform, track?.id]);
@@ -57,12 +64,12 @@ export function CollectButton(props: { track: Track | null; large?: boolean }): 
       trigger={(t) => (
         <button
           type="button"
-          aria-label={tr("player.collect")}
-          title={tr("player.collect")}
+          aria-label={label ?? tr("player.collect")}
+          title={label ?? tr("player.collect")}
           aria-expanded={t.open}
           aria-haspopup="menu"
           disabled={!track}
-          onClick={t.toggle}
+          onClick={(event) => { setQuickPid(event.shiftKey ? "" : quick); t.toggle(); }}
           className={[
             large
               ? "flex h-11 w-11 items-center justify-center rounded-full border border-border/60 bg-background/40 backdrop-blur transition-colors hover:bg-secondary/70"
@@ -71,13 +78,14 @@ export function CollectButton(props: { track: Track | null; large?: boolean }): 
             !track && "cursor-not-allowed opacity-40",
           ].join(" ")}
         >
-          <Heart className={[large ? "h-5 w-5" : "h-4 w-4", liked ? "fill-current" : ""].join(" ")} />
+          <Heart className={[large ? "h-5 w-5" : "h-4 w-4", liked && member !== false ? "fill-current" : ""].join(" ")} />
         </button>
       )}
     >
       {() =>
         track ? (
           <CollectMenu
+            quickPid={quickPid}
             track={track}
             onLikedChange={setLiked}
             onClose={() => setOpen(false)}

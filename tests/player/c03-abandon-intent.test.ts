@@ -12,7 +12,7 @@ vi.mock("@/lib/quality-fallback", () => ({
 }));
 vi.mock("@/lib/source-quality", () => ({ sourcePlayQualityOf: () => "320" }));
 
-import { usePlayerStore } from "@/stores/player";
+import { cancelPreparingTrack, usePlayerStore } from "@/stores/player";
 import type { Track } from "@/types";
 
 function track(id: string, platform = "wyy"): Track {
@@ -36,6 +36,65 @@ beforeEach(() => {
 });
 
 describe("C03 原票取消", () => {
+  it("取消慢取链立即归还原票，迟到的响应不改变当前播放", async () => {
+    const pending = deferred<{ url: string; quality: string }>();
+    const target = track("pending");
+    invoke.mockResolvedValue(45);
+    resolvePlayUrl.mockReturnValue(pending.promise);
+    const action = usePlayerStore.getState().play(target);
+    await vi.waitFor(() => expect(usePlayerStore.getState().preparingTrack).toBe(target));
+    cancelPreparingTrack(track("stale"));
+    expect(usePlayerStore.getState().preparingTrack).toBe(target);
+    cancelPreparingTrack(target);
+    expect(usePlayerStore.getState().preparingTrack).toBeNull();
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("abandon_play_intent", { playIntent: 45 }));
+    pending.resolve({ url: "late", quality: "320" });
+    await action;
+    expect(invoke.mock.calls.map(([command]) => command)).toEqual(["begin_play_intent", "abandon_play_intent"]);
+  });
+
+  it("连续点歌时迟到的预解析不清除新目标，失败后清除准备状态", async () => {
+    const first = deferred<void>();
+    const second = deferred<void>();
+    const targets = [track("first"), track("second")];
+    let ticket = 0;
+    invoke.mockImplementation(async (command: string) => command === "begin_play_intent" ? ++ticket : undefined);
+    resolvePlayUrl.mockImplementationOnce(async () => {
+      await first.promise;
+      return { url: "audio", quality: "320" };
+    }).mockImplementationOnce(async () => {
+      await second.promise;
+      throw new Error("取链超时");
+    });
+    const previous = usePlayerStore.getState().play(targets[0]);
+    await vi.waitFor(() => expect(usePlayerStore.getState().preparingTrack).toBe(targets[0]));
+    const current = usePlayerStore.getState().play(targets[1]);
+    await vi.waitFor(() => expect(usePlayerStore.getState().preparingTrack).toBe(targets[1]));
+    first.resolve();
+    await previous;
+    expect(usePlayerStore.getState().preparingTrack).toBe(targets[1]);
+    second.resolve();
+    await current;
+    expect(usePlayerStore.getState().preparingTrack).toBeNull();
+    expect(invoke.mock.calls.filter(([command]) => command === "play_track")).toEqual([
+      ["play_track", expect.objectContaining({ track: targets[1] })],
+    ]);
+  });
+
+  it("取消队列时立即清除准备状态，无需等待网络响应", async () => {
+    const controller = new AbortController();
+    const pending = deferred<{ url: string; quality: string }>();
+    const target = track("pending");
+    resolvePlayUrl.mockReturnValue(pending.promise);
+    invoke.mockResolvedValue(1);
+    const action = usePlayerStore.getState().playQueue([target], 0, undefined, undefined, controller.signal);
+    await vi.waitFor(() => expect(usePlayerStore.getState().preparingTrack).toBe(target));
+    controller.abort();
+    expect(usePlayerStore.getState().preparingTrack).toBeNull();
+    pending.resolve({ url: "audio", quality: "320" });
+    await expect(action).resolves.toMatchObject({ applied: false });
+  });
+
   it("A 的预解析被 B 超越后，取消原 A 票而不发送 A 的整队替换", async () => {
     const held = deferred<{ url: string; quality: "320" }>();
     const entered = deferred<void>();
@@ -52,7 +111,9 @@ describe("C03 原票取消", () => {
 
     const original = usePlayerStore.getState().playQueue([track("a")], 0);
     await entered.promise;
+    expect(usePlayerStore.getState().preparingTrack?.id).toBe("a");
     const latest = await usePlayerStore.getState().playQueue([track("b", "local")], 0);
+    expect(usePlayerStore.getState().preparingTrack).toBeNull();
     expect(latest).toMatchObject({ applied: true, target: { generation: 74, id: "b" } });
     held.resolve({ url: "https://audio.example.test/a.mp3", quality: "320" });
     await expect(original).resolves.toMatchObject({ applied: false, target: null });

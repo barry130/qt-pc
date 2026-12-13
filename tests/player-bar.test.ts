@@ -30,16 +30,18 @@ const ALL = PLAYER_BAR_BUTTONS.map((b) => b.id);
 const INLINE = PLAYER_BAR_BUTTONS.filter((b) => b.slot === "inline").map((b) => b.id);
 
 describe("播放条按钮：默认集与名额口径", () => {
-  it("默认集 = 收藏/播放模式/桌面歌词/下载/音质/音量", () => {
+  it("新用户默认可见队列入口，已有配置保留", () => {
     expect(PLAYER_BAR_DEFAULT_VISIBLE).toEqual([
       "collect",
       "mode",
       "desktopLyric",
+      "queue",
       "download",
       "quality",
       "volume",
     ]);
     expect(parseVisibleButtons(null)).toEqual(PLAYER_BAR_DEFAULT_VISIBLE);
+    expect(parseVisibleButtons('["collect","mode"]')).toEqual(["collect", "mode"]);
   });
 
   it("歌手按钮在白名单里，默认关闭（新按钮不打扰老用户）", () => {
@@ -53,8 +55,8 @@ describe("播放条按钮：默认集与名额口径", () => {
     expect(PLAYER_BAR_BUTTONS.filter((b) => b.slot === "end").map((b) => b.id)).toEqual([
       "volume",
     ]);
-    expect(countPlayerBarVisible(PLAYER_BAR_DEFAULT_VISIBLE)).toBe(5);
-    expect(countPlayerBarVisible([...PLAYER_BAR_DEFAULT_VISIBLE, "volume"])).toBe(5);
+    expect(countPlayerBarVisible(PLAYER_BAR_DEFAULT_VISIBLE)).toBe(6);
+    expect(countPlayerBarVisible([...PLAYER_BAR_DEFAULT_VISIBLE, "volume"])).toBe(6);
   });
 });
 
@@ -99,10 +101,10 @@ describe("播放条按钮：左右分列", () => {
     }
   });
 
-  it("默认集下左 3 / 右 2", () => {
+  it("默认集下左右各 3 个", () => {
     const { left, right } = splitPlayerBarButtons(PLAYER_BAR_DEFAULT_VISIBLE);
     expect(left).toEqual(["collect", "mode", "desktopLyric"]);
-    expect(right).toEqual(["download", "quality"]);
+    expect(right).toEqual(["queue", "download", "quality"]);
   });
 });
 

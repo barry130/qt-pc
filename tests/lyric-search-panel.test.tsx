@@ -61,6 +61,21 @@ describe("搜索歌词弹层：同一首歌只搜一次", () => {
     cleanup(); // 不清理的话上一个用例的弹层还在，getByText 会撞到多个「重新搜索」
   });
 
+  it("并排比较当前歌词和候选时保留副歌词，返回列表不应用候选", async () => {
+    mockSearch([candidate("c1", "稻香")]);
+    const picked = vi.fn();
+    const view = render(<LyricSearchButton track={track()} cross={null} open onOpenChange={() => {}} onPicked={picked}
+      currentLines={[{ timeMs: 1200, text: "当前文本", translation: "当前翻译", romanization: "拼音" }]} />);
+    fireEvent.click(await view.findByText("与当前对比"));
+    expect(view.getByText("当前文本")).toBeTruthy();
+    expect(view.getByText("当前翻译")).toBeTruthy();
+    expect(view.getByText("拼音")).toBeTruthy();
+    expect(view.getByText("有词")).toBeTruthy();
+    fireEvent.click(view.getByText("返回候选"));
+    expect(view.getByText("与当前对比")).toBeTruthy();
+    expect(picked).not.toHaveBeenCalled();
+  });
+
   it("track 换成字段全等的新对象时不重新搜索", async () => {
     mockSearch([candidate("c1", "稻香")]);
     const t1 = track();

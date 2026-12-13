@@ -17,6 +17,10 @@ import { radioOwnsQueue, useRadioStore } from "@/stores/radio";
 import { useAppearanceStore } from "@/stores/appearance";
 import { qtresCoverUrl, formatTime } from "@/lib/lrc";
 import { cn, errMsg } from "@/lib/utils";
+import { filterTracks } from "@/lib/track-selection";
+import { editQueueWithUndo } from "@/lib/queue-undo";
+import { useRowWindow } from "@/hooks/useRowWindow";
+import { playOnClick, songRowStyle, useListPreferences, type Density } from "@/stores/listPreferences";
 import { SourceTag } from "@/components/common/SourceTag";
 import { EqBars } from "@/components/common/EqBars";
 import { log } from "@/lib/logger";
@@ -26,7 +30,7 @@ import { IconButton } from "@/components/common/IconButton";
 import { PlayNextIcon } from "@/components/common/PlayNextIcon";
 import { useT } from "@/lib/i18n";
 import type { Track } from "@/types";
-import { Button, EmptyState } from "@/components/ui";
+import { Button, EmptyState, Input } from "@/components/ui";
 import { SaveQueueDialog } from "./SaveQueueDialog";
 
 type QueueSnapshot = {
@@ -93,6 +97,7 @@ export function QueuePanel(): React.JSX.Element | null {
   const tr = useT();
   const queue = usePlayerStore((s) => s.queue);
   const queueIndex = usePlayerStore((s) => s.queueIndex);
+  const preparingTrack = usePlayerStore((store) => store.queueOpen ? store.preparingTrack : null);
   const currentTrackId = usePlayerStore((s) => s.state?.trackId ?? null);
   // 当前行要不要让跳动条动起来（暂停时 stops，静止也能区分"这一首"与"别的首"）
   const isPlaying = usePlayerStore((s) => s.state?.status === "playing");
@@ -111,19 +116,25 @@ export function QueuePanel(): React.JSX.Element | null {
     if (radioActive && open) setQueueOpen(false);
   }, [radioActive, open, setQueueOpen]);
 
+  useEffect(() => {
+    if (radioActive) return;
+    const toggle = (event: KeyboardEvent): void => {
+      if (event.defaultPrevented || event.isComposing || event.repeat || event.altKey || event.shiftKey
+        || !(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "j") return;
+      if (document.querySelector('[aria-modal="true"], [role="alertdialog"]')) return;
+      event.preventDefault();
+      usePlayerStore.getState().toggleQueue();
+    };
+    window.addEventListener("keydown", toggle);
+    return () => window.removeEventListener("keydown", toggle);
+  }, [radioActive]);
+
   // 优先使用有效的引擎下标；镜像尚未同步时以 platform + id 回退，避免跨源同 ID 误命中。
-  const fallbackIndex = queue.findIndex(
-    (t) => t.id === currentTrackId && t.platform === currentPlatform,
-  );
-  const activeIndex =
-    queueIndex !== null &&
-    Number.isInteger(queueIndex) &&
-    queueIndex >= 0 &&
-    queueIndex < queue.length
-      ? queueIndex
-      : fallbackIndex >= 0
-        ? fallbackIndex
-        : null;
+  const activeIndex = useMemo(() => {
+    if (queueIndex !== null && Number.isInteger(queueIndex) && queueIndex >= 0 && queueIndex < queue.length) return queueIndex;
+    const fallback = queue.findIndex((track) => track.id === currentTrackId && track.platform === currentPlatform);
+    return fallback >= 0 ? fallback : null;
+  }, [queue, queueIndex, currentTrackId, currentPlatform]);
   const currentRef = useRef<HTMLDivElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const autoLocatedRef = useRef(false);
@@ -152,12 +163,27 @@ export function QueuePanel(): React.JSX.Element | null {
     indices: Set<number>;
   } | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [query, setQuery] = useState("");
+  const filtering = !!query.trim();
+  const visibleIndices = useMemo(() => {
+    if (!open) return [];
+    const matches = filtering ? new Set(filterTracks(queue, query)) : null;
+    const indices: number[] = [];
+    queue.forEach((track, index) => {
+      if (!matches || matches.has(track)) indices.push(index);
+    });
+    return indices;
+  }, [queue, query, filtering, open]);
+  const windowed = useRowWindow(visibleIndices.length, listRef);
+  const density = useListPreferences((prefs) => prefs.density);
+  const { centerRow, focusRow } = windowed;
   const [saveSnapshot, setSaveSnapshot] = useState<Track[] | null>(null);
   useEffect(() => { if (!open || radioActive) setSaveSnapshot(null); }, [open, radioActive]);
 
   // 行组件 memo 的配套：queueKeys 只在队列变化时重算一次，行 key 与选择校验
   // 共用，不再每行每渲染各做一次 JSON.stringify（#14）。
   const queueKeys = useMemo(() => queue.map(trackKey), [queue]);
+  const hasDuplicates = useMemo(() => new Set(queueKeys).size < queueKeys.length, [queueKeys]);
   const selected =
     selection && matchesQueueKeys(selection.snapshot, queueKeys, queue)
       ? selection.indices
@@ -200,6 +226,7 @@ export function QueuePanel(): React.JSX.Element | null {
         : prev,
     );
     if (!open) setSelecting(false);
+    if (!open || !queue.length) setQuery("");
     const drag = dragRef.current;
     if (!open || (drag && !matchesQueue(drag.snapshot, queue))) {
       cancelPointerDrag();
@@ -209,9 +236,15 @@ export function QueuePanel(): React.JSX.Element | null {
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key !== "Escape" || !dragRef.current) return;
-      event.preventDefault();
-      cancelPointerDrag();
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || saveSnapshot) return;
+      if (dragRef.current) {
+        event.preventDefault();
+        cancelPointerDrag();
+      } else if (!selecting && !document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]')) {
+        event.preventDefault();
+        if (query) setQuery("");
+        else setQueueOpen(false);
+      }
     };
     const onVisibilityChange = (): void => {
       if (document.hidden) cancelPointerDrag();
@@ -225,7 +258,7 @@ export function QueuePanel(): React.JSX.Element | null {
       document.removeEventListener("visibilitychange", onVisibilityChange);
       cancelPointerDrag();
     };
-  }, [open, cancelPointerDrag]);
+  }, [open, cancelPointerDrag, query, selecting, saveSnapshot, setQueueOpen]);
 
   const cancelLocate = useCallback((): void => {
     if (locateRafRef.current !== null) {
@@ -238,6 +271,10 @@ export function QueuePanel(): React.JSX.Element | null {
 
   const scrollToCurrent = useCallback((): boolean => {
     cancelLocate();
+    if (centerRow && activeIndex !== null && !filtering) {
+      centerRow(activeIndex);
+      return true;
+    }
     if (!listRef.current || !currentRef.current) return false;
     const runLocateStep = (
       attempt: number,
@@ -293,7 +330,14 @@ export function QueuePanel(): React.JSX.Element | null {
     };
     runLocateStep(0, null, null);
     return true;
-  }, [cancelLocate]);
+  }, [cancelLocate, centerRow, activeIndex, filtering]);
+
+  const locate = (): void => {
+    if (filtering) {
+      autoLocatedRef.current = false;
+      setQuery("");
+    } else scrollToCurrent();
+  };
 
   // 打开面板时把当前曲目滚到列表可视区中央（队列长的时候不定位就得手动翻找）。
   // 这里直接算 scrollTop，而不用 scrollIntoView —— 后者会连带滚动所有可滚动祖先，
@@ -306,7 +350,7 @@ export function QueuePanel(): React.JSX.Element | null {
       cancelLocate();
       return;
     }
-    if (autoLocatedRef.current || activeIndex === null) return;
+    if (filtering || autoLocatedRef.current || activeIndex === null) return;
     // 两帧：第一帧等列表 DOM 插入并完成布局，第二帧等行高（封面占位）稳定
     let raf2 = 0;
     const raf1 = window.requestAnimationFrame(() => {
@@ -318,7 +362,7 @@ export function QueuePanel(): React.JSX.Element | null {
       window.cancelAnimationFrame(raf1);
       window.cancelAnimationFrame(raf2);
     };
-  }, [open, activeIndex, scrollToCurrent, cancelLocate]);
+  }, [open, activeIndex, scrollToCurrent, cancelLocate, filtering]);
 
   /**
    * 拖动排序的落点提交。
@@ -363,7 +407,7 @@ export function QueuePanel(): React.JSX.Element | null {
       if (e.button !== 0) return;
       // 新一轮真实按下不属于上次拖动的尾随 click，选择模式和行内按钮也一样。
       justDraggedRef.current = false;
-      if (selectingRef.current) return;
+      if (selectingRef.current || filtering) return;
       const el = e.target as HTMLElement | null;
       if (el?.closest("button")) return;
       cancelPointerDrag();
@@ -379,7 +423,7 @@ export function QueuePanel(): React.JSX.Element | null {
       justDraggedRef.current = false;
       e.currentTarget.setPointerCapture(e.pointerId);
     },
-    [cancelPointerDrag],
+    [cancelPointerDrag, filtering],
   );
 
   /**
@@ -512,7 +556,7 @@ export function QueuePanel(): React.JSX.Element | null {
         return;
       }
       if (selectingRef.current) toggleOne(i);
-      else void playAt(i);
+      else if (playOnClick(e.detail)) void playAt(i);
     },
     [toggleOne, playAt],
   );
@@ -521,10 +565,16 @@ export function QueuePanel(): React.JSX.Element | null {
     (e: React.KeyboardEvent, i: number): void => {
       // 行内原生按钮保留 Enter / Space 等默认语义，不把冒泡当成行快捷键。
       if (e.target !== e.currentTarget) return;
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a") {
+      if (focusRow && ["Home", "End", "ArrowUp", "ArrowDown"].includes(e.key)) {
+        const current = filtering ? visibleIndices.indexOf(i) : i;
+        const target = e.key === "Home" ? 0 : e.key === "End" ? visibleIndices.length - 1 : current + (e.key === "ArrowDown" ? 1 : -1);
         e.preventDefault();
-        selectAll();
+        focusRow(target);
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a") {
+        e.preventDefault();
+        if (!filtering) selectAll();
       } else if (e.key === "Escape") {
+        if (!selectingRef.current) return;
         e.preventDefault();
         cancelPointerDrag();
         setSelecting(false);
@@ -535,7 +585,7 @@ export function QueuePanel(): React.JSX.Element | null {
         else void playAt(i);
       }
     },
-    [selectAll, cancelPointerDrag, toggleOne, playAt],
+    [selectAll, cancelPointerDrag, toggleOne, playAt, filtering, focusRow, visibleIndices],
   );
 
   if (!open) return null;
@@ -561,6 +611,33 @@ export function QueuePanel(): React.JSX.Element | null {
     }
   };
 
+  const rows = visibleIndices.slice(windowed.start, windowed.end).map((index) => (
+    <QueueRow
+      key={`${queueKeys[index]}-${index}`}
+      track={queue[index]}
+      index={index}
+      filtering={filtering}
+      windowed={!!centerRow}
+      active={index === activeIndex}
+      preparing={preparingTrack?.id === queue[index].id && preparingTrack.platform === queue[index].platform}
+      playing={index === activeIndex && isPlaying}
+      selecting={selecting}
+      checked={selected.has(index)}
+      dragging={dragIndex === index}
+      dropTarget={overIndex === index && dragIndex !== null && dragIndex !== index}
+      rowRef={index === activeIndex ? currentRef : null}
+      onRowPointerDown={startPointerDrag}
+      onRowPointerMove={movePointerDrag}
+      onRowPointerUp={endPointerDrag}
+      onRowPointerCancel={cancelPointerEvent}
+      onRowClick={handleRowClick}
+      density={density}
+      onRowKeyDown={handleRowKeyDown}
+      onPlayNext={playNextAt}
+      onRemove={removeAt}
+    />
+  ));
+
   return (
     // 悬浮窗模式：队列以浮层卡片形式叠在内容上方，自带高度上限、圆角和阴影。
     // bgImage 时降低不透明度并加投影；否则用较实底 + 环境投影，均保持可读性。
@@ -584,7 +661,7 @@ export function QueuePanel(): React.JSX.Element | null {
                 size="md"
                 hover="secondary"
                 disabled={activeIndex === null}
-                onClick={scrollToCurrent}
+                onClick={locate}
               >
                 <LocateFixed />
               </IconButton>
@@ -640,11 +717,11 @@ export function QueuePanel(): React.JSX.Element | null {
                 size="md"
                 hover="secondary"
                 disabled={activeIndex === null}
-                onClick={scrollToCurrent}
+                onClick={locate}
               >
                 <LocateFixed />
               </IconButton>
-              {queue.length > 1 && (
+              {!filtering && queue.length > 1 && (
                 <IconButton
                   label={tr("queue.batch")}
                   size="lg"
@@ -657,13 +734,13 @@ export function QueuePanel(): React.JSX.Element | null {
                   <ListChecks />
                 </IconButton>
               )}
-              {activeIndex !== null && activeIndex < queue.length - 1 && (
+              {!filtering && activeIndex !== null && activeIndex < queue.length - 1 && (
                 <IconButton
                   label={tr("queue.clearAfter")}
                   size="lg"
                   hover="secondary"
                   onClick={() =>
-                    void ipc.queueClearAfter().catch((err) => {
+                    void editQueueWithUndo("after").catch((err) => {
                       log.warn("[queue] 清空后续失败", err);
                       toastError(`清空后续失败：${errMsg(err)}`);
                     })
@@ -672,18 +749,14 @@ export function QueuePanel(): React.JSX.Element | null {
                   <ListX />
                 </IconButton>
               )}
-              {queue.length > 0 && (
+              {!filtering && queue.length > 0 && (
                 <IconButton
                   label={tr("queue.clear")}
                   size="lg"
                   hover="secondary"
                   danger
                   onClick={() =>
-                    void ipc
-                      .clearQueue()
-                      // 乐观清空：引擎随后会推 queue 事件，但那一跳要等 IPC 往返，
-                      // 面板会先闪一帧旧队列；这里立刻按空队列渲染，事件到达时幂等覆盖。
-                      .then(() => usePlayerStore.getState().applyQueue({ tracks: [], index: null }))
+                    void editQueueWithUndo("clear")
                       .catch((err) => {
                         log.warn("[queue] 清空队列失败", err);
                         toastError(`清空队列失败：${errMsg(err)}`);
@@ -706,9 +779,24 @@ export function QueuePanel(): React.JSX.Element | null {
         )}
       </div>
       {queue.length > 0 && !selecting && <div className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-2">
-        <Button size="xs" variant="outline" onClick={() => setSaveSnapshot(queue.map((track) => ({ ...track })))}>{tr("queue.save")}</Button>
-        {new Set(queueKeys).size < queue.length && <Button size="xs" variant="ghost" onClick={() =>
-          void ipc.queueDeduplicate().catch((err) => toastError(tr("tools.queue.dedupeFailed", { error: errMsg(err) })))}>{tr("queue.deduplicate")}</Button>}
+        <Input
+          type="search"
+          value={query}
+          className="h-7 min-w-0 flex-1 text-xs"
+          aria-label={tr("queue.search")}
+          placeholder={tr("queue.search")}
+          onChange={(event) => {
+            cancelLocate();
+            cancelPointerDrag();
+            if (listRef.current) listRef.current.scrollTop = 0;
+            setQuery(event.target.value);
+          }}
+        />
+        {filtering ? <span role="status" className="text-xs tabular-nums text-muted-foreground">{visibleIndices.length} / {queue.length}</span> : (
+          <Button size="xs" variant="outline" onClick={() => setSaveSnapshot(queue.map((track) => ({ ...track })))}>{tr("queue.save")}</Button>
+        )}
+        {!filtering && hasDuplicates && <Button size="xs" variant="ghost" onClick={() =>
+          void editQueueWithUndo("dedupe").catch((err) => toastError(tr("tools.queue.dedupeFailed", { error: errMsg(err) })))}>{tr("queue.deduplicate")}</Button>}
       </div>}
       {saveSnapshot && <SaveQueueDialog tracks={saveSnapshot} onClose={() => setSaveSnapshot(null)} />}
       <div
@@ -717,34 +805,11 @@ export function QueuePanel(): React.JSX.Element | null {
         onWheel={cancelLocate}
         onTouchStart={cancelLocate}
         onPointerDown={cancelLocate}
+        onScroll={centerRow ? () => { if (dragRef.current?.active) cancelPointerDrag(); } : undefined}
       >
-        {queue.length === 0 ? (
-          <EmptyState size="sm" icon={ListMusic} title={tr("queue.empty")} />
-        ) : (
-          queue.map((t, i) => (
-            <QueueRow
-              // 行 key 复用上面算好的 queueKeys，不再逐行 JSON.stringify（#14）
-              key={`${queueKeys[i]}-${i}`}
-              track={t}
-              index={i}
-              active={i === activeIndex}
-              playing={i === activeIndex && isPlaying}
-              selecting={selecting}
-              checked={selected.has(i)}
-              dragging={dragIndex === i}
-              dropTarget={overIndex === i && dragIndex !== null && dragIndex !== i}
-              rowRef={i === activeIndex ? currentRef : null}
-              onRowPointerDown={startPointerDrag}
-              onRowPointerMove={movePointerDrag}
-              onRowPointerUp={endPointerDrag}
-              onRowPointerCancel={cancelPointerEvent}
-              onRowClick={handleRowClick}
-              onRowKeyDown={handleRowKeyDown}
-              onPlayNext={playNextAt}
-              onRemove={removeAt}
-            />
-          ))
-        )}
+        {visibleIndices.length === 0 ? (
+          <EmptyState size="sm" icon={ListMusic} title={tr(filtering ? "queue.noMatch" : "queue.empty")} />
+        ) : centerRow ? <div ref={windowed.group} style={windowed.style}>{rows}</div> : rows}
       </div>
     </aside>
   );
@@ -753,7 +818,10 @@ export function QueuePanel(): React.JSX.Element | null {
 type QueueRowProps = {
   track: Track;
   index: number;
+  filtering: boolean;
+  windowed: boolean;
   active: boolean;
+  preparing: boolean;
   /** 只有当前行会拿到 true：播放中才让跳动条动，暂停时静止 */
   playing: boolean;
   selecting: boolean;
@@ -766,6 +834,7 @@ type QueueRowProps = {
   onRowPointerUp: (e: React.PointerEvent) => void;
   onRowPointerCancel: (e: React.PointerEvent) => void;
   onRowClick: (e: React.MouseEvent, i: number) => void;
+  density: Density;
   onRowKeyDown: (e: React.KeyboardEvent, i: number) => void;
   onPlayNext: (i: number) => void;
   onRemove: (i: number) => void;
@@ -780,7 +849,10 @@ type QueueRowProps = {
 const QueueRow = memo(function QueueRow({
   track: t,
   index: i,
+  filtering,
+  windowed,
   active,
+  preparing,
   playing,
   selecting,
   checked,
@@ -792,6 +864,7 @@ const QueueRow = memo(function QueueRow({
   onRowPointerUp,
   onRowPointerCancel,
   onRowClick,
+  density,
   onRowKeyDown,
   onPlayNext,
   onRemove,
@@ -804,9 +877,11 @@ const QueueRow = memo(function QueueRow({
       role="button"
       tabIndex={0}
       aria-current={active ? "true" : undefined}
+      aria-busy={preparing || undefined}
       aria-pressed={selecting ? checked : undefined}
       // 拖动排序走 pointer 自绘（见 startPointerDrag）：行上挂下标供命中测试
       data-queue-index={i}
+      style={songRowStyle(density, !!windowed, true)}
       draggable={false}
       onDragStart={(e) => e.preventDefault()}
       onPointerDown={(e) => onRowPointerDown(e, i)}
@@ -858,13 +933,13 @@ const QueueRow = memo(function QueueRow({
             </svg>
           )}
         </span>
-      ) : (
+      ) : filtering ? null : (
         <GripVertical
           className="h-3.5 w-3.5 shrink-0 cursor-grab text-muted-foreground/40"
           aria-hidden
         />
       )}
-      <div className="h-8 w-8 shrink-0 overflow-hidden rounded bg-secondary">
+      <div data-cover-art className="h-8 w-8 shrink-0 overflow-hidden rounded bg-secondary">
         {t.platform === "local" ? (
           <LocalCover path={t.id} className="h-full w-full object-cover" />
         ) : (
@@ -898,6 +973,7 @@ const QueueRow = memo(function QueueRow({
             {t.title}
           </span>
           <SourceTag platform={t.platform} size="xs" />
+          {preparing && <span className="shrink-0 text-2xs text-primary">{tr("tools.track.preparing")}</span>}
         </div>
         <div className="truncate text-2xs text-muted-foreground">
           {t.singer}

@@ -17,6 +17,7 @@ import { Popover } from "@/components/common/Popover";
 import { cn, errMsg } from "@/lib/utils";
 import type { Lyric, SourceId, Track } from "@/types";
 import { isComposingEnter } from "@/lib/keyboard";
+import { formatTime, mergeRomanization, mergeTranslation, parseLrc, parseWordByWordLrc, type LyricLine } from "@/lib/lrc";
 import { Button, Input, Select, Spinner } from "@/components/ui";
 
 /**
@@ -34,6 +35,7 @@ import { Button, Input, Select, Spinner } from "@/components/ui";
  */
 export function LyricSearchButton(props: {
   track: Track | null;
+  currentLines?: LyricLine[];
   /** 当前跨源兜底命中（换源在播时，选词结果要写进这条线路对应的缓存键） */
   cross: CrossSourceHit | null;
   /** 受控开关：播放页还有一个空态入口（「暂无歌词」里的大按钮）共用这一个弹层 */
@@ -74,6 +76,8 @@ export function LyricSearchButton(props: {
             className="absolute right-0 z-20 mt-1 w-[380px] max-w-[80vw] rounded-xl border border-border bg-popover/95 backdrop-blur-xl p-3 text-popover-foreground shadow-raised"
           >
             <LyricSearchPanel
+              key={`${track.platform}:${track.id}`}
+              currentLines={props.currentLines}
               track={track}
               cross={cross}
               onPicked={(lyric) => {
@@ -91,6 +95,7 @@ export function LyricSearchButton(props: {
 /** 弹层内容：关键字 + 音源 + 候选列表（挂载即搜，命中缓存不进 loading） */
 function LyricSearchPanel(props: {
   track: Track;
+  currentLines?: LyricLine[];
   cross: CrossSourceHit | null;
   onPicked: (lyric: Lyric) => void;
 }): React.JSX.Element {
@@ -131,16 +136,14 @@ function LyricSearchPanel(props: {
   const [error, setError] = useState<string | null>(null);
   /** 搜索触发计数：点「搜索」/「重新搜索」时 +1（effect 依赖里参与触发） */
   const [attempt, setAttempt] = useState(0);
-
-  // 换歌：关键字/音源回到新曲目的默认值。用**渲染期对齐**（而不是 effect 里
-  // setState）：effect 里改要等下一轮渲染才生效，而搜索 effect 在同一轮已经用
-  // 旧关键字跑了 —— 那样换歌后第一次搜的是上一首的歌名。
-  const [keyFor, setKeyFor] = useState(trackKey);
-  if (keyFor !== trackKey) {
-    setKeyFor(trackKey);
-    setKeyword(defaultKeyword);
-    setSource(defaultSource);
-  }
+  const forceRefresh = useRef(false);
+  const [compare, setCompare] = useState<LyricCandidate | null>(null);
+  const [reference, setReference] = useState<LyricCandidate | null>(null);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
   // 搜索入参读最新值（换歌/改关键字后直接用新的），但**不进 effect 依赖**
   const latest = useRef({ track, cross });
@@ -155,14 +158,16 @@ function LyricSearchPanel(props: {
   useEffect(() => {
     let disposed = false;
     setError(null);
-    const cached = peekLyricCandidates(source, keywordRef.current);
+    const force = forceRefresh.current;
+    forceRefresh.current = false;
+    const cached = force ? null : peekLyricCandidates(source, keywordRef.current);
     if (cached !== null) {
       setItems(cached);
       setLoading(false);
       return;
     }
     setLoading(true);
-    findLyricCandidates(source, keywordRef.current)
+    findLyricCandidates(source, keywordRef.current, undefined, force)
       .then((res) => {
         if (disposed) return;
         setItems(res);
@@ -188,12 +193,8 @@ function LyricSearchPanel(props: {
 
   /** 忽略缓存重搜（「重新搜索」）：force 会覆盖缓存条目 */
   const refresh = (): void => {
-    setError(null);
-    setLoading(true);
-    findLyricCandidates(source, keywordRef.current, undefined, true)
-      .then((res) => setItems(res))
-      .catch((err: unknown) => setError(errMsg(err)))
-      .finally(() => setLoading(false));
+    forceRefresh.current = true;
+    submit();
   };
 
   const pick = async (candidate: LyricCandidate): Promise<void> => {
@@ -205,13 +206,31 @@ function LyricSearchPanel(props: {
       // 刷播放页缓存 + 落库都在这里（见 localOnline.applyPickedLyric 的注释：
       // 不刷缓存的话用户选完再进播放页命中的还是「暂无歌词」那条旧 Promise）
       await applyPickedLyric(latest.current.track, latest.current.cross, candidate);
-      onPicked(candidate.lyric);
+      if (mounted.current) onPicked(candidate.lyric);
     } catch (err) {
       setError(errMsg(err));
     } finally {
       setPicking(null);
     }
   };
+
+  if (compare) return (
+    <div className="flex max-h-[58vh] flex-col gap-2">
+      <div className="flex items-center justify-between gap-2">
+        <Button size="xs" variant="ghost" onClick={() => setCompare(null)}>返回候选</Button>
+        <Button size="xs" variant="primary" disabled={picking !== null} onClick={() => void pick(compare)}>应用右侧歌词</Button>
+      </div>
+      <div className="grid grid-cols-2 gap-3 text-xs font-medium">
+        <div className="break-words">{reference ? `${reference.track.title} · ${reference.track.singer}` : "当前歌词"}</div>
+        <div className="break-words">{compare.track.title} · {compare.track.singer}</div>
+      </div>
+      {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+      <div className="grid min-h-0 grid-cols-2 divide-x divide-border overflow-y-auto border-t border-border">
+        <ComparisonColumn candidate={reference} lines={props.currentLines} />
+        <ComparisonColumn candidate={compare} />
+      </div>
+    </div>
+  );
 
   return (
     <div>
@@ -278,6 +297,7 @@ function LyricSearchPanel(props: {
         </div>
       )}
 
+      {reference && <Button size="xs" variant="ghost" onClick={() => setReference(null)}>取消对比基准 · {reference.track.title}</Button>}
       <div className="mt-2 max-h-72 overflow-y-auto">
         {loading ? (
           <div className="py-4 text-center text-xs text-muted-foreground">正在搜索歌词…</div>
@@ -290,8 +310,8 @@ function LyricSearchPanel(props: {
             {items.map((item) => {
               const key = `${item.source}:${item.track.id}`;
               return (
+                <div key={key}>
                 <button
-                  key={key}
                   type="button"
                   onClick={() => void pick(item)}
                   disabled={picking !== null}
@@ -326,6 +346,15 @@ function LyricSearchPanel(props: {
                     <Spinner size="sm" className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
                   )}
                 </button>
+                <div className="flex items-center justify-end gap-2">
+                  <Button size="xs" variant="ghost" aria-pressed={reference === item} onClick={() => setReference(reference === item ? null : item)}>{reference === item ? "已设为基准" : "设为基准"}</Button>
+                  <Button size="xs" variant="outline" disabled={reference === item || (!reference && !props.currentLines?.length)} onClick={() => setCompare(item)}>{reference ? "与基准对比" : "与当前对比"}</Button>
+                </div>
+                <details className="px-2 pb-2 text-2xs text-muted-foreground">
+                  <summary className="cursor-pointer hover:text-foreground">预览歌词{item.lyric.translation ? " · 含翻译" : ""}{item.track.duration > 0 ? ` · ${Math.round(item.track.duration)} 秒` : ""}</summary>
+                  <p className="mt-1 whitespace-pre-line">{item.lyric.lrc.replace(/\[[^\]]*\]/g, "").split(/\r?\n/).filter((line) => line.trim()).slice(0, 6).join("\n") || "仅有逐字歌词"}</p>
+                </details>
+                </div>
               );
             })}
           </div>
@@ -333,4 +362,22 @@ function LyricSearchPanel(props: {
       </div>
     </div>
   );
+}
+
+function ComparisonColumn({ candidate, lines }: { candidate: LyricCandidate | null; lines?: LyricLine[] }) {
+  const rows = useMemo(() => {
+    if (!candidate) return lines ?? [];
+    const lyric = candidate.lyric;
+    const words = parseWordByWordLrc(lyric.wordByWord ?? "");
+    const base = words.length ? words : parseLrc(lyric.lrc);
+    return mergeRomanization(mergeTranslation(base, lyric.translation ?? ""), lyric.romanization ?? "");
+  }, [candidate, lines]);
+  return <div className="min-w-0 break-words px-2 text-xs">
+    {rows.length ? rows.map((line, index) => <div key={`${line.timeMs}-${index}`} className="py-1.5">
+      <span className="block text-2xs tabular-nums text-muted-foreground">{formatTime(line.timeMs)}.{String(line.timeMs % 1000).padStart(3, "0")}</span>
+      {line.text}
+      {line.translation && <p className="text-2xs text-muted-foreground">{line.translation}</p>}
+      {line.romanization && <p className="text-2xs text-muted-foreground">{line.romanization}</p>}
+    </div>) : <p className="whitespace-pre-line py-2">{candidate?.lyric.lrc || "暂无歌词"}</p>}
+  </div>;
 }

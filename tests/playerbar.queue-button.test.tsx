@@ -56,19 +56,37 @@ function renderBar(): HTMLElement {
   return container;
 }
 
-/** 默认展示集不含「播放队列」（见 lib/player-bar.ts），用例里显式打开它 */
-const WITH_QUEUE = [...PLAYER_BAR_DEFAULT_VISIBLE, "queue"];
+const initialState = usePlayerStore.getInitialState().state!;
 
 beforeEach(() => {
   // 本文件的 vitest 配置没开 globals，@testing-library/react 的自动清理不会生效，
   // 上一用例的 DOM 会留在 document 里 → getByRole 报 "Found multiple elements"
   cleanup();
   pathname = "/";
-  usePlayerStore.setState({ queueOpen: false });
-  usePlayerBarStore.setState({ visible: WITH_QUEUE, loaded: true });
+  usePlayerStore.setState({ queueOpen: false, queue: [], state: initialState, preparingTrack: null });
+  usePlayerBarStore.setState({ visible: PLAYER_BAR_DEFAULT_VISIBLE, loaded: true });
 });
 
 describe("播放队列按钮：开启态点亮（与桌面歌词同款）", () => {
+  it("慢切歌时底栏提供取消入口，保留原来暂停的歌曲和进度", async () => {
+    const original = { id: "old", platform: "qq", title: "上一首", singer: "", picUrl: "", album: "", duration: 200 };
+    const target = { ...original, id: "new", title: "下一首" };
+    usePlayerStore.setState({ state: { ...initialState, track: original, status: "paused" }, preparingTrack: target, positionMs: 32100 });
+    renderBar();
+    fireEvent.click(await screen.findByRole("button", { name: "取消准备《下一首》" }));
+    expect(usePlayerStore.getState().preparingTrack).toBeNull();
+    expect(usePlayerStore.getState().state?.track).toBe(original);
+    expect(usePlayerStore.getState().positionMs).toBe(32100);
+  });
+
+  it("本地文件显示扫描格式与实测码率，长队列数量不挤占相邻按钮", () => {
+    const track = { id: "D:/music/a.flac", platform: "local", title: "本地歌曲", singer: "", picUrl: "", album: "", duration: 210, format: "flac" };
+    usePlayerStore.setState({ queue: Array(1479).fill(track), state: { ...initialState, track, isLocal: true, bitrateKbps: 876, quality: "320" } });
+    renderBar();
+    expect(button("本地音乐 · FLAC · 876 kbps").textContent).toBe("FLAC");
+    expect(button("播放队列").textContent).toContain("99+");
+  });
+
   it("队列关闭：按钮不铺底色", () => {
     renderBar();
     const queue = button("播放队列");
