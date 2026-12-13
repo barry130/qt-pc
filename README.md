@@ -1,54 +1,27 @@
 # 轻听 PC 版（QuietMusic）
 
-Windows / Linux / macOS 桌面端轻量级**本地音乐播放器**。基于 **Tauri 2 + React 19 + Rust**（同一份代码按平台编译打包）：本地音乐库开箱即用，无损音质、桌面歌词、下载与云同步收藏；另提供可选的「音源包」机制，安装音源包后可扩展在线试听（本项目**不内置、不分发任何音源实现**）。
-
-> 仅供学习与技术交流使用。本项目不存储、不分发任何音乐内容；音源包由使用者自行获取并自担风险，请勿用于商业用途，并请尊重音乐版权。
-> **音源包及其接口、内容均来源于网络、由第三方提供**，本项目不内置、不分发，也不提供任何在线音源包服务。
+Windows / Linux / macOS 桌面端轻量级**本地音乐播放器**。基于 **Tauri 2 + React 19 + Rust**（同一份代码按平台编译打包），提供本地音乐库、音频播放、桌面歌词和个性化外观。
 
 ## 功能特性
 
-- **本地音乐库**：扫描目录或直接添加音频文件，读取元数据（MP3 / FLAC / WAV / OGG / AAC / M4A），支持标题、歌手、专辑、文件名及拼音检索，丢失文件可重新定位；曲库支持按歌曲、歌手、专辑和文件夹浏览——**开箱即用，无需任何音源包**
-- **可扩展在线试听**：通过「设置 → 音源包」从链接安装音源包（官方包支持自动更新；也可粘贴自定义直链），统一搜索、播放、歌词、歌单，跨源自动回退取址，当前源不支持时自动换源匹配同一首歌
-- **音质切换**：128K / 320K / 无损（FLAC）/ 无损 24bit（Hi-Res）；登录音源账号后按平台给出官方档位清单（臻品母带、高解析度无损等），播放与下载音质相互独立
+- **本地音乐库**：扫描目录或直接添加音频文件，读取元数据（MP3 / FLAC / WAV / OGG / AAC / M4A），支持标题、歌手、专辑、文件名及拼音检索，丢失文件可重新定位；曲库支持按歌曲、歌手、专辑和文件夹浏览
 - **音效 DSP**：十段均衡器（±12dB 防削波，含预设）、响度归一化、淡入淡出，倍速播放（默认倍速全局记忆）
 - **音频输出**默认使用共享模式，可在播放设置中选择自适应采样率。Windows 还支持 WASAPI 独占输出，设备不可用时回退到共享模式。
-- **在线播放**：HTTP Range 流式读取 + 边下边播，拖动进度条即时定位
-- **曲风识别**使用本地 Discogs-EffNet 模型，默认开启。当前在线歌曲等播放缓存完整后再分析，可在「设置 → 音效」关闭。模型采用 CC BY-NC-SA 4.0 许可，仅限非商业用途。
-- **每日推荐与私人 FM** 可分别选择推荐来源。登录轻听并开启曲风识别后可选「轻听服务端 Beta · 仅限登录」。游客的合格播放记录仍会匿名上报，详见[推荐来源与上报说明](docs/ACCOUNT-RECOMMENDATIONS.md#轻听服务端)。
+- **曲风识别**：使用本地模型，可在「设置 → 音效」关闭
 - **播放体验**：播放队列支持搜索、批量操作与误操作撤销；三种播放模式（列表循环 / 单曲循环 / 随机）、音量与静音、播放条工具按钮自定义，歌曲行可配置单击或双击播放及列表密度
 - **播放页风格**：经典唱片、歌词律动、专辑画廊、纯净歌词四种布局，背景单独设置，支持自选图片
 - **播客字幕**：节目字幕、SRT / VTT 导入、云端转写与 whisper.cpp 本地识别；支持自动边播边识别、双语阅读、桌面字幕和本地英译中，详见 [播客字幕](docs/podcast-subtitles.md)
-- **DLNA 投屏**：发现局域网电视/音箱，投放在线或本地音频，按设备能力控制播放、进度和音量，详见 [投屏说明](docs/DLNA.md)
+- **DLNA 投屏**：发现局域网电视/音箱，投放本地音频，按设备能力控制播放、进度和音量，详见 [投屏说明](docs/DLNA.md)
 - **桌面歌词**：独立置顶歌词窗口，支持锁定 / 穿透、快捷键呼出（Ctrl+Alt+K）与自定义样式，逐行 / 逐字同步
 - **系统集成**：系统媒体控制（Windows SMTC / Linux MPRIS / macOS 正在播放，媒体键与蓝牙耳机按键可用）、任务栏缩略图播放控制按钮（Windows）、托盘菜单、开机自启
 - **屏蔽规则**：按歌手 / 关键词屏蔽不喜欢的歌曲（歌名 / 歌手拆词匹配，与移动端同口径）
-- **下载与历史**：无损 / 高音质下载，进度写库、按状态和关键词筛选任务；最近播放可按音源、日期、时段和关键词筛选，并分批加载更早记录
-- **收藏与歌单**：与后端账号云同步，本地 / 在线歌单统一组织，按歌名、歌手和专辑相似度提示跨源重复，由用户选择保留版本；支持歌单分享链接导入
-- **账号状态**：登录凭据由原生系统凭据库保管，不进入 WebView；系统凭据库不可用时提示仅本次会话有效。换号隔离异步请求，头像更新同步到各页面
-- **音源签到**仅对声明支持签到、已登录且开启数据授权的平台生效。自动签到默认开启，可在音源平台管理中关闭或手动签到。
+- **收藏与歌单**：支持本地歌单管理
 - **听歌统计**：播放次数、时长、热门曲目与歌手排行；分享卡片（歌曲 / 歌词卡片导出）
 - **自动更新**：官方版本校验 + 加速节点下载 + MD5 校验；首次启动引导页
 - **外观与皮肤**：浅色 / 深色 / 跟随系统、内置主题、自定义皮肤色板（浅色与深色分别设置）、卡片边框、强调色、封面圆角、壁纸透明度、自定义字体及恢复默认；首页区块可隐藏和排序
-- **列表体验**：歌单、榜单、专辑、歌手及搜索结果自动获取后续页并显示加载进度；搜索可在已加载结果中筛选，后续页面加载失败时可重试；详情列表支持按歌名 / 专辑名 / 歌手名正倒序排序
 - **通知与更新**：站内通告栏 + 消息中心；更新说明按富文本渲染（标题、列表、加粗、可点链接）
 - **低占用**：空闲时单核 1%–3%；迷你窗与桌面歌词窗隐藏即销毁，播放条频谱按需刷新
-- **界面入口**：标题栏「头像 → 通知 → 设置 → 皮肤」；外观与皮肤设置是独立一级页，本地音源首页提供曲库入口、最近播放、本地歌单和最近添加内容
-
-## 界面预览
-
-> 以下均为真实客户端截图（Windows 版，1280 宽）。**截图里出现的在线内容全部来自使用者自行安装的音源包**：
-> 音源包及其接口、内容均**来源于网络**，由第三方提供；本项目**不内置、不分发，也不提供任何在线音源包服务**。
-> 未安装音源包时，应用是一个完整的本地音乐播放器。
-
-| 发现页 · 每日整理 / 榜单精选 | 歌单广场 · 分类浏览 |
-|---|---|
-| ![发现页](docs/screenshots/01-home.jpg) | ![歌单广场](docs/screenshots/02-playlists.jpg) |
-| **排行榜 · 多源热榜** | **播放页 · 唱片封面与逐行歌词** |
-| ![排行榜](docs/screenshots/03-charts.jpg) | ![播放页](docs/screenshots/05-playing.jpg) |
-| **每日推荐 · 按听歌口味** | **音源账号 · 扫码 / 网页登录** |
-| ![每日推荐](docs/screenshots/08-daily-recommend.jpg) | ![音源账号](docs/screenshots/04-source-accounts.jpg) |
-| **音源包 · 安装与更新** | **外观 · 皮肤与背景图** |
-| ![音源包设置](docs/screenshots/06-settings-source-pack.jpg) | ![外观](docs/screenshots/07-appearance.jpg) |
+- **界面入口**：标题栏「头像 → 通知 → 设置 → 皮肤」；外观与皮肤设置是独立一级页，本地音乐首页提供曲库入口、最近播放、本地歌单和最近添加内容
 
 ## 技术栈
 
@@ -103,8 +76,7 @@ Vite 开发服务器固定监听 `http://localhost:1420` —— 端口单源于 
 - 当前生效哪一条由 `app.config.json` 的 `backend.active` 决定（`dev` / `prod`）
 
 > 本地开发复制一份私有配置即可：`Copy-Item app.config.local.json.example app.config.local.json`
-> 再填值，然后跑 `pnpm config:sync`。不填也能开发 —— 本地播放与后端无关，只有在线能力不可用
-> （启动日志会打一条说明原因的 ERROR）。
+> 再填值，然后跑 `pnpm config:sync`。不填也能开发，本地音乐库与播放功能不依赖后端。
 >
 > 发布构建由 [`.github/workflows/release.yml`](.github/workflows/release.yml) 的
 > 「注入私有配置」步骤用仓库 Secret 生成这个文件，缺 Secret 直接构建失败。
@@ -119,7 +91,7 @@ Vite 开发服务器固定监听 `http://localhost:1420` —— 端口单源于 
 
 ```bash
 pnpm config:sync     # 同步到 package.json / tauri.conf.json / Cargo.toml / Cargo.lock /
-                     # src/source-scripts/source-update.ts / src-tauri/src/app_config.rs
+                     # src-tauri/src/app_config.rs
                      # 有 app.config.local.json 时还会生成 src-tauri/src/private_config.rs
 pnpm config:check    # 只校验（已挂进 pnpm build / pnpm test：手改派生文件会直接失败）
 ```
@@ -128,7 +100,7 @@ pnpm config:check    # 只校验（已挂进 pnpm build / pnpm test：手改派�
 - 自有域名、生产后端地址、官网地址走**另一条独立的私有链路**（`app.config.local.json`
   → `private_config.rs` → `runtime_config.rs`），既不进仓库，也不参与一致性校验。
 - 工具独占的配置（tsconfig 选项、vite 构建目标、Cargo 依赖与 profile、NSIS 模板）留在各自文件，
-  不重复记录；完整字段表、护栏位置、私有配置查找顺序、音源包机制、安装包行为见
+  不重复记录；完整字段表、护栏位置、私有配置查找顺序、安装包行为见
   [`docs/CONFIG.md`](docs/CONFIG.md)。
 
 ## 测试
@@ -180,42 +152,33 @@ pnpm build          # 仅前端产物（会先跑 config:sync）
 qt-pc/
 ├── app.config.json          # ★ 唯一配置源：版本号 / 产品名 / ID / 后端地址 / 端口 / 宿主契约版本
 ├── src/                     # 前端（React）
-│   ├── components/          # UI 组件：common / layout / discovery / library / lyric / mine / music-source / notice / onboarding / player / update …
+│   ├── components/          # UI 组件：common / layout / discovery / library / lyric / mine / notice / onboarding / player / update …
 │   │   └── common/ErrorBoundary.tsx  # 渲染异常兜底（路由级 + 常驻页级）
 │   ├── hooks/               # 位置插值、播放事件订阅、分页列表、歌词偏移等
-│   ├── lib/                 # 工具：router / lazyPage（路由级代码分割）/ lrc / skins / storageKeys / source-switch …
+│   ├── lib/                 # 工具：router / lazyPage（路由级代码分割）/ lrc / skins / storageKeys …
 │   ├── services/ipc.ts      # 所有 Tauri invoke 的唯一出口
-│   ├── source-scripts/      # 音源包宿主 facade：统一入口 / 命中线路记账 / 版本检查 / qt-contract（宿主契约）
-│   ├── source-engine/       # 引擎页客户端（跑音源包取链）
 │   ├── stores/              # Zustand：播放 / 队列 / 认证 / 外观 / 屏蔽规则 / 下载 / 数据包注册 …
 │   └── types/               # 与 Rust serde 模型一一对应的 TS 类型
 ├── src-tauri/               # Rust 后端
 │   ├── src/audio/           # 音频引擎（专属线程 + 命令通道）、DSP 音效、队列、HTTP Range 读取
-│   ├── src/provider/        # 音源类型 / 取址缓存（原生 Provider 已删除，取链走音源包线路）
 │   ├── src/db/              # SQLite 存储与迁移
 │   │   └── store/           # 存取层按域拆分：tracks / local / likes / playlists / history / stats / downloads / session / settings
 │   ├── src/app_config.rs    # 配置生成物（唯一读取入口，勿手改）
-│   ├── src/ipc_guard.rs     # 命令调用来源校验（危险命令只允许主窗口调用）
+│   ├── src/ipc_guard.rs     # 命令调用权限校验（危险命令只允许主窗口调用）
 │   ├── src/net_guard.rs     # 出网请求校验（scheme / 私网地址 / host 白名单）
 │   ├── src/app_paths.rs     # 数据 / 日志根目录（Windows / Linux / macOS 三平台口径）
 │   ├── src/smtc.rs          # 系统媒体控制（Windows SMTC / Linux MPRIS / macOS 正在播放）与硬件媒体键
 │   ├── src/taskbar.rs       # 任务栏缩略图工具栏（播放控制三按钮，Windows）
 │   ├── src/lyric_window.rs  # 桌面歌词窗口（动态创建 / 锁定穿透 / 位置校验）
 │   ├── src/commands.rs      # Tauri 命令层
-│   ├── src/source_engine_page.html  # 引擎页（装载 bundle、注入 request 与 chain overlay）
 │   └── tests/               # 集成测试（真实链路 live_astral + FLAC 定位回归 flac_seek）
 ├── scripts/                 # 构建与配置脚本：sync-config（唯一配置源同步）
 ├── tests/                   # 前端测试（含 config.test.ts 配置护栏）
-├── docs/                    # CONFIG.md（配置）/ PACKAGING.md（打包）/ UI-COMPONENTS.md / screenshots（界面截图）
+├── docs/                    # 配置、打包、界面组件与功能说明
 ├── tools/                   # 开发辅助脚本（registry-proxy.mjs）
 ├── DESIGN.md                # 设计文档
 └── REQUIREMENTS.md          # 需求文档
 ```
-
-> **仓库不含任何第三方音源实现**（版权原因）：在线试听依赖运行时安装的音源包
-> （官方 manifest 自动更新，或用户粘贴 `source-bundle.js` 直链自装），仓库里只有
-> 宿主侧 facade（`src/source-scripts/`）与引擎装载层（`src/source-engine/`、
-> `src-tauri/src/source_*.rs`）。卸载音源包后应用仍是完整的本地音乐播放器。
 
 ## 文档
 
@@ -223,26 +186,18 @@ qt-pc/
 |---|---|
 | [`DESIGN.md`](DESIGN.md) | 架构设计、模块边界、接口契约 |
 | [`REQUIREMENTS.md`](REQUIREMENTS.md) | 功能需求与验收标准 |
-| [`docs/CONFIG.md`](docs/CONFIG.md) | **唯一配置源 `app.config.json`**：字段表、同步器用法、发布流程、音源包机制、安装包行为与护栏 |
+| [`docs/CONFIG.md`](docs/CONFIG.md) | **唯一配置源 `app.config.json`**：字段表、同步器用法、发布流程、安装包行为与护栏 |
 | [`docs/PACKAGING.md`](docs/PACKAGING.md) | 三平台打包流程（Windows NSIS / Linux deb+AppImage / macOS app+dmg）、自动发版与常见失败 |
 | [`docs/plan-playlist-merge.md`](docs/plan-playlist-merge.md) | 收藏 / 歌单模型重构方案 |
-| [`docs/collection-matching.md`](docs/collection-matching.md) | 跨源同曲匹配阈值、版本选择与播放源偏好 |
-| [`docs/ACCOUNT-RECOMMENDATIONS.md`](docs/ACCOUNT-RECOMMENDATIONS.md) | 每日推荐与私人 FM 的来源、登录条件、游客上报和平台账号授权 |
-| [`docs/DISCOGS-EFFNET.md`](docs/DISCOGS-EFFNET.md) | 曲风模型安装与许可、整曲缓存、离线识别和上报规则 |
-| [`docs/DISCOGS-400-GENRES-ZH.md`](docs/DISCOGS-400-GENRES-ZH.md) | Discogs 400 个曲风标签的中英对照与输出顺序 |
 | [`docs/podcast-subtitles.md`](docs/podcast-subtitles.md) | 云端 / 本地识别、引擎模型下载、翻译、自动生成与桌面字幕 |
 | [`docs/performance-2026-11-07.md`](docs/performance-2026-11-07.md) | 开发版资源采样、大歌单优化、本地识别与翻译实测 |
 | [`docs/DLNA.md`](docs/DLNA.md) | 局域网投屏使用与设备能力限制 |
 | [`docs/DLNA_IMPLEMENTATION.md`](docs/DLNA_IMPLEMENTATION.md) | 投屏模块、控制代次与可复现协议联调 |
 | [`docs/UI-COMPONENTS.md`](docs/UI-COMPONENTS.md) | **共享 UI 组件清单与使用规则**：写界面前先查这里，按钮/输入/弹窗/空态/骨架全部走 `@/components/ui` |
-| [`docs/screenshots/`](docs/screenshots/) | 界面截图（JPEG，1280 宽），与上文「界面预览」对应；在线内容均来自使用者自行安装的音源包 |
 
 ## 已知限制
 
 - 音频格式不支持 APE / WMA / DSD（解码依赖 symphonia）
-- 在线能力依赖音源包：未安装时搜索/榜单/在线歌单不可用（本地音乐不受影响）
-- 部分音源的无损取址在无无损源时会回退到有损（下载扩展名按实际返回的 URL 决定）
-- 逐字歌词、音译歌词仅在音源包支持时可用（qrc / krc 加密歌词暂未实现）
 
 平台相关：
 
@@ -268,6 +223,4 @@ node tools/registry-proxy.mjs   # 监听 127.0.0.1:8650
 
 ## 协议
 
-本项目以 [Apache-2.0](LICENSE) 协议发布，并附带[补充条款](LICENSE-SUPPLEMENTARY.md)
-（仓库不含音源实现、音源包风险由使用者自担等内容）。代码仅供学习交流，
-使用者需自行承担因使用第三方接口产生的风险。
+本项目以 [Apache-2.0](LICENSE) 协议发布。
