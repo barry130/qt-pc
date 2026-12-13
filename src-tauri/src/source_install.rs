@@ -83,6 +83,8 @@ const PROBE_RANGE_MAX_BYTES: usize = 512 * 1024;
 const PROBE_INTERVAL_SECS: i64 = 4 * 60 * 60;
 /// 包体防呆下限（正常 bundle ≥ 100KB；挡重定向到 HTML 错误页之类）
 const MIN_PACK_BYTES: usize = 1024;
+const MAX_PACK_BYTES: usize = 16 * 1024 * 1024;
+const PACK_TOO_LARGE: &str = "音源包不能超过 16 MB，请检查所选文件";
 
 /// 已安装的音源包（v3 状态条目；meta 与 play 同构）
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -547,6 +549,9 @@ pub struct InstallOutcome {
 /// 安装管线与安装预览（staged）共用：预览能过的包，安装阶段基本不会再
 /// 栽在这些静态门槛上。
 fn validate_pack_text(dir: &Path, text: &str) -> Result<PackHeader, String> {
+    if text.len() > MAX_PACK_BYTES {
+        return Err(PACK_TOO_LARGE.to_string());
+    }
     let header = parse_pack_header(text)
         .ok_or_else(|| "不是可安装的音源包（首行缺少 __QT_PACK__ 包头）".to_string())?;
     if text.len() < MIN_PACK_BYTES {
@@ -1496,6 +1501,27 @@ pub async fn cmd_source_install_from_text(app: AppHandle, text: String) -> Resul
     serde_json::to_value(&outcome).map_err(|e| e.to_string())
 }
 
+fn read_local_pack(path: &Path) -> Result<String, String> {
+    use std::io::Read;
+
+    let file = std::fs::File::open(path).map_err(|error| format!("读取文件失败: {error}"))?;
+    let size = file.metadata().map_err(|error| format!("读取文件信息失败: {error}"))?.len();
+    if size > MAX_PACK_BYTES as u64 {
+        return Err(PACK_TOO_LARGE.to_string());
+    }
+    let mut bytes = Vec::with_capacity(size as usize);
+    file.take(MAX_PACK_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("读取文件失败: {error}"))?;
+    if bytes.len() > MAX_PACK_BYTES {
+        return Err(PACK_TOO_LARGE.to_string());
+    }
+    if bytes.is_empty() {
+        return Err("所选音源包为空，请重新选择".to_string());
+    }
+    String::from_utf8(bytes).map_err(|_| "音源包不是有效的 UTF-8 文本".to_string())
+}
+
 /// 从本地文件安装：系统文件选择框（.js）→ 读文本 → 统一安装管线。
 /// 用户取消返回 null。
 #[tauri::command(rename = "source_install_local_file")]
@@ -1519,7 +1545,7 @@ pub async fn cmd_source_install_local_file(app: AppHandle) -> Result<Option<Valu
     let path = picked
         .into_path()
         .map_err(|e| format!("无效的文件路径: {e:?}"))?;
-    let text = std::fs::read_to_string(&path).map_err(|e| format!("读取文件失败: {e}"))?;
+    let text = read_local_pack(&path)?;
     let dir = source_bundle::bundle_dir(&app);
     // 来源展示只记文件名（完整本机路径没必要进状态文件）
     let file_ref = path
@@ -1585,7 +1611,7 @@ pub async fn cmd_source_stage_from_file(app: AppHandle) -> Result<Option<Value>,
     let path = picked
         .into_path()
         .map_err(|e| format!("无效的文件路径: {e:?}"))?;
-    let text = std::fs::read_to_string(&path).map_err(|e| format!("读取文件失败: {e}"))?;
+    let text = read_local_pack(&path)?;
     let file_ref = path
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
@@ -2160,6 +2186,22 @@ mod tests {
         format!(
             "{SIGNED_OFFICIAL_TEXT}/*__QT_SIGN__{{\"alg\":\"ed25519\",\"sig\":\"{SIGNED_OFFICIAL_SIG_B64}\"}}*/\n"
         )
+    }
+
+    #[test]
+    fn local_pack_rejects_empty_oversized_and_invalid_text_before_install() {
+        let dir = tmp_dir("local-pack-limits");
+        let path = dir.join("source.js");
+        let file = std::fs::File::create(&path).unwrap();
+        assert!(read_local_pack(&path).unwrap_err().contains("为空"));
+        file.set_len(MAX_PACK_BYTES as u64 + 1).unwrap();
+        drop(file);
+        assert_eq!(read_local_pack(&path).unwrap_err(), PACK_TOO_LARGE);
+        std::fs::write(&path, [0xff]).unwrap();
+        assert!(read_local_pack(&path).unwrap_err().contains("UTF-8"));
+        let text = pack_text(PACK_KIND_PLAY, "test-pack", 1, true);
+        std::fs::write(&path, &text).unwrap();
+        assert_eq!(read_local_pack(&path).unwrap(), text);
     }
 
     #[test]

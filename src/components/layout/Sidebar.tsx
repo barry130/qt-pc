@@ -21,6 +21,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import { useMusicSourceStore } from "@/stores/musicSource";
+import { songSearchDestination } from "@/lib/search-params";
 import { useAppearanceStore } from "@/stores/appearance";
 import { useSourceLabel, useSourceSupports, useAnySourceSupports } from "@/stores/sourceRegistry";
 import { cn } from "@/lib/utils";
@@ -123,7 +124,7 @@ export function Sidebar(): React.JSX.Element {
   const onlineItems = ONLINE_ITEMS.map((item) => {
     const nav = withLabel(item);
     let disabledReason: string | undefined;
-    if (isLocal) {
+    if (isLocal && nav.to !== "/") {
       disabledReason = "本地模式下不可用，请切换在线音源";
     } else if (
       (nav.to === "/daily" && !supportsDaily) ||
@@ -172,8 +173,7 @@ export function Sidebar(): React.JSX.Element {
       </div>
       <div className="hidden shrink-0 px-3 pb-4 codex:block">
         <Link
-          to="/search"
-          search={{ q: "", type: "song" }}
+          {...songSearchDestination(isLocal)}
           aria-label={t("sidebar.search")}
           title={collapsed ? t("sidebar.search") : undefined}
           className={buttonClass({
@@ -183,12 +183,7 @@ export function Sidebar(): React.JSX.Element {
           })}
         >
           <Search className="h-4 w-4 shrink-0" aria-hidden />
-          {!collapsed && (
-            <>
-              <span className="truncate">{t("sidebar.search")}</span>
-              <kbd className="ml-auto shrink-0 text-3xs text-muted-foreground">Ctrl K</kbd>
-            </>
-          )}
+          {!collapsed && <span className="truncate">{t("sidebar.search")}</span>}
         </Link>
       </div>
       {/* flex-1：导航整体撑满侧边栏高度，内容超出时靠 overflow 滚动。
@@ -231,7 +226,7 @@ export function Sidebar(): React.JSX.Element {
             <NavGroup
               title={
                 isLocal
-                  ? t("sidebar.group.onlineUnavailable")
+                  ? t("sidebar.group.listen")
                   : t("sidebar.group.online", { source: sourceName })
               }
               collapsed={collapsed}

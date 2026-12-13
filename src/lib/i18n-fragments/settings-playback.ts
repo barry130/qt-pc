@@ -7,6 +7,13 @@ import { defineFragment } from "@/lib/i18n-fragment";
  */
 export const messages = defineFragment({
   zh: {
+    "settings.playback.rowClick": "歌曲行播放方式",
+    "settings.playback.single": "单击",
+    "settings.playback.double": "双击",
+    "settings.playback.density": "歌曲列表密度",
+    "settings.playback.compact": "紧凑",
+    "settings.playback.standard": "标准",
+    "settings.playback.comfortable": "舒适",
     "settings.playback.startupAutoplay.title": "启动时自动播放音乐",
     "settings.playback.startupAutoplay.desc": "打开则下次启动自动续播音乐，关闭时保持暂停。",
     "settings.playback.outputDevice.title": "音频输出设备",
@@ -26,6 +33,13 @@ export const messages = defineFragment({
     "settings.playback.speed.desc": "当前 {speed}；立即生效并记忆",
   },
   en: {
+    "settings.playback.rowClick": "Play a song with",
+    "settings.playback.single": "One click",
+    "settings.playback.double": "Double click",
+    "settings.playback.density": "Song list density",
+    "settings.playback.compact": "Compact",
+    "settings.playback.standard": "Standard",
+    "settings.playback.comfortable": "Comfortable",
     "settings.playback.startupAutoplay.title": "Play music on startup",
     "settings.playback.startupAutoplay.desc": "Resume music on the next launch when enabled; otherwise stay paused.",
     "settings.playback.outputDevice.title": "Audio output device",

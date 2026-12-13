@@ -11,6 +11,9 @@ export const messages = defineFragment({
     // 三块的 UI 与文案键已随组件一起移入「音源平台管理」页（该页为硬编码中文）。
     "settings.sourcePackage.kindMeta": "数据包",
     "settings.sourcePackage.kindPlay": "播放包",
+    "settings.sourcePackage.localMode": "当前使用本地音乐",
+    "settings.sourcePackage.chooseSource": "选择在线音源",
+    "settings.sourcePackage.chooseSourceDesc": "选择音源后即可在线搜索和浏览歌单，不会打断当前播放。",
     "settings.sourcePackage.dataPackTitle": "数据包",
     "settings.sourcePackage.dataPackDesc": "搜索 / 歌单 / 歌词 / 封面的数据源",
     "settings.sourcePackage.playPackTitle": "播放包",
@@ -86,6 +89,9 @@ export const messages = defineFragment({
     // merged Source Platforms page (hardcoded zh); only pack management stays here.
     "settings.sourcePackage.kindMeta": "Data pack",
     "settings.sourcePackage.kindPlay": "Playback pack",
+    "settings.sourcePackage.localMode": "Using local music",
+    "settings.sourcePackage.chooseSource": "Choose an online source",
+    "settings.sourcePackage.chooseSourceDesc": "Choose a source to search online and browse playlists without interrupting playback.",
     "settings.sourcePackage.dataPackTitle": "Data pack",
     "settings.sourcePackage.dataPackDesc": "Data source for search, playlists, lyrics and covers",
     "settings.sourcePackage.playPackTitle": "Playback pack",

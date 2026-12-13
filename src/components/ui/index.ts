@@ -26,6 +26,7 @@ export {
   HeroEyebrow,
   HeroMeta,
   HeroPlayButton,
+  HeroSearchInput,
   HeroTitle,
 } from "./hero";
 export { PageHeader, SectionHeader, Card } from "./section";

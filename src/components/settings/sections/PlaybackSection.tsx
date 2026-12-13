@@ -6,9 +6,12 @@ import { errMsg } from "@/lib/utils";
 import * as ipc from "@/services/ipc";
 import { SettingRow, Switch } from "../controls";
 import { Select } from "@/components/ui/form";
+import { Segmented } from "@/components/ui";
+import { useListPreferences } from "@/stores/listPreferences";
 
 export function PlaybackSection(): React.JSX.Element {
   const tr = useT();
+  const { density, doubleClick } = useListPreferences();
   const [devices, setDevices] = useState<string[]>([]);
   const [current, setCurrent] = useState<string>("");
   const [outputMode, setOutputModeState] = useState<ipc.OutputMode>("shared");
@@ -131,6 +134,16 @@ export function PlaybackSection(): React.JSX.Element {
 
   return (
     <div className="max-w-4xl divide-y divide-border">
+      <SettingRow title={tr("settings.playback.rowClick")}>
+        <Segmented label={tr("settings.playback.rowClick")} value={doubleClick ? "double" : "single"}
+          options={[{ value: "single", label: tr("settings.playback.single") }, { value: "double", label: tr("settings.playback.double") }]}
+          onChange={(value) => useListPreferences.setState({ doubleClick: value === "double" })} />
+      </SettingRow>
+      <SettingRow title={tr("settings.playback.density")}>
+        <Segmented label={tr("settings.playback.density")} value={density}
+          options={(["compact", "standard", "comfortable"] as const).map((value) => ({ value, label: tr(`settings.playback.${value}`) }))}
+          onChange={(value) => useListPreferences.setState({ density: value })} />
+      </SettingRow>
       <SettingRow
         title={tr("settings.playback.startupAutoplay.title")}
         description={tr("settings.playback.startupAutoplay.desc")}

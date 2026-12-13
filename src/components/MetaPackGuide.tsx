@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { useLocation, useNavigate } from "@tanstack/react-router";
+import { useListPreferences } from "@/stores/listPreferences";
 import { Database, Settings2 } from "lucide-react";
 import { Button, Modal } from "@/components/ui";
 import { getSourceState } from "@/source-scripts/source-update";
@@ -60,7 +61,8 @@ export function MetaPackGuide(): React.JSX.Element | null {
   };
 
   // 首次启动引导（/onboarding）进行中不弹，避免两场引导叠在一起
-  if (pathname === "/onboarding") return null;
+  const hidden = useListPreferences((prefs) => prefs.hideGuide);
+  if (pathname !== "/" || hidden) return null;
   // 首次启动的免责声明也在这层浮层里（同一个 z-[60]/z-50 家族）：
   // 全新安装必然没装数据包，两边一起弹就是两份「先读这个」，等声明读完再谈装包
   if (disclaimerOpen) return null;
@@ -110,6 +112,7 @@ export function MetaPackGuide(): React.JSX.Element | null {
           >
             暂不安装（仅使用本地音乐，下次启动会再次提醒）
           </Button>
+          <Button variant="ghost" onClick={() => useListPreferences.setState({ hideGuide: true })}>不再提醒</Button>
         </div>
       </div>
     </Modal>

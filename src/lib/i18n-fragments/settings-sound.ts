@@ -11,6 +11,7 @@ export const messages = defineFragment({
   zh: {
     "settings.sound.loading": "正在读取音效设置…",
 
+    "settings.sound.scene.title": "播放场景",
     "settings.sound.loudnorm.title": "响度归一化",
     "settings.sound.loudnorm.desc": "按曲目实际响度自动调增益（±12dB），切歌不再忽大忽小",
 
@@ -84,6 +85,7 @@ export const messages = defineFragment({
   en: {
     "settings.sound.loading": "Reading sound settings…",
 
+    "settings.sound.scene.title": "Listening presets",
     "settings.sound.loudnorm.title": "Loudness normalization",
     "settings.sound.loudnorm.desc":
       "Adjusts gain to each track's actual loudness (±12dB) so volume stays even between tracks",

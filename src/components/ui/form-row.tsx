@@ -25,6 +25,7 @@ export function FormRow(props: {
 }): React.JSX.Element {
   return (
     <div
+      data-setting-title={typeof props.title === "string" ? props.title : undefined}
       className={cn(
         "flex flex-wrap justify-between gap-x-4 gap-y-2 py-3 codex:py-4",
         props.align === "start" ? "items-start" : "items-center",

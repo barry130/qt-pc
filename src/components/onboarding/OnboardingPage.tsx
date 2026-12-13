@@ -3,6 +3,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { Check, Disc3, FolderPlus } from "lucide-react";
 import * as ipc from "@/services/ipc";
 import { useMusicSourceStore } from "@/stores/musicSource";
+import { useListPreferences } from "@/stores/listPreferences";
 import { useSourceRegistryStore } from "@/stores/sourceRegistry";
 import { Button } from "@/components/ui";
 import { CONTROL_TRACK } from "@/components/ui/button";
@@ -32,6 +33,7 @@ export function OnboardingPage(): React.JSX.Element {
 
   const [step, setStep] = useState(0);
   const [saving, setSaving] = useState(false);
+  const [mode, setMode] = useState<"local" | "online" | "both" | "later">("local");
 
   // 本地优先：引导只跑一次（settings.onboarded 门控），进来先把默认来源
   // 收敛到本地音乐；在线音源需要用户在引导里主动选择才切换。
@@ -48,7 +50,10 @@ export function OnboardingPage(): React.JSX.Element {
     } catch {
       // 标记没写上最多是下次再引导一次，不该卡住用户
     }
-    await navigate({ to: "/" });
+    useListPreferences.setState({ hideGuide: step > 0 && mode === "local" });
+    if (step > 0 && (mode === "online" || mode === "both") && !onlineSources.length) {
+      await navigate({ to: "/settings/$section", params: { section: "source-package" } });
+    } else await navigate({ to: "/" });
     setSaving(false);
   };
 
@@ -88,26 +93,29 @@ export function OnboardingPage(): React.JSX.Element {
             <div className={cn("mt-4 grid grid-cols-2 gap-2", CONTROL_TRACK)}>
               <Button
                 variant="choice"
-                selected={activeSourceId === "local"}
-                onClick={() => setActiveSource("local")}
+                selected={mode === "local"}
+                onClick={() => { setMode("local"); setActiveSource("local"); }}
                 className="relative col-span-2 h-auto items-start flex-col gap-0 p-3"
               >
                 <div className="text-sm font-medium">本地音乐</div>
                 <div className="mt-0.5 text-2xs text-muted-foreground">
                   播放自己电脑里的音乐（推荐）
                 </div>
-                {activeSourceId === "local" && (
+                {mode === "local" && (
                   <Check className="absolute right-2 top-2 h-3.5 w-3.5 text-primary" />
                 )}
               </Button>
+              {!onlineSources.length && <Button variant="choice" selected={mode === "online"} onClick={() => setMode("online")}>在线音乐</Button>}
+              <Button variant="choice" selected={mode === "both"} onClick={() => { setMode("both"); setActiveSource(onlineSources[0]?.id ?? "local"); }}>本地与在线</Button>
+              <Button variant="choice" selected={mode === "later"} onClick={() => { setMode("later"); setActiveSource("local"); }}>稍后配置</Button>
               {onlineSources.map((source) => {
-                const active = activeSourceId === source.id;
+                const active = mode === "online" && activeSourceId === source.id;
                 return (
                   <Button
                     key={source.id}
                     variant="choice"
                     selected={active}
-                    onClick={() => setActiveSource(source.id)}
+                    onClick={() => { setMode("online"); setActiveSource(source.id); }}
                     className="relative h-auto items-start flex-col gap-0 p-3"
                   >
                     <div className="text-sm font-medium">{source.name}</div>
@@ -127,7 +135,7 @@ export function OnboardingPage(): React.JSX.Element {
           </section>
         )}
 
-        {step === 2 && (
+        {step === 2 && (mode === "local" || mode === "both") && (
           <section className="text-center">
             <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-xl bg-primary/15">
               <FolderPlus className="h-7 w-7 text-primary" />
@@ -141,6 +149,7 @@ export function OnboardingPage(): React.JSX.Element {
               variant="link"
               onClick={async () => {
                 await ipc.setSetting(ONBOARDING_KEY, "1").catch(() => {});
+                useListPreferences.setState({ hideGuide: mode === "local" });
                 await navigate({ to: "/library/folders" });
               }}
               className="mt-4"
@@ -150,6 +159,7 @@ export function OnboardingPage(): React.JSX.Element {
           </section>
         )}
 
+        {step === 2 && mode !== "local" && <p className="mt-4 text-center text-sm text-muted-foreground">{mode === "later" ? "以后可在设置里安装音源包，或在本地曲库添加文件夹。" : onlineSources.length ? "已选择在线音源，可以开始搜索音乐。" : "开始使用后将打开音源包设置，安装数据包用于搜索，播放包用于试听。"}</p>}
         <div className="mt-8 flex items-center justify-between">
           <Button
             variant="ghost"

@@ -15,6 +15,22 @@ export const SEARCH_TYPES = ["song", "playlist", "artist", "album"] as const;
 
 export type SearchType = (typeof SEARCH_TYPES)[number];
 
+declare module "@tanstack/react-router" {
+  interface HistoryState {
+    focusRequest?: number;
+  }
+}
+
+export function requestFocus(previous: { focusRequest?: number }) {
+  return { focusRequest: (previous.focusRequest ?? 0) + 1 };
+}
+
+export function songSearchDestination(local: boolean, query = "") {
+  return local
+    ? { to: "/library", search: { q: query }, state: requestFocus } as const
+    : { to: "/search", search: { q: query, type: "song" } } as const;
+}
+
 /** URL 里的 type 不可信（用户可手改、旧书签可能没有）⇒ 收敛到合法值，缺省「歌曲」 */
 export function parseSearchType(value: unknown): SearchType {
   return SEARCH_TYPES.includes(value as SearchType) ? (value as SearchType) : "song";

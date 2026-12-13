@@ -14,30 +14,22 @@ import { DownloadSection } from "@/components/settings/sections/DownloadSection"
 import { DislikeSection } from "@/components/settings/sections/DislikeSection";
 import { NetworkSection } from "@/components/settings/sections/NetworkSection";
 import { AiSection } from "@/components/settings/sections/AiSection";
-import { useT, type MessageKey } from "@/lib/i18n";
-import { useEffect, useRef } from "react";
-
-// 页签文案走 i18n（B6 第二轮，R84）：这里只存键，显示时再取当前语言的词条
-const SECTION_TITLES: Record<string, MessageKey> = {
-  general: "settings.section.general",
-  // 「外观」不在这里：它已提为一级页面 /appearance，入口在标题栏右侧「皮肤」按钮
-  // （用户 2026-10-31 要求「把设置里面的外观删掉，改为这个按键进去」）
-  "desktop-lyric": "settings.section.desktopLyric",
-  playback: "settings.section.playback",
-  "player-bar": "settings.section.playerBar",
-  sound: "settings.section.sound",
-  download: "settings.section.download",
-  network: "settings.section.network",
-  ai: "settings.section.ai",
-  dislike: "settings.section.dislike",
-  "source-package": "settings.section.sourcePackage",
-  shortcut: "settings.section.shortcut",
-  about: "settings.section.about",
-};
+import { Input } from "@/components/ui";
+import { useT } from "@/lib/i18n";
+import { isComposingEnter } from "@/lib/keyboard";
+import { requestFocus } from "@/lib/search-params";
+import { searchSettings, SETTINGS_SECTIONS, type SettingsMatch } from "@/lib/settings-search";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 function SettingsTabs(props: { active: string }): React.JSX.Element {
   const navigate = useNavigate();
   const tr = useT();
+  const [query, setQuery] = useState("");
+  const matches = searchSettings(query);
+  const open = ({ section, focus }: SettingsMatch): void => {
+    setQuery("");
+    void navigate({ to: "/settings/$section", params: { section }, search: focus ? { focus } : {}, state: focus ? requestFocus : undefined });
+  };
   const navigationRef = useRef<HTMLElement>(null);
   useEffect(() => {
     const navigation = navigationRef.current;
@@ -50,28 +42,48 @@ function SettingsTabs(props: { active: string }): React.JSX.Element {
     observer.observe(navigation);
     if (current) observer.observe(current);
     return () => observer.disconnect();
-  }, [props.active]);
+  }, [props.active, query]);
   // 音源包有可用更新时标签亮红点（发现只提示，进设置页逐条应用）
   const offers = useSourceUpdateStore((s) => s.offers);
   const sourceDot = offers.length > 0;
   return (
-    <nav ref={navigationRef} aria-label={tr("settings.title")} className="mb-1 flex gap-1 overflow-x-auto border-b border-border/70 pb-2 @min-[42rem]/workspace:flex-col @min-[42rem]/workspace:overflow-visible @min-[42rem]/workspace:border-b-0">
-      {Object.entries(SECTION_TITLES).map(([key, labelKey]) => (
+    <>
+      <div className="sticky top-0 z-10 bg-background pb-2">
+        <Input
+          type="search"
+          aria-label={tr("settings.search")}
+          placeholder={tr("settings.search")}
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+          onKeyDown={(event) => {
+            if (isComposingEnter(event)) return;
+            if (event.key === "Escape" && query) {
+              event.preventDefault();
+              event.stopPropagation();
+              setQuery("");
+            } else if (event.key === "Enter" && matches[0]) {
+              event.preventDefault();
+              open(matches[0]);
+            }
+          }}
+        />
+      </div>
+      <nav ref={navigationRef} aria-label={tr("settings.title")} className="mb-1 flex gap-1 overflow-x-auto border-b border-border/70 pb-2 @min-[42rem]/workspace:flex-col @min-[42rem]/workspace:overflow-visible @min-[42rem]/workspace:border-b-0">
+      {matches.length === 0 && <p role="status" className="px-2 py-2 text-xs text-muted-foreground">{tr("settings.searchEmpty")}</p>}
+      {matches.map((match) => (
         <button
-          key={key}
+          key={match.focus ?? match.section}
           type="button"
-          aria-current={props.active === key ? "page" : undefined}
-          onClick={() =>
-            void navigate({ to: "/settings/$section", params: { section: key } })
-          }
-          className={`relative shrink-0 whitespace-nowrap rounded-lg px-3 py-2 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring @min-[42rem]/workspace:text-left ${
-            props.active === key
+          aria-current={!match.focus && props.active === match.section ? "page" : undefined}
+          onClick={() => open(match)}
+          className={`relative shrink-0 scroll-mt-10 whitespace-nowrap rounded-lg px-3 py-2 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring @min-[42rem]/workspace:whitespace-normal @min-[42rem]/workspace:text-left ${
+            !match.focus && props.active === match.section
               ? "bg-secondary font-medium text-foreground"
               : "text-muted-foreground hover:bg-secondary/60 hover:text-foreground"
           }`}
         >
-          {tr(labelKey)}
-          {key === "source-package" && sourceDot && (
+          {match.focus ? <><span className="block text-3xs text-muted-foreground">{match.label}</span>{tr(match.focus)}</> : match.label}
+          {match.section === "source-package" && sourceDot && (
             <span
               aria-label="有可用更新"
               className="absolute right-0.5 top-1.5 inline-block h-1.5 w-1.5 rounded-full bg-destructive"
@@ -79,14 +91,45 @@ function SettingsTabs(props: { active: string }): React.JSX.Element {
           )}
         </button>
       ))}
-    </nav>
+      </nav>
+    </>
   );
 }
 
-export function SettingsPage(props: { section: string }): React.JSX.Element {
+export function SettingsPage(props: { section: string; focus?: string; locationKey?: string }): React.JSX.Element {
   const tr = useT();
-  const labelKey = SECTION_TITLES[props.section];
-  const title = labelKey ? tr(labelKey) : tr("settings.title");
+  const section = SETTINGS_SECTIONS.find((entry) => entry.section === props.section);
+  const title = section ? tr(section.title) : tr("settings.title");
+  const contentRef = useRef<HTMLDivElement>(null);
+  const row = section?.rows?.find(([key]) => key === props.focus);
+  const target = row && tr(row[0]);
+  useLayoutEffect(() => {
+    const content = contentRef.current;
+    if (!content) return;
+    if (content.parentElement) content.parentElement.scrollTop = 0;
+    if (!target) return;
+    let highlight: HTMLElement | undefined;
+    const observer = new MutationObserver(reveal);
+    function reveal(): void {
+      highlight = Array.from(contentRef.current?.querySelectorAll<HTMLElement>("[data-setting-title]") ?? [])
+        .find((element) => element.dataset.settingTitle === target);
+      if (!highlight) return;
+      observer.disconnect();
+      highlight.scrollIntoView?.({ block: "center" });
+      highlight.classList.add("bg-primary/10", "rounded-lg");
+    }
+    observer.observe(content, { childList: true, subtree: true });
+    reveal();
+    const clear = (): void => {
+      observer.disconnect();
+      highlight?.classList.remove("bg-primary/10", "rounded-lg");
+    };
+    const timer = window.setTimeout(clear, 3000);
+    return () => {
+      window.clearTimeout(timer);
+      clear();
+    };
+  }, [props.section, target, props.locationKey]);
   return (
     <PageContainer
       title={tr("settings.titleWithSection", { section: title })}
@@ -94,6 +137,7 @@ export function SettingsPage(props: { section: string }): React.JSX.Element {
       // 所有主题统一：正文够宽（42rem）时分区导航竖排在左栏，窄时回到顶部横排
       headerLayout="side"
     >
+      <div ref={contentRef}>
       {props.section === "general" ? (
         <GeneralSection />
       ) : props.section === "desktop-lyric" ? (
@@ -123,6 +167,7 @@ export function SettingsPage(props: { section: string }): React.JSX.Element {
       ) : (
         <GenericSection hint={title} />
       )}
+      </div>
     </PageContainer>
   );
 }

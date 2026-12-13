@@ -667,9 +667,9 @@ function hasMoreOf(payload: { hasMore?: boolean }, songCount: number): boolean {
 export const PLAY_PACK_MISSING_MARKER = "未安装播放音源包";
 
 /** 取链失败原因若为缺播放包 → 派发全局事件（PlayPackPrompt 弹安装引导） */
-function maybeEmitPlayPackMissing(errText: string): void {
+function maybeEmitPlayPackMissing(errText: string, track: Track): void {
   if (errText.includes(PLAY_PACK_MISSING_MARKER)) {
-    window.dispatchEvent(new CustomEvent("qt-play-pack-missing"));
+    window.dispatchEvent(new CustomEvent("qt-play-pack-missing", { detail: track }));
   }
 }
 
@@ -754,14 +754,14 @@ export async function resolvePlayUrlDetailed(
     // 失败死因（逐线路 trace）也记下来：面板显示「上次取链死因」，
     // 否则「取不到地址」在 PC 上完全不可诊断（2026-09-24 kg 不换源即此类）
     rememberPlayUrlMiss(track, quality, resolved.error);
-    maybeEmitPlayPackMissing(resolved.error);
+    maybeEmitPlayPackMissing(resolved.error, track);
     stalled = resolved.stalled;
   } catch (e) {
     // 引擎层已尽力（多线路换源 + 跨源兜底）：本次播放失败
     if (isSourcePolicyError(e)) throw e;
     const msg = e instanceof Error ? e.message : String(e);
     rememberPlayUrlMiss(track, quality, msg);
-    maybeEmitPlayPackMissing(msg);
+    maybeEmitPlayPackMissing(msg, track);
     stalled = true;
   }
   return { url: "", stalled, referer: "", size: null, actualQuality: "" };
@@ -853,7 +853,12 @@ export async function getPlaylistCategories(
     { source },
     (p) => p.list as ContractPlaylistCategory[] | undefined,
   );
-  return list.map((item) => ({ id: item.id, name: item.name, group: item.group }));
+  const categoryLabel = (text: string) => text.replace(/&(?:amp|#0*38|#x0*26);/gi, "&");
+  return list.map((item) => ({
+    id: item.id,
+    name: categoryLabel(item.name),
+    group: item.group ? categoryLabel(item.group) : item.group,
+  }));
 }
 
 /**

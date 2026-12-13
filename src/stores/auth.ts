@@ -418,7 +418,7 @@ export async function syncLikesWithReconcile(epoch: number, generation: number):
 }
 
 /** 从 me 响应里取当前账号 uid（兼容 user 嵌套与平铺两种形状） */
-function profileUid(profile: Record<string, unknown> | null): string {
+export function profileUid(profile: Record<string, unknown> | null): string {
   if (!profile) return "";
   const user = profile.user as Record<string, unknown> | null | undefined;
   for (const v of [profile.id, profile.uid, user?.id, user?.uid]) {

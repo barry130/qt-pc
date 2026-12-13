@@ -65,10 +65,10 @@ const CACHE_TTL_MS = 10 * 60 * 1000;
 type Candidate = { track: Track; score: number };
 const cache = new Map<string, { at: number; items: Candidate[] }>();
 let cacheGeneration = 0;
-const requests = new Map<string, number>();
+const requests = new Map<string, Promise<Candidate[]>>();
 
 function cacheKey(track: Track, page: number, size: number): string {
-  return `${track.platform}:${track.id}:${page}:${size}`;
+  return JSON.stringify([track.platform, track.id, track.title, track.singer, track.duration, track.version, page, size]);
 }
 
 /** 取缓存（过期/缺失返回 null）；命中时顺手把键提到队尾，维持 FIFO 顺序 */
@@ -131,11 +131,30 @@ export async function findSourceCandidates(
   if (opts?.force !== true) {
     const cached = cacheGet(key);
     if (cached !== null) return cached;
+    const pending = requests.get(key);
+    if (pending) return pending;
   }
-  // 聚合搜索只查用户勾选的音源（设置 → 音源包 → 聚合搜索音源；null = 全部）
   const generation = cacheGeneration;
-  const request = (requests.get(key) ?? 0) + 1;
+  const request = searchCandidates(track, keyword, page, size).then((result) => {
+    if (generation !== cacheGeneration) throw new Error("音乐源设置或换源候选已变化，请重试");
+    return result;
+  });
   requests.set(key, request);
+  try {
+    const result = await request;
+    if (generation !== cacheGeneration) throw new Error("音乐源设置或换源候选已变化，请重试");
+    if (requests.get(key) === request) cacheSet(key, result);
+    return result;
+  } finally {
+    if (requests.get(key) === request) requests.delete(key);
+  }
+}
+
+function versionOf(track: Track) {
+  return (track.version || track.title.match(/\b(?:live|remix|instrumental|acoustic|demo)\b|现场|伴奏|翻唱|纯音乐/i)?.[0] || "").toLowerCase().replace("现场", "live");
+}
+
+async function searchCandidates(track: Track, keyword: string, page: number, size: number) {
   const batches = await searchAllBatches(keyword, page, size, (await readAggregateSources()) ?? undefined);
   const out: { track: Track; score: number }[] = [];
   const seen = new Set<string>();
@@ -150,9 +169,13 @@ export async function findSourceCandidates(
       out.push({ track: candidate, score });
     }
   }
-  out.sort((a, b) => b.score - a.score);
-  const result = out.slice(0, MAX_CANDIDATES);
-  if (generation !== cacheGeneration) throw new Error("音乐源设置或换源候选已变化，请重试");
-  if (requests.get(key) === request) cacheSet(key, result);
-  return result;
+  const version = versionOf(track);
+  const rank = (candidate: Candidate) => {
+    const duration = candidate.track.duration;
+    const delta = duration > 0 && track.duration > 0 ? Math.abs(duration - track.duration) : null;
+    return candidate.score - (versionOf(candidate.track) !== version ? 4 : 0) +
+      (delta === null ? 0 : delta <= 3 ? 2 : delta > 15 ? -2 : 0);
+  };
+  out.sort((first, next) => rank(next) - rank(first));
+  return out.slice(0, MAX_CANDIDATES);
 }

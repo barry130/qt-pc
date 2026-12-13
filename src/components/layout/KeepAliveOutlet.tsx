@@ -20,6 +20,9 @@
  *    渲染崩溃不应该连累其余页面与整个主界面。
  */
 import { Suspense, useRef } from "react";
+import { useNavigate, useRouterState } from "@tanstack/react-router";
+import { useMusicSourceStore } from "@/stores/musicSource";
+import { packageContinuation, usePackageContinuation } from "@/stores/packageContinuation";
 import { ErrorBoundary } from "@/components/common/ErrorBoundary";
 import { KeepAliveActiveContext } from "@/components/layout/keepAliveActive";
 import { PageFallback, lazyPage, type PageFallbackShape } from "@/lib/lazyPage";
@@ -37,7 +40,23 @@ const PlaylistsPage = lazyPage(
   "PlaylistsPage",
 );
 const ChartsPage = lazyPage(() => import("@/components/discovery/ChartsPage"), "ChartsPage");
-const LibraryPage = lazyPage(() => import("@/components/library/LibraryPage"), "LibraryPage");
+const LibraryPage = lazyPage<{ searchQuery?: string; searchKey?: string; personal?: boolean; onSearchOnline?: (query: string) => void }>(() => import("@/components/library/LibraryPage"), "LibraryPage");
+function LibraryRoute(): React.JSX.Element {
+  const navigate = useNavigate();
+  const query = useRouterState({ select: ({ location }) => location.pathname === "/library" ? location.search.q : undefined });
+  const key = useRouterState({ select: ({ location }) => location.pathname === "/library" ? location.state.__TSR_key : undefined });
+  const personal = useRouterState({ select: ({ location }) => location.search.personal });
+  const searchOnline = (text: string) => {
+    const request = { q: text.trim(), type: "song" } as const;
+    if (useMusicSourceStore.getState().activeSourceId !== "local") {
+      void navigate({ to: "/search", search: request });
+      return;
+    }
+    usePackageContinuation.setState({ pending: packageContinuation(request) });
+    void navigate({ to: "/settings/$section", params: { section: "source-package" } });
+  };
+  return <LibraryPage searchQuery={query} searchKey={key} personal={personal} onSearchOnline={searchOnline} />;
+}
 const LibraryFoldersPage = lazyPage(
   () => import("@/components/library/LibraryFoldersPage"),
   "LibraryFoldersPage",
@@ -71,7 +90,7 @@ export const KEEP_ALIVE_PAGES: Record<string, () => React.JSX.Element> = {
   "/daily-recommend": () => <DailyRecommendPage />,
   "/playlists": () => <PlaylistsPage />,
   "/charts": () => <ChartsPage />,
-  "/library": () => <LibraryPage />,
+  "/library": () => <LibraryRoute />,
   "/library/folders": () => <LibraryFoldersPage />,
   "/downloads": () => <DownloadsPage />,
   "/history": () => <HistoryPage />,

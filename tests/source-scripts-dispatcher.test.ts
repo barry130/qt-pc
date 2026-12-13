@@ -74,6 +74,19 @@ describe("source-scripts dispatcher（纯音源包：app 只经引擎调用）",
     engineMock.calls.length = 0;
   });
 
+  it("歌单分类还原转义的 & 并保留原分类 ID", async () => {
+    engineMock.phase = "ready";
+    engineMock.invokeResult = { list: [
+      { id: "R&#38;B", name: "R&#38;B", group: "Jazz &amp; Soul" },
+      { id: "2", name: "Rock &#x26; Roll", group: null },
+    ] };
+    const { getPlaylistCategories } = await import("@/source-scripts");
+    expect(await getPlaylistCategories("qq")).toEqual([
+      { id: "R&#38;B", name: "R&B", group: "Jazz & Soul" },
+      { id: "2", name: "Rock & Roll", group: null },
+    ]);
+  });
+
   it("数据接口：引擎 payload 映射为 App Playlist 模型", async () => {
     engineMock.phase = "ready";
     engineMock.invokeResult = {

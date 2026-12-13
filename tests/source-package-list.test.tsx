@@ -1,15 +1,25 @@
 // @vitest-environment jsdom
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 import { SourcePackageSection } from "@/components/settings/sections/SourcePackageSection";
 import * as source from "@/source-scripts/source-update";
 import { useSourceUpdateStore } from "@/stores/source-update";
+import { useSourceRegistryStore } from "@/stores/sourceRegistry";
+import { useMusicSourceStore } from "@/stores/musicSource";
+import { PlayPackPrompt } from "@/components/PlayPackPrompt";
+import { usePlayerStore } from "@/stores/player";
+import { packageContinuation, usePackageContinuation } from "@/stores/packageContinuation";
+
+const navigate = vi.hoisted(() => vi.fn());
+vi.mock("@tanstack/react-router", () => ({ useNavigate: () => navigate }));
 
 vi.mock("@/hooks/useOfficialSiteUrl", () => ({ useOfficialSiteUrl: () => "" }));
 vi.mock("@/hooks/useTauriEvent", () => ({ useTauriEvent: () => {} }));
 vi.mock("@/source-scripts/source-update", async (original) => ({
   ...await original<typeof source>(),
   getSourceState: vi.fn(),
+  stageSourceFromFile: vi.fn(),
+  installStagedSource: vi.fn(),
   activateSourcePack: vi.fn(),
   uninstallSourcePack: vi.fn(),
 }));
@@ -24,6 +34,9 @@ function makePack(id: string, kind: source.SourcePackKind): source.SourcePackVo 
 
 beforeEach(() => {
   vi.clearAllMocks();
+  usePackageContinuation.setState({ pending: null });
+  useMusicSourceStore.setState({ activeSourceId: "wyy" });
+  useSourceRegistryStore.setState({ sources: [] });
   let local: source.SourceStateVo = {
     schema: 3, lastCheckAt: 0, activeMetaId: "meta-one", activeId: "play-one",
     packs: [makePack("meta-one", "meta"), makePack("meta-two", "meta"), makePack("play-one", "play")],
@@ -36,6 +49,80 @@ beforeEach(() => {
   vi.mocked(source.uninstallSourcePack).mockImplementation(async (id) => {
     local = { ...local, packs: local.packs.filter((pack) => pack.id !== id) };
   });
+});
+
+it("迟到的缺包响应不弹窗，补装后需用户确认目标歌曲才播放", async () => {
+  const track = { platform: "wyy", id: "first", title: "夜曲", singer: "歌手", album: "", duration: 180, picUrl: "" };
+  const original = usePlayerStore.getState();
+  const play = vi.fn(async () => {});
+  usePlayerStore.setState({ preparingTrack: track, play });
+  const prompt = render(<PlayPackPrompt />);
+  try {
+    act(() => { window.dispatchEvent(new CustomEvent("qt-play-pack-missing", { detail: { ...track, id: "old" } })); });
+    expect(screen.queryByText("去安装")).toBeNull();
+    act(() => { window.dispatchEvent(new CustomEvent("qt-play-pack-missing", { detail: track })); });
+    fireEvent.click(screen.getByText("去安装"));
+    expect(navigate).toHaveBeenCalledWith({ to: "/settings/$section", params: { section: "source-package" } });
+    prompt.unmount();
+    render(<SourcePackageSection />);
+    const resume = await screen.findByText("播放《夜曲》");
+    expect(play).not.toHaveBeenCalled();
+    fireEvent.click(resume);
+    expect(play).toHaveBeenCalledExactlyOnceWith(track);
+    expect(usePackageContinuation.getState().pending).toBeNull();
+  } finally {
+    act(() => {
+      usePlayerStore.setState(original);
+      usePackageContinuation.setState({ pending: null });
+    });
+  }
+});
+
+it.each(["文件选择", "安装预览"])("取消%s后不保留本次补装操作，也不修改已有音源包", async (step) => {
+  const local = useSourceUpdateStore.getState().local;
+  usePackageContinuation.setState({ pending: packageContinuation({ q: "夜曲", type: "song" }) });
+  vi.mocked(source.stageSourceFromFile).mockResolvedValueOnce(step === "文件选择" ? null : {
+    ...makePack("meta-new", "meta"), token: "preview", channel: "file", reference: "meta.js", signatureVerified: false, installedCode: 0,
+  });
+  render(<SourcePackageSection />);
+  fireEvent.click(screen.getByText("从本地文件"));
+  fireEvent.click(screen.getByText("选择文件…"));
+  if (step === "安装预览") {
+    const preview = await screen.findByRole("dialog");
+    fireEvent.click(within(preview).getByText("取消"));
+  }
+  await waitFor(() => expect(usePackageContinuation.getState().pending).toBeNull());
+  expect(source.installStagedSource).not.toHaveBeenCalled();
+  expect(useSourceUpdateStore.getState().local).toEqual(local);
+  expect(navigate).not.toHaveBeenCalled();
+});
+
+it("旧选择框的取消结果不会清除新搜索", async () => {
+  let finish!: (preview: null) => void;
+  vi.mocked(source.stageSourceFromFile).mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+  usePackageContinuation.setState({ pending: packageContinuation({ q: "夜曲", type: "song" }) });
+  render(<SourcePackageSection />);
+  fireEvent.click(screen.getByText("从本地文件"));
+  fireEvent.click(screen.getByText("选择文件…"));
+  const next = packageContinuation({ q: "晴天", type: "song" });
+  await act(async () => {
+    usePackageContinuation.setState({ pending: next });
+    finish(null);
+  });
+  expect(usePackageContinuation.getState().pending).toBe(next);
+  expect(screen.getByText("继续搜索「晴天」")).toBeTruthy();
+});
+
+it("本地模式安装数据包后允许主动选源，不自动切换或展示停用平台", async () => {
+  useMusicSourceStore.setState({ activeSourceId: "local" });
+  useSourceRegistryStore.setState({ sources: [{ id: "qq", name: "QQ音乐", short: "QQ", color: "#000" }] });
+  render(<SourcePackageSection />);
+  const select = await screen.findByRole("combobox", { name: "选择在线音源" });
+  expect(useMusicSourceStore.getState().activeSourceId).toBe("local");
+  expect(within(select).queryByRole("option", { name: "网易云" })).toBeNull();
+  fireEvent.change(select, { target: { value: "qq" } });
+  expect(useMusicSourceStore.getState().activeSourceId).toBe("qq");
+  expect(screen.queryByRole("combobox", { name: "选择在线音源" })).toBeNull();
 });
 
 it("列表保留分组单选，停用只出现在生效数据包的更多操作里", async () => {

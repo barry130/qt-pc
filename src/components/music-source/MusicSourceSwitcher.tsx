@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { useRouter } from "@tanstack/react-router";
 import { Check, ChevronDown } from "lucide-react";
 import { useMusicSourceStore } from "@/stores/musicSource";
 import { useSourceRegistryStore, useSourceLabel } from "@/stores/sourceRegistry";
@@ -24,6 +25,7 @@ import { cn } from "@/lib/utils";
  */
 
 export function MusicSourceSwitcher(): React.JSX.Element {
+  const router = useRouter();
   const activeSourceId = useMusicSourceStore((s) => s.activeSourceId);
   const setActiveSource = useMusicSourceStore((s) => s.setActiveSource);
   const sources = useSourceRegistryStore((s) => s.sources);
@@ -37,24 +39,29 @@ export function MusicSourceSwitcher(): React.JSX.Element {
   /** 切源：只改全局状态，各页按 activeSourceId / generation 依赖自己重取（见文件头注释）。 */
   const applySource = (id: string): void => {
     setActiveSource(id as Parameters<typeof setActiveSource>[0]);
+    if (id === "local" && ["/daily", "/daily-recommend", "/charts", "/playlists"].includes(router.state.location.pathname)) {
+      void router.navigate({ to: "/", replace: true });
+    }
   };
 
   return (
     <Popover
+      className="relative min-w-0 max-w-28 @min-[48rem]/titlebar:max-w-44"
       trigger={(t) => (
         <Button
           aria-label="切换音源"
+          title={`音源：${activeLabel}`}
           aria-haspopup="listbox"
           aria-expanded={t.open}
           onClick={t.toggle}
           // 标题栏里的次级入口不铺底，与无描边的搜索框同一层级；悬停 / 展开时才浮出浅底
           className={cn(
-            "bg-transparent hover:bg-foreground/[0.06] codex:hover:bg-accent",
+            "max-w-full bg-transparent px-2 hover:bg-foreground/[0.06] codex:hover:bg-accent",
             t.open && "bg-foreground/[0.06] codex:bg-accent",
           )}
         >
-          {`音源：${activeLabel}`}
-          <ChevronDown className="h-3 w-3 opacity-60" />
+          <span className="truncate"><span className="hidden @min-[48rem]/titlebar:inline">音源：</span>{activeLabel}</span>
+          <ChevronDown className="h-3 w-3 shrink-0 opacity-60" />
         </Button>
       )}
     >
@@ -68,7 +75,7 @@ export function MusicSourceSwitcher(): React.JSX.Element {
           {sources.length === 0 && (
             <li className="px-3 py-1.5 text-xs text-muted-foreground">数据包未就绪</li>
           )}
-          {sources.map((s) => (
+          {[...sources.filter((source) => source.id !== "local"), { id: "local", name: "本地音乐" }].map((s) => (
             <li key={s.id}>
               <Button
                 variant="choice"

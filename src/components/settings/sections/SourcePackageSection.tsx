@@ -8,10 +8,16 @@ import * as ipc from "@/services/ipc";
 import { SOURCE_META_CHANGED_EVENT, SOURCE_PACK_CHANGED_EVENT } from "@/services/ipc";
 import { activateSourcePack, applySourceUpdate, discoverSourceUpdates, getSourceState, installStagedSource, isPackLinkUrl, lastErrorSummary, packDisplayName, packVersionLabel, shortUpdateDate, stageSourceFromFile, stageSourceFromUrl, uninstallSourcePack, type PackPreviewVo, type PackUpdateOfferVo, type SourcePackVo } from "@/source-scripts/source-update";
 import { useSourceUpdateStore } from "@/stores/source-update";
+import { useMusicSourceStore } from "@/stores/musicSource";
+import { useSourceRegistryStore } from "@/stores/sourceRegistry";
 import { toast, toastError, toastSuccess } from "@/stores/toast";
 import { AudioLines, Circle, CircleAlert, CircleCheck, Database, Ellipsis, ExternalLink, Power, Trash2 } from "lucide-react";
 import { SettingRow } from "../controls";
-import { Button, ConfirmDialog, IconButton, Input, Modal, Popover, Segmented } from "@/components/ui";
+import { Button, ConfirmDialog, IconButton, Input, Modal, Popover, Segmented, Select } from "@/components/ui";
+import { useNavigate } from "@tanstack/react-router";
+import { clearPackageContinuation, usePackageContinuation } from "@/stores/packageContinuation";
+import { usePlayerStore } from "@/stores/player";
+import { useAuthStore } from "@/stores/auth";
 
 export function packLabel(p: SourcePackVo): string {
   return `${packDisplayName(p)} · ${packVersionLabel(p)} (code ${p.versionCode})`;
@@ -55,10 +61,64 @@ function notice(text: string): Receipt {
 /** 本会话已提示过的剪贴板链接（同一链接只提示一次，忽略/安装都算） */
 const PROMPTED_CLIPBOARD_LINKS = new Set<string>();
 
+function OnlineSourceChoice(): React.JSX.Element | null {
+  const translate = useT();
+  const localOnly = useMusicSourceStore((store) => store.activeSourceId === "local");
+  const sources = useSourceRegistryStore((store) => store.sources);
+  const available = sources.filter((source) => source.id !== "local");
+  if (!localOnly || !available.length) return null;
+  return (
+    <SettingRow title={translate("settings.sourcePackage.localMode")} description={translate("settings.sourcePackage.chooseSourceDesc")}>
+      <Select
+        aria-label={translate("settings.sourcePackage.chooseSource")}
+        value=""
+        onChange={(event) => {
+          const selected = available.find((source) => source.id === event.target.value);
+          if (selected) useMusicSourceStore.getState().setActiveSource(selected.id);
+        }}
+      >
+        <option value="" disabled>{translate("settings.sourcePackage.chooseSource")}</option>
+        {available.map((source) => <option key={source.id} value={source.id}>{source.name}</option>)}
+      </Select>
+    </SettingRow>
+  );
+}
+
 /** 音源包分区（设置 → 音源包）：只管数据/播放包的安装、更新、卸载与状态展示。
  *  2026-11-14 合三为一：音乐源启用/优先级、聚合搜索、音源账号三块并入侧边栏
  *  「音源平台管理」页（/source-accounts，改名后路由不变），本分区不再渲染它们。 */
+function ContinueAfterInstall({ meta, play }: { meta: boolean; play: boolean }) {
+  const navigate = useNavigate();
+  const pending = usePackageContinuation((store) => store.pending);
+  const source = useMusicSourceStore((store) => store.activeSourceId);
+  const valid = useAuthStore(() => pending?.valid());
+  const current = usePlayerStore(() => pending?.valid());
+  const cancel = () => clearPackageContinuation(pending);
+  if (!pending || !valid || !current) return null;
+  const { request } = pending;
+  const ready = meta && ("track" in request ? play : source !== "local");
+  return <div className="flex flex-wrap items-center gap-2 py-3">
+    <Button size="sm" disabled={!ready} onClick={() => {
+      cancel();
+      if (!pending.valid()) return;
+      if ("track" in request) void usePlayerStore.getState().play(request.track);
+      else void navigate({ to: "/search", search: request });
+    }}>{"track" in request ? `播放《${request.track.title}》` : `继续搜索「${request.q}」`}</Button>
+    <Button size="sm" variant="ghost" onClick={cancel}>取消</Button>
+    {!ready && <span className="text-xs text-muted-foreground">请先启用所需音源包并选择在线音源</span>}
+  </div>;
+}
+
 export function SourcePackageSection(): React.JSX.Element {
+  const pending = usePackageContinuation((store) => store.pending);
+  const cleanup = useRef<number | undefined>(undefined);
+  useEffect(() => {
+    window.clearTimeout(cleanup.current);
+    return () => {
+      if (!pending) return;
+      cleanup.current = window.setTimeout(() => clearPackageContinuation(pending), 0);
+    };
+  }, [pending]);
   const tr = useT();
   const local = useSourceUpdateStore((s) => s.local);
   const offers = useSourceUpdateStore((s) => s.offers);
@@ -74,7 +134,7 @@ export function SourcePackageSection(): React.JSX.Element {
   const [uninstallTarget, setUninstallTarget] = useState<SourcePackVo | null>(null);
   const [openPackId, setOpenPackId] = useState<string | null>(null);
   /** 安装预览现场（非 null = 预览确认弹窗开着） */
-  const [preview, setPreview] = useState<PackPreviewVo | null>(null);
+  const [preview, setPreview] = useState<{ pack: PackPreviewVo; request: typeof pending } | null>(null);
   /** 预览确认后的落盘安装中 */
   const [confirming, setConfirming] = useState(false);
   /** 剪贴板检测到的音源包链接（非 null = 询问弹窗开着） */
@@ -240,7 +300,7 @@ export function SourcePackageSection(): React.JSX.Element {
     setInstalling(true);
     void (async () => {
       try {
-        setPreview(await stageSourceFromUrl(link));
+        setPreview({ pack: await stageSourceFromUrl(link), request: pending });
       } catch (e) {
         toastError(
           tr("settings.sourcePackage.fetchInfoFailed", { message: stripErrorUrls(String(e)) }),
@@ -268,7 +328,8 @@ export function SourcePackageSection(): React.JSX.Element {
       try {
         const staged = await stageSourceFromFile();
         // staged 为 null = 用户取消了选择框，不打扰
-        if (staged) setPreview(staged);
+        if (staged) setPreview({ pack: staged, request: pending });
+        else clearPackageContinuation(pending);
       } catch (e) {
         toastError(
           tr("settings.sourcePackage.fetchInfoFailed", { message: stripErrorUrls(String(e)) }),
@@ -281,7 +342,7 @@ export function SourcePackageSection(): React.JSX.Element {
 
   /** 预览确认：按一次性 token 落盘安装（官方 id 冒充警示已在弹窗给过） */
   const confirmInstall = (): void => {
-    const staged = preview;
+    const staged = preview?.pack;
     if (!staged || confirming) return;
     setConfirming(true);
     void (async () => {
@@ -348,6 +409,8 @@ export function SourcePackageSection(): React.JSX.Element {
           </span>
         </a>
       ) : null}
+      {activeMeta && <OnlineSourceChoice />}
+      {pending && <ContinueAfterInstall meta={!!activeMeta} play={!!activePlay} />}
       <SettingRow
         title={tr("settings.sourcePackage.dataPackTitle")}
         description={tr("settings.sourcePackage.dataPackDesc")}
@@ -508,10 +571,13 @@ export function SourcePackageSection(): React.JSX.Element {
       )}
       {preview && (
         <InstallPreviewDialog
-          preview={preview}
+          preview={preview.pack}
           busy={confirming}
           onConfirm={confirmInstall}
-          onCancel={() => setPreview(null)}
+          onCancel={() => {
+            clearPackageContinuation(preview.request);
+            setPreview(null);
+          }}
         />
       )}
       <ConfirmDialog

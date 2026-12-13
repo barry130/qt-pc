@@ -137,6 +137,7 @@ export function AppShell(): React.JSX.Element {
   }, []);
 
   const bgImage = useAppearanceStore((s) => s.preference.uiTheme === "codex" ? "" : s.preference.bgImage);
+  const wallpaperOpacity = useAppearanceStore((s) => s.preference.wallpaperOpacity);
   // 无封面 URL 的曲目（部分 wyy 曲 picUrl 为空）不渲染背景，避免退化成固定 --primary 色
   const playCoverUrl = usePlayerStore((s) =>
     s.state?.track?.picUrl ? qtresCoverUrl(s.state.track.picUrl) : null,
@@ -172,7 +173,10 @@ export function AppShell(): React.JSX.Element {
       firstPathRef.current = false;
       return;
     }
-    mainRef.current?.focus();
+    const main = mainRef.current;
+    const focused = document.activeElement;
+    if (focused instanceof HTMLElement && main?.contains(focused) && !focused.closest('[aria-hidden="true"]')) return;
+    main?.focus();
   }, [pathname]);
 
   // 界面语言（B6）：启动读一次已存语言；读不到就按中文，不打扰用户
@@ -281,8 +285,11 @@ export function AppShell(): React.JSX.Element {
       data-playing-background={isPlayingPage ? playingBackgroundKind : undefined}>
       {bgImage && (!isPlayingPage || playingBackgroundKind === "theme") && (
         <div
-          className="pointer-events-none absolute inset-0 z-0 bg-cover bg-center opacity-40"
-          style={{ backgroundImage: `url(${bgImage})` }}
+          className="pointer-events-none absolute inset-0 z-0 bg-cover bg-center"
+          style={{
+            backgroundImage: `url(${bgImage})`,
+            opacity: wallpaperOpacity === "light" ? 0.62 : wallpaperOpacity === "strong" ? 0.22 : 0.4,
+          }}
         />
       )}
 

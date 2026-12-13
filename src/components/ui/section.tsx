@@ -71,6 +71,7 @@ export function Card(props: {
   const As = props.as ?? "div";
   return (
     <As
+      data-surface-card
       className={cn(
         // 统一通透玻璃卡片语言（Codex 保持原实底卡片不变）
         "rounded-xl border border-border/55 bg-foreground/[0.02] dark:bg-foreground/[0.035] codex:border-border codex:bg-card",

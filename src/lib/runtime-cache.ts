@@ -3,6 +3,7 @@ import { clearChartDetailCache } from "@/lib/chart-detail";
 import { clearArtistIdCache } from "@/lib/artist-id";
 import { clearArtistPicCache } from "@/lib/artist-pic";
 import { clearPagedAllJobs } from "@/lib/paged-all";
+import { clearSearchResults } from "@/lib/search-results";
 import {
   clearLyricCandidateCache,
   clearLocalOnlineMetaCache,
@@ -39,7 +40,7 @@ export async function clearRuntimeCache(kind: RuntimeCacheKind): Promise<number>
     case "chartDetails":
       return clearChartDetailCache();
     case "pageResults":
-      return clearArtistIdCache() + clearArtistPicCache() + clearPagedAllJobs() + clearLocalOnlineMetaCache();
+      return clearArtistIdCache() + clearArtistPicCache() + clearPagedAllJobs() + clearSearchResults() + clearLocalOnlineMetaCache();
     default: {
       // 契约兜底：新增类别若忘了在这里接上，清理应当静默无事发生，
       // 而不是把「没接上」当成错误弹给用户。

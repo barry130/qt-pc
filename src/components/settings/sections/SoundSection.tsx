@@ -25,6 +25,8 @@ const PRESET_KEYS: Record<string, MessageKey> = {
 export function SoundSection(): React.JSX.Element {
   const tr = useT();
   const [fx, setFx] = useState<FxState | null>(null);
+  const [applying, setApplying] = useState(false);
+  const [sceneHint, setSceneHint] = useState("");
   const [error, setError] = useState<string | null>(null);
   const modelStatus = useSongStyleStore((state) => state.modelStatus);
   const setModelStatus = useSongStyleStore((state) => state.setModelStatus);
@@ -104,6 +106,28 @@ export function SoundSection(): React.JSX.Element {
   }
 
   const eq = fx.eq;
+  const scenes = [
+    { name: "夜间轻听", loudnorm: true, replayGain: "off", fade: true },
+    { name: "整张专辑", loudnorm: false, replayGain: "album", fade: false },
+    { name: "原始动态", loudnorm: false, replayGain: "off", fade: false },
+  ] as const;
+  const applyScene = async (scene: typeof scenes[number]) => {
+    const fade = { ...fx.fade, enabled: scene.fade };
+    setApplying(true);
+    setError(null);
+    setSceneHint("");
+    try {
+      const results = await Promise.allSettled([ipc.setLoudnorm(scene.loudnorm), ipc.setReplayGainMode(scene.replayGain), ipc.setFade(fade)]);
+      const failure = results.find((result) => result.status === "rejected");
+      if (failure) {
+        setFx(await ipc.getFxState());
+        throw failure.reason;
+      }
+      setFx((current) => current && { ...current, loudnorm: scene.loudnorm, replayGain: scene.replayGain, fade });
+      setSceneHint(`已应用${scene.name}，均衡器和音量保留原设置`);
+    } catch (err) { setError(errMsg(err)); }
+    finally { setApplying(false); }
+  };
   const activePreset = EQ_PRESETS.find(
     (p) => p.gains.every((g, i) => Math.abs(g - (eq.gainsDb[i] ?? 0)) < 0.5),
   );
@@ -163,16 +187,25 @@ export function SoundSection(): React.JSX.Element {
 
   return (
     <div className="max-w-4xl divide-y divide-border">
+      <SettingRow title={tr("settings.sound.scene.title")} description={sceneHint || "夜间启用响度均衡和淡入淡出，整张专辑使用专辑回放增益，原始动态关闭这三项。"}>
+        <div className="flex flex-wrap gap-1">{scenes.map((scene) => <Button key={scene.name} size="xs" variant="outline" disabled={applying || casting} onClick={() => void applyScene(scene)}>{scene.name}</Button>)}</div>
+      </SettingRow>
       <SettingRow
         title={tr("settings.sound.loudnorm.title")}
         description={tr("settings.sound.loudnorm.desc")}
       >
         <Switch
           checked={fx.loudnorm}
-          onToggle={() => {
+          disabled={applying}
+          onToggle={async () => {
             const next = !fx.loudnorm;
-            setFx({ ...fx, loudnorm: next });
-            void ipc.setLoudnorm(next).catch((err) => setError(errMsg(err)));
+            setApplying(true);
+            setSceneHint("");
+            try {
+              await ipc.setLoudnorm(next);
+              setFx((current) => current && { ...current, loudnorm: next });
+            } catch (err) { setError(errMsg(err)); }
+            finally { setApplying(false); }
           }}
         />
       </SettingRow>
@@ -189,6 +222,8 @@ export function SoundSection(): React.JSX.Element {
             { value: "album", label: tr("settings.sound.replayGain.album") },
           ]}
           onChange={(next) => {
+            if (applying) return;
+            setSceneHint("");
             setFx({ ...fx, replayGain: next });
             void ipc.setReplayGainMode(next).catch((err) => setError(errMsg(err)));
           }}
@@ -213,6 +248,8 @@ export function SoundSection(): React.JSX.Element {
                 label: `${ms}ms`,
               }))}
               onChange={(v) => {
+                if (applying) return;
+                setSceneHint("");
                 const next = { ...fx.fade, durationMs: Number(v) };
                 setFx({ ...fx, fade: next });
                 void ipc.setFade(next).catch((err) => setError(errMsg(err)));
@@ -221,7 +258,9 @@ export function SoundSection(): React.JSX.Element {
           )}
           <Switch
             checked={fx.fade.enabled}
+            disabled={applying}
             onToggle={() => {
+              setSceneHint("");
               const next = { ...fx.fade, enabled: !fx.fade.enabled };
               setFx({ ...fx, fade: next });
               void ipc.setFade(next).catch((err) => setError(errMsg(err)));

@@ -34,7 +34,7 @@ const CONTROL_SIZE = {
 
 export type ControlSize = keyof typeof CONTROL_SIZE;
 
-export type InputProps = Omit<React.InputHTMLAttributes<HTMLInputElement>, "size"> & {
+export type InputProps = Omit<React.ComponentPropsWithRef<"input">, "size"> & {
   controlSize?: ControlSize;
 };
 

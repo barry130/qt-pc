@@ -62,6 +62,19 @@ describe("换源：聚合搜索候选", () => {
     expect(searchAllBatches).not.toHaveBeenCalled();
   });
 
+  it("同一首的并发查询只请求一次，优先相同版本和相近时长", async () => {
+    const target = { ...WANT, duration: 221 };
+    vi.mocked(searchAllBatches).mockClear().mockResolvedValueOnce([{ source: "qq", tracks: [
+      { ...target, platform: "qq", id: "live", version: "Live" },
+      { ...target, platform: "qq", id: "long", duration: 340 },
+      { ...target, platform: "qq", id: "match", duration: 220 },
+    ] }]);
+    const [first, second] = await Promise.all([findSourceCandidates(target), findSourceCandidates(target)]);
+    expect(searchAllBatches).toHaveBeenCalledOnce();
+    expect(first[0].track.id).toBe("match");
+    expect(second).toEqual(first);
+  });
+
   it("同源剔除、跨源去重、0 分剔除、按分降序", async () => {
     vi.mocked(searchAllBatches).mockResolvedValueOnce([
       {

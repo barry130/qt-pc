@@ -6,6 +6,7 @@
  */
 import { describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
+import { createRef } from "react";
 
 const api = vi.hoisted(() => ({
   categories: 0,
@@ -126,6 +127,43 @@ function installGeometryStub(): () => void {
 }
 
 describe("一级页面 keep-alive", () => {
+  it("千张歌单只渲染附近整行，首尾跳转、跨行选歌单和半行末尾保持正确索引", async () => {
+    const { CoverGrid } = await import("@/components/discovery/CoverCard");
+    const viewport = createRef<HTMLDivElement>();
+    const items = Array.from({ length: 1166 }, (_, index) => `歌单 ${index}`);
+    const open = vi.fn();
+    const rect = vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue({ height: 200 } as DOMRect);
+    const width = vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(933);
+    const height = vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(520);
+    try {
+      const { container, getByText } = render(
+        <div ref={viewport} data-cover-viewport>
+          <CoverGrid items={items} viewport={viewport}>
+            {(item) => <button key={item} onClick={() => open(item)}>{item}</button>}
+          </CoverGrid>
+        </div>,
+      );
+      const buttons = () => container.querySelectorAll("button");
+      expect(buttons().length).toBeLessThan(70);
+      const first = getByText("歌单 0");
+      first.focus();
+      fireEvent.keyDown(first, { key: "End" });
+      expect(document.activeElement?.textContent).toBe("歌单 1165");
+      fireEvent.keyDown(document.activeElement!, { key: "ArrowUp" });
+      expect(document.activeElement?.textContent).toBe("歌单 1159");
+      fireEvent.keyDown(document.activeElement!, { key: "Home" });
+      expect(document.activeElement?.textContent).toBe("歌单 0");
+      fireEvent.scroll(viewport.current!, { target: { scrollTop: 18600 } });
+      fireEvent.click(getByText("歌单 558"));
+      expect(open).toHaveBeenCalledWith("歌单 558");
+      expect(buttons().length).toBeLessThan(70);
+    } finally {
+      rect.mockRestore();
+      width.mockRestore();
+      height.mockRestore();
+    }
+  });
+
   it("切 tab 保留数据与分类：回到歌单广场仍是原分类，且不重新拉接口", async () => {
     const { KeepAliveOutlet } = await import("@/components/layout/KeepAliveOutlet");
     const { container, rerender } = render(<KeepAliveOutlet pathname="/playlists" />);
