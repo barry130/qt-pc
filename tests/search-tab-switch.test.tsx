@@ -123,8 +123,9 @@ function makeRouter(initialEntry: string): AnyRouter {
     }),
     component: SearchPage,
   });
+  const playingRoute = createRoute({ getParentRoute: () => rootRoute, path: "/playing", component: () => <div>播放页</div> });
   return createRouter({
-    routeTree: rootRoute.addChildren([searchRoute]),
+    routeTree: rootRoute.addChildren([searchRoute, playingRoute]),
     history: createMemoryHistory({ initialEntries: [initialEntry] }),
   });
 }
@@ -202,6 +203,68 @@ afterEach(() => {
 });
 
 describe("搜索页页签切换（URL 驱动的真实路由）", () => {
+  it("从播放页返回复用已加载的结果及滚动位置，主动重新搜索仍刷新", async () => {
+    api.searchMusic.mockResolvedValue([track("s1")]);
+    const router = makeRouter("/search?q=晴天&type=song");
+    const { container, getByText, getByLabelText } = render(<RouterProvider router={router} />);
+    await act(settle);
+    const viewport = () => container.querySelector<HTMLElement>(".overflow-y-auto")!;
+    fireEvent.change(getByLabelText("筛选搜索结果"), { target: { value: "s1" } });
+    viewport().scrollTop = 3489;
+    fireEvent.scroll(viewport());
+    await act(async () => { await router.navigate({ to: "/playing" }); });
+    expect(getByText("播放页")).toBeTruthy();
+    await act(async () => { router.history.back(); await settle(); });
+    expect(getByText("曲目s1")).toBeTruthy();
+    expect((getByLabelText("筛选搜索结果") as HTMLInputElement).value).toBe("s1");
+    expect(api.searchMusic).toHaveBeenCalledTimes(1);
+    expect(viewport().scrollTop).toBe(3489);
+    api.searchMusic.mockResolvedValue([track("s2")]);
+    fireEvent.click(getByText("搜索"));
+    await act(settle);
+    expect(api.searchMusic).toHaveBeenCalledTimes(2);
+    expect(getByText("曲目s2")).toBeTruthy();
+    expect((getByLabelText("筛选搜索结果") as HTMLInputElement).value).toBe("");
+    expect(viewport().scrollTop).toBe(0);
+  });
+
+  it("离开时停止额外翻页，返回后复用已完成的页并接着加载", async () => {
+    const second = deferred<Track[]>();
+    api.searchMusic.mockImplementation(async (...args: unknown[]) => {
+      if (args[2] === 1) return [track("s1"), track("s2")];
+      if (args[2] === 2) return second.promise;
+      return [track("s5")];
+    });
+    const router = makeRouter("/search?q=晴天&type=song");
+    const { getByText } = render(<RouterProvider router={router} />);
+    await act(settle);
+    await act(async () => { await router.navigate({ to: "/playing" }); });
+    second.resolve([track("s3"), track("s4")]);
+    await act(settle);
+    expect(api.searchMusic.mock.calls.map((args) => args[2])).toEqual([1, 2]);
+    await act(async () => { router.history.back(); await settle(); });
+    expect(getByText("曲目s1")).toBeTruthy();
+    expect(getByText("曲目s5")).toBeTruthy();
+    expect(api.searchMusic.mock.calls.filter((args) => Number(args[2]) <= 2)).toHaveLength(2);
+  });
+
+  it("离开搜索后更换音源不复用旧列表或旧偏移", async () => {
+    api.searchMusic.mockResolvedValue([track("old")]);
+    const router = makeRouter("/search?q=晴天&type=song");
+    const { container, getByText } = render(<RouterProvider router={router} />);
+    await act(settle);
+    const viewport = container.querySelector<HTMLElement>(".overflow-y-auto")!;
+    viewport.scrollTop = 950;
+    fireEvent.scroll(viewport);
+    await act(async () => { await router.navigate({ to: "/playing" }); });
+    useMusicSourceStore.setState({ activeSourceId: "wyy" });
+    api.searchMusic.mockResolvedValue([track("new")]);
+    await act(async () => { router.history.back(); await settle(); });
+    expect(getByText("曲目new")).toBeTruthy();
+    expect(container.querySelector(".overflow-y-auto")?.scrollTop).toBe(0);
+    expect(api.searchMusic).toHaveBeenCalledTimes(2);
+  });
+
   it("点页签改 URL 后按新页签重新请求，并把列表换成新页签的结果", async () => {
     api.searchMusic.mockResolvedValue([track("s1"), track("s2")]);
     api.searchPlaylists.mockResolvedValue([playlistOf("p1"), playlistOf("p2")]);

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import type { SourceId, Track } from "@/types";
+import type { PlaybackState, SourceId, Track } from "@/types";
 
 const mocks = vi.hoisted(() => ({
   route: { platform: "qq", id: "Album" } as { platform: SourceId; id: string },
@@ -37,7 +37,9 @@ vi.mock("@/services/ipc", () => ({
 
 import { AlbumPage } from "@/components/discovery/AlbumPage";
 import { clearPagedAllJobs } from "@/lib/paged-all";
-import { usePlayerStore } from "@/stores/player";
+import { capturePlayActionGeneration, usePlayerStore } from "@/stores/player";
+import { followList, savedProgress, useListProgress } from "@/lib/list-progress";
+import { useAuthStore } from "@/stores/auth";
 import { useSourceRegistryStore } from "@/stores/sourceRegistry";
 
 function track(id: string, title: string, album = "Album", singer = "Singer", platform: SourceId = "qq"): Track {
@@ -71,10 +73,64 @@ beforeEach(() => {
   clearPagedAllJobs();
 });
 afterEach(() => {
+  usePlayerStore.setState({ state: null, positionMs: 0, seekTo: usePlayerStore.getInitialState().seekTo });
+  useAuthStore.setState({ session: null, profile: null });
+  useListProgress.setState({ latest: null });
+  localStorage.removeItem("quietmusic.list-progress.v1.guest");
+  localStorage.removeItem("quietmusic.list-progress.v1.album-owner");
   useSourceRegistryStore.setState({ sources: [], qualities: [], ready: false });
 });
 
 describe("专辑内搜索", () => {
+  it("换账号后停止写入原专辑进度，身份未就绪时不使用游客记录", () => {
+    const playing = { status: "playing", track: songs[0], trackId: songs[0].id } as PlaybackState;
+    usePlayerStore.setState({ state: playing, positionMs: 12000 });
+    followList("album", songs, songs[0]);
+    usePlayerStore.setState({ positionMs: 12500 });
+    useAuthStore.setState({ session: { expiresAt: Date.now() + 600000, persistence: "memory-only" }, profile: null });
+    followList("album", songs, songs[0]);
+    usePlayerStore.setState({ positionMs: 20000 });
+    useAuthStore.setState({ profile: { id: "album-owner" } });
+    expect(savedProgress("album-owner", "album")).toBeUndefined();
+    followList("album", songs, songs[0]);
+    usePlayerStore.setState({ positionMs: 21000 });
+    useAuthStore.setState({ session: null, profile: null });
+    usePlayerStore.setState({ state: { ...playing, status: "paused" }, positionMs: 30000 });
+    expect(savedProgress("guest", "album")?.position).toBe(12500);
+    expect(savedProgress("album-owner", "album")?.position).toBe(21000);
+  });
+
+  it("整张播放后记录下一首，重排后按身份恢复暂停进度，不使用过期回执跳转", async () => {
+    const view = render(<AlbumPage />);
+    await screen.findByText("Alpha");
+    fireEvent.click(screen.getByLabelText("播放全部"));
+    const pause = (track: Track, positionMs: number) => act(() => {
+      usePlayerStore.setState({ state: { status: "paused", track, trackId: track.id } as PlaybackState, positionMs });
+    });
+    pause(songs[0], 1000);
+    pause(songs[1], 151000);
+    pause(track("other", "Other"), 3000);
+    view.unmount();
+    clearPagedAllJobs();
+    useListProgress.setState({ latest: null });
+    const reordered = [songs[1], songs[2], songs[0]];
+    mocks.searchMusic.mockResolvedValue(reordered);
+    const ticket = capturePlayActionGeneration();
+    const target = { platform: songs[1].platform, id: songs[1].id, generation: 7 };
+    const playQueue = vi.fn().mockResolvedValueOnce({ applied: true, ticket: ticket - 1, target }).mockResolvedValue({ applied: true, ticket, target });
+    const seekTo = vi.fn(async () => true);
+    usePlayerStore.setState({ playQueue, seekTo });
+    render(<AlbumPage />);
+    const resume = await screen.findByText("继续听 · 2:31");
+    await act(async () => { fireEvent.click(resume); });
+    expect(seekTo).not.toHaveBeenCalled();
+    fireEvent.click(resume);
+    await waitFor(() => expect(seekTo).toHaveBeenCalledWith(151000, ticket, target));
+    expect(playQueue).toHaveBeenLastCalledWith(reordered, 0, undefined, expect.any(Function));
+    pause(songs[1], 151000);
+    pause(track("other", "Other"), 0);
+  });
+
   it("标题、歌手、专辑的多词筛选同步限定播放、全选、批量收藏与下载，不发搜索请求", async () => {
     render(<AlbumPage />);
     await screen.findByText("Alpha");
@@ -82,7 +138,7 @@ describe("专辑内搜索", () => {
     expect(screen.queryByText("Alpha")).toBeNull();
     expect(screen.queryByText("Gamma")).toBeNull();
     expect(screen.getByText("显示 1 / 3 首")).toBeTruthy();
-    fireEvent.click(screen.getByLabelText("播放全部"));
+    fireEvent.click(screen.getByLabelText("播放筛选出的 1 首并替换队列"));
     expect(mocks.playQueue).toHaveBeenCalledWith([songs[1]], 0);
     fireEvent.click(screen.getByLabelText("全选"));
     expect(screen.getByText("已选 1 首")).toBeTruthy();
@@ -110,7 +166,7 @@ describe("专辑内搜索", () => {
     fireEvent.change(search(), { target: { value: "no-match" } });
     expect(screen.getByText(/没有匹配的歌曲/)).toBeTruthy();
     expect(screen.getByText("显示 0 / 3 首")).toBeTruthy();
-    for (const label of ["播放全部", "全选", "批量下载", "批量收藏"]) {
+    for (const label of ["播放筛选出的 0 首并替换队列", "将筛选出的 0 首追加到队尾", "全选", "批量下载", "批量收藏"]) {
       expect((screen.getByLabelText(label) as HTMLButtonElement | HTMLInputElement).disabled).toBe(true);
     }
     fireEvent.click(screen.getByRole("button", { name: "清空搜索" }));
@@ -143,7 +199,7 @@ describe("专辑内搜索", () => {
     expect(screen.getByText("显示 1 / 2 首")).toBeTruthy();
     // 被专辑内搜索隐藏的行同时退出批量范围
     expect(screen.getByText("已选 1 首")).toBeTruthy();
-    fireEvent.click(screen.getByLabelText("播放全部"));
+    fireEvent.click(screen.getByLabelText("播放筛选出的 1 首并替换队列"));
     expect(mocks.playQueue).toHaveBeenCalledWith([songs[1]], 0);
     expect(screen.queryByText("已经到底了")).toBeNull();
   });

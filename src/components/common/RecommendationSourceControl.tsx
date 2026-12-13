@@ -45,9 +45,6 @@ export function RecommendationSourceControl(props: { feature: RecommendationFeat
                   <span className="rounded bg-primary/15 px-1 py-0.5 text-2xs font-semibold leading-none tracking-wide text-primary">
                     {tr("serverRecommend.betaBadge")}
                   </span>
-                  <span className="rounded bg-foreground/10 px-1 py-0.5 text-2xs font-medium leading-none">
-                    {tr("serverRecommend.loginBadge")}
-                  </span>
                 </span>
               ),
             },

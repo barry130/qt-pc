@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useParams, useSearch } from "@tanstack/react-router";
 import { Search, X } from "lucide-react";
 import type { SourceId, Track } from "@/types";
@@ -126,6 +126,7 @@ function ArtistPageContent({ platform, name, artistId }: {
   // 批量管理的已勾选曲目 id 集合（见 BatchBar）
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [query, setQuery] = useState("");
+  const viewport = useRef<HTMLDivElement>(null);
   const visibleSongs = useMemo(() => filterTracks(songs, query), [songs, query]);
   /** 排序（默认顺序）：只改显示顺序，不改数据本身；下拉选项与 uniappx 一致 */
   const [sortValue, setSortValue] = useState(DEFAULT_TRACK_SORT);
@@ -137,6 +138,7 @@ function ArtistPageContent({ platform, name, artistId }: {
   );
   const visibleSelected = useMemo(() => retainTrackSelection(visibleSongs, selected), [visibleSongs, selected]);
   const changeQuery = (value: string): void => {
+    if (viewport.current) viewport.current.scrollTop = 0;
     setQuery(value);
     // 隐藏的歌曲退出批量范围，清空搜索也不恢复它们的勾选。
     setSelected((prev) => retainTrackSelection(filterTracks(songs, value), prev));
@@ -190,8 +192,12 @@ function ArtistPageContent({ platform, name, artistId }: {
                     ? `已加载 ${songs.length} 首，正在取完其余…`
                     : `共 ${songs.length} 首歌`}</HeroMeta>
             <div className="mt-2 flex flex-wrap items-center gap-2">
-              <HeroPlayButton disabled={loading || visibleSongs.length === 0} onClick={() => void playQueue(sortedSongs, 0)} />
-              <AddAllToQueueButton tracks={sortedSongs} disabled={loading} />
+              <HeroPlayButton
+                filteredCount={query.trim() ? sortedSongs.length : undefined}
+                disabled={loading || sortedSongs.length === 0}
+                onClick={() => void playQueue(sortedSongs, 0)}
+              />
+              <AddAllToQueueButton tracks={sortedSongs} disabled={loading} filtered={!!query.trim()} />
             </div>
           </div>
 
@@ -245,10 +251,10 @@ function ArtistPageContent({ platform, name, artistId }: {
         {loadingAll && !loading ? <LoadBar /> : null}
       </DetailHero>
 
-      <div className="min-h-0 flex-1 overflow-y-auto">
-        {actionError && (
-          <div className="px-6 pt-4 text-center text-sm text-destructive">{actionError}</div>
-        )}
+      {actionError && (
+        <div className="px-6 pt-4 text-center text-sm text-destructive">{actionError}</div>
+      )}
+      <div ref={viewport} data-track-viewport className="min-h-0 flex-1 overflow-y-auto">
         {error ? (
           <ErrorRetry message={`加载失败：${error}`} onRetry={reload} />
         ) : loading ? (
@@ -262,6 +268,7 @@ function ArtistPageContent({ platform, name, artistId }: {
             ) : (
               <TrackList
                 tracks={sortedSongs}
+                viewport={viewport}
                 showIndex
                 showCollect
                 showDownload

@@ -6,7 +6,7 @@
  * 为什么改：标题栏里的输入框和搜索页输入框重复，且落地内容（历史 / 热搜）
  * 在标题栏那个小框里根本放不下 —— 用户点开搜索却只能盲打一个词。
  */
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render } from "@testing-library/react";
 
 const nav = vi.hoisted(() => ({ navigate: vi.fn(async () => {}) }));
@@ -25,8 +25,49 @@ vi.mock("@/components/music-source/MusicSourceSwitcher", () => ({
 vi.mock("@/components/mine/MessagesPopover", () => ({ MessagesPopover: () => null }));
 
 import { TitleBar } from "@/components/TitleBar";
+import { CommandPalette } from "@/components/common/CommandPalette";
+import { useMusicSourceStore } from "@/stores/musicSource";
+import { usePlayerStore } from "@/stores/player";
+
+afterEach(() => {
+  nav.navigate.mockClear();
+  useMusicSourceStore.setState({ activeSourceId: "wyy" });
+});
 
 describe("标题栏搜索入口", () => {
+  it("本地模式下两个入口均将搜索交给曲库，保留原始关键词", () => {
+    useMusicSourceStore.setState({ activeSourceId: "local" });
+    const view = render(<><TitleBar /><CommandPalette /></>);
+    fireEvent.click(view.getByRole("button", { name: "搜索" }));
+    expect(nav.navigate).toHaveBeenCalledWith({ to: "/library", search: { q: "" }, state: expect.any(Function) });
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    const input = view.getByRole("combobox");
+    fireEvent.change(input, { target: { value: "  Demo 试录.flac " } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(nav.navigate).toHaveBeenLastCalledWith({ to: "/library", search: { q: "Demo 试录.flac" }, state: expect.any(Function) });
+  });
+
+  it("命令面板用耳机定位音频输出，暂停命令不会恢复暂停的歌曲", () => {
+    const view = render(<CommandPalette />);
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    const input = view.getByRole("combobox");
+    fireEvent.change(input, { target: { value: "耳机" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(nav.navigate).toHaveBeenCalledWith({ to: "/settings/$section", params: { section: "playback" }, search: { focus: "settings.playback.outputDevice.title" }, state: expect.any(Function) });
+    const previous = usePlayerStore.getState();
+    const toggle = vi.fn();
+    usePlayerStore.setState({ toggle, state: { ...previous.state!, status: "paused" } });
+    try {
+      fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+      const reopened = view.getByRole("combobox");
+      fireEvent.change(reopened, { target: { value: "暂停" } });
+      fireEvent.keyDown(reopened, { key: "Enter" });
+      expect(toggle).not.toHaveBeenCalled();
+    } finally {
+      usePlayerStore.setState(previous);
+    }
+  });
+
   it("点搜索框跳到搜索页（不带关键词，落在历史 / 热搜那一屏）", () => {
     const { getByRole } = render(<TitleBar />);
     fireEvent.click(getByRole("button", { name: "搜索" }));

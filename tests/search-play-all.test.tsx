@@ -10,8 +10,10 @@
  * 2. 没有结果时不该出现这颗按钮（空列表上的「播放全部」点了什么也不会发生）。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, waitFor, within } from "@testing-library/react";
-import type { PlaybackState } from "@/types";
+import { fireEvent, render, renderHook, waitFor, within } from "@testing-library/react";
+import { useSearchAnchor } from "@/hooks/useSearchResults";
+import { searchResultsFor } from "@/lib/search-results";
+import type { PlaybackState, Track } from "@/types";
 
 /** 路由：本文件以 `?q=` 进结果视图 */
 const router = vi.hoisted(() => ({
@@ -29,15 +31,10 @@ const player = vi.hoisted(() => ({
   play: vi.fn(async () => {}),
   playQueue: vi.fn(async () => {}),
   state: null as PlaybackState | null,
+  preparingTrack: null as Track | null,
 }));
 vi.mock("@/stores/player", () => ({
-  usePlayerStore: (
-    selector: (s: {
-      play: typeof player.play;
-      playQueue: typeof player.playQueue;
-      state: { trackId: string | null } | null;
-    }) => unknown,
-  ) => selector({ play: player.play, playQueue: player.playQueue, state: player.state }),
+  usePlayerStore: (selector: (store: typeof player) => unknown) => selector(player),
 }));
 
 const tracks = vi.hoisted(() => [
@@ -85,6 +82,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.restoreAllMocks();
   player.state = null;
+  player.preparingTrack = null;
   useToastStore.setState({ items: [] });
   router.search = { q: "晴天", type: "song" };
   useMusicSourceStore.setState({ activeSourceId: "qq", aggregateMode: false });
@@ -101,6 +99,34 @@ afterEach(() => {
 });
 
 describe("搜索结果的播放全部", () => {
+  it("跨页重排和行高变化后仍保留首个可见歌曲及行内偏移", () => {
+    const box = document.createElement("div");
+    const group = box.appendChild(document.createElement("div"));
+    const row = group.appendChild(document.createElement("div"));
+    row.dataset.trackRow = "true";
+    const results = searchResultsFor("bookmark", null, false);
+    const viewport = { current: box };
+    let height = 50;
+    group.getBoundingClientRect = () => ({ top: 30 - box.scrollTop }) as DOMRect;
+    row.getBoundingClientRect = () => ({ height }) as DOMRect;
+    const hook = renderHook((songs: Track[]) => useSearchAnchor(viewport, results, songs), { initialProps: tracks });
+    box.scrollTop = 89;
+    fireEvent.scroll(box);
+    expect(results.anchor).toEqual({ platform: "qq", id: "2", offset: 9 });
+    height = 64;
+    hook.rerender([tracks[0], tracks[2], tracks[1]]);
+    expect(box.scrollTop).toBe(167);
+  });
+
+  it("仅在正在准备的目标行显示提示，不提前更换当前播放高亮", async () => {
+    player.preparingTrack = tracks[1];
+    const { findByText, container } = render(<SearchPage />);
+    const target = (await findByText("正在准备")).closest("[data-track-row]");
+    expect(target?.textContent).toContain("稻香");
+    expect(target?.getAttribute("aria-current")).toBeNull();
+    expect(container.querySelectorAll('[data-track-row][aria-busy="true"]')).toHaveLength(1);
+  });
+
   it("搜索行的下一首与队尾操作不触发立即播放", async () => {
     const next = vi.spyOn(ipc, "queueAddNext").mockResolvedValue(undefined);
     const append = vi.spyOn(ipc, "queueAppend").mockResolvedValue(undefined);
@@ -158,11 +184,65 @@ describe("搜索结果的播放全部", () => {
     const { getByText, getByTitle } = render(<SearchPage />);
 
     await waitFor(() => expect(getByText("晴天")).toBeTruthy());
-    const button = getByTitle("把已加载的 3 首加入队列，从第一首开始播放");
+    const button = getByTitle("用已加载的 3 首替换队列，从第一首开始播放");
     fireEvent.click(button);
 
     expect(player.playQueue).toHaveBeenCalledTimes(1);
     expect(player.playQueue).toHaveBeenCalledWith(tracks, 0);
+  });
+
+  it("在已加载结果里筛选，追加和播放使用同一子集，空结果禁用两项操作", async () => {
+    const append = vi.spyOn(ipc, "queueAppend").mockResolvedValue(undefined);
+    const page = render(<SearchPage />);
+    const filter = await page.findByRole("searchbox", { name: "筛选搜索结果" });
+    fireEvent.change(filter, { target: { value: "稻 周杰伦" } });
+    expect(page.container.querySelectorAll("[data-track-row]")).toHaveLength(1);
+    fireEvent.click(page.getByRole("button", { name: "将筛选出的 1 首追加到队尾" }));
+    expect(append).toHaveBeenCalledWith([tracks[1]]);
+    expect(player.playQueue).not.toHaveBeenCalled();
+    fireEvent.click(page.getByTitle("播放筛选出的 1 首并替换队列"));
+    expect(player.playQueue).toHaveBeenCalledWith([tracks[1]], 0);
+    fireEvent.change(filter, { target: { value: "没有这首歌" } });
+    expect(page.getByText("没有匹配的歌曲")).toBeTruthy();
+    expect(page.getByTitle("播放筛选出的 0 首并替换队列").hasAttribute("disabled")).toBe(true);
+    const emptyAppend = await page.findByRole("button", { name: "将筛选出的 0 首追加到队尾" });
+    expect(emptyAppend.hasAttribute("disabled")).toBe(true);
+    fireEvent.keyDown(filter, { key: "Escape" });
+    expect(page.container.querySelectorAll("[data-track-row]")).toHaveLength(3);
+    expect(api.searchMusic).toHaveBeenCalledTimes(1);
+  });
+
+  it("聚合跨页优先完整匹配，追加与替换都用同一顺序", async () => {
+    useMusicSourceStore.setState({ aggregateMode: true });
+    api.searchMergedPage.mockImplementation(async (_keyword, page) => page === 1
+      ? { tracks: tracks.slice(1), full: true }
+      : { tracks: [tracks[0]], full: false });
+    const append = vi.spyOn(ipc, "queueAppend").mockResolvedValue(undefined);
+    const { findByRole, getByTitle, container } = render(<SearchPage />);
+    const button = await findByRole("button", { name: "将筛选出的 3 首追加到队尾" });
+    expect(container.querySelector("[data-track-row]")?.textContent).toContain("晴天");
+    fireEvent.click(button);
+    expect(append).toHaveBeenCalledWith(tracks);
+    expect(player.playQueue).not.toHaveBeenCalled();
+    fireEvent.click(getByTitle(/已加载的 3 首/));
+    expect(player.playQueue).toHaveBeenCalledWith(tracks, 0);
+  });
+
+  it("千首结果只挂载可视区附近的行，首尾键、方向键和整批播放保留完整索引", async () => {
+    const results = Array.from({ length: 1000 }, (_, index) => ({ ...tracks[0], id: String(index), title: `结果${index}` }));
+    api.searchMusic.mockResolvedValueOnce(results).mockResolvedValueOnce([]);
+    const { container, findByText, getByTitle } = render(<SearchPage />);
+    const first = (await findByText("结果0")).closest<HTMLElement>("[data-track-row]")!;
+    expect(container.querySelectorAll("[data-track-row]").length).toBeLessThan(60);
+    first.focus();
+    fireEvent.keyDown(first, { key: "End" });
+    await waitFor(() => expect(document.activeElement?.textContent).toContain("结果999"));
+    fireEvent.keyDown(document.activeElement!, { key: "ArrowUp" });
+    expect(document.activeElement?.textContent).toContain("结果998");
+    fireEvent.keyDown(document.activeElement!, { key: "Home" });
+    await waitFor(() => expect(document.activeElement?.textContent).toContain("结果0"));
+    fireEvent.click(getByTitle(/已加载的 1000 首/));
+    expect(player.playQueue).toHaveBeenCalledWith(results, 0);
   });
 
   it("没有结果时不出现「播放全部」", async () => {

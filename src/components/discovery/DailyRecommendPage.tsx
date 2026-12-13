@@ -20,8 +20,9 @@ import { useSourceRegistryStore } from "@/stores/sourceRegistry";
 import { RecommendationSourceControl } from "@/components/common/RecommendationSourceControl";
 import { useKeepAliveActive } from "@/components/layout/keepAliveActive";
 import { qtresCoverUrl } from "@/lib/lrc";
+import { GENRE_WORDS } from "@/lib/recommend-dimensions";
 import { setActivePlayAttribution } from "@/lib/server-recommend";
-import { retainTrackSelection, trackSelectionKey } from "@/lib/track-selection";
+import { filterTracks, retainTrackSelection, trackSelectionKey } from "@/lib/track-selection";
 import { errMsg } from "@/lib/utils";
 import { toast, toastError } from "@/stores/toast";
 import { IconButton } from "@/components/common/IconButton";
@@ -30,7 +31,7 @@ import { TrackSortSelect } from "@/components/TrackSortSelect";
 import { DEFAULT_TRACK_SORT, parseTrackSort, sortTracks } from "@/lib/track-sort";
 import { BatchBar } from "./BatchBar";
 import { ErrorRetry, TrackRowsSkeleton } from "./Skeletons";
-import { Button, CONTROL_TRACK, DetailHero, EmptyState, HeroCover, HeroEyebrow, HeroPlayButton, HeroTitle } from "@/components/ui";
+import { Button, CONTROL_TRACK, DetailHero, EmptyState, HeroCover, HeroEyebrow, HeroPlayButton, HeroSearchInput, HeroTitle } from "@/components/ui";
 import { AddAllToQueueButton } from "@/components/player/AddAllToQueueButton";
 import {
   DAILY_HISTORY_DAYS,
@@ -114,6 +115,8 @@ export function DailyRecommendPage(): React.JSX.Element {
   const providerEpochRef = useRef(0);
   const requestIdRef = useRef(0);
   const initialEngineNoticeRef = useRef(false);
+  const [query, setQuery] = useState("");
+  const viewport = useRef<HTMLDivElement>(null);
   const playAbortRef = useRef<AbortController | null>(null);
   useEffect(() => {
     aliveRef.current = true;
@@ -278,10 +281,41 @@ export function DailyRecommendPage(): React.JSX.Element {
   }, [active, effectiveOrigin, dailySource.sourceId, selectionRevision, providerRefresh, loggedIn, serverSession, serverAccountId, load, invalidate]);
 
   const songs = useMemo(() => result?.items.map((item) => item.track) ?? [], [result]);
+  const laneGroups = useMemo(() => {
+    if (accountMode || serverMode || !result?.styleLanes?.length) return [];
+    const styles = [];
+    const sources = [];
+    for (const lane of result.styleLanes) {
+      const genre = lane.kind === "genre" || (lane.kind !== "chart" && lane.kind !== "search" && GENRE_WORDS.includes(lane.label));
+      if (genre) styles.push(lane);
+      else sources.push(lane);
+    }
+    return [
+      { label: tr("tools.daily.styles"), lanes: styles, hint: "tools.daily.styleHint" as const },
+      { label: tr("tools.daily.sources"), lanes: sources, hint: "tools.daily.sourceHint" as const },
+    ].filter((group) => group.lanes.length > 0);
+  }, [accountMode, serverMode, result, tr]);
   /** 应用推荐允许显示排序；账号推荐始终保留平台原始顺序。 */
   /** 排序作用在「可见列表」上，所以播放全部 / 批量管理 / TrackList 拿的都是这个顺序 */
   const { key: sortKey, desc: sortDesc } = parseTrackSort(sortValue);
-  const sortedTracks = useMemo(() => accountMode ? songs : sortTracks(songs, sortKey, sortDesc), [accountMode, songs, sortKey, sortDesc]);
+  const visibleTracks = useMemo(() => filterTracks(songs, query), [songs, query]);
+  const sortedTracks = useMemo(
+    () => (accountMode ? visibleTracks : sortTracks(visibleTracks, sortKey, sortDesc)),
+    [accountMode, visibleTracks, sortKey, sortDesc],
+  );
+  const visibleSelected = useMemo(
+    () => retainTrackSelection(visibleTracks, selected),
+    [visibleTracks, selected],
+  );
+  const changeQuery = (value: string): void => {
+    if (viewport.current) viewport.current.scrollTop = 0;
+    setQuery(value);
+    setSelected((prev) => retainTrackSelection(filterTracks(songs, value), prev));
+  };
+  useEffect(() => { setQuery(""); }, [result]);
+  useLayoutEffect(() => {
+    if (viewport.current) viewport.current.scrollTop = 0;
+  }, [query, result]);
   const markDailyAttribution = useCallback((): void => {
     setActivePlayAttribution(
       "daily_recommend",
@@ -318,9 +352,8 @@ export function DailyRecommendPage(): React.JSX.Element {
   // 换一批后列表整体换了，勾选集里残留的旧 id 会让「已选 N 首」虚高；
   // 这里只做收窄、不清空（与 DailyPage 同口径）。
   useEffect(() => {
-    const tracks = result?.items.map((item) => item.track) ?? [];
-    setSelected((prev) => retainTrackSelection(tracks, prev));
-  }, [result]);
+    setSelected((prev) => retainTrackSelection(visibleTracks, prev));
+  }, [visibleTracks]);
 
   // 行内推荐理由的索引：`TrackList` 逐行调用，若每行现做 `items.find` 就是
   // O(n²)（50 行 × 50 项，近万次比较/每次重渲）。这里按 platform:id 建一次 Map。
@@ -355,10 +388,13 @@ export function DailyRecommendPage(): React.JSX.Element {
   const modeLabel = DAILY_MODE_LABEL[parseDailyRecommendMode(result?.mode ?? mode)];
   // 结果里带的口味优先（老缓存没有这个字段 → 回落当前设置）
   const tasteLabel = DAILY_TASTE_LABEL[result?.taste ?? taste];
+  const trackCountText = query.trim()
+    ? `显示 ${visibleTracks.length} / ${songs.length} 首`
+    : `共 ${songs.length} 首`;
 
   return (
-    <div className="flex h-full min-w-0 flex-col">
-      <div className="shrink-0 border-b border-border/50 px-6 py-2">
+    <div className="daily-recommend flex h-full min-w-0 flex-col">
+      <div className="daily-source shrink-0 border-b border-border/50 px-6 py-2">
         <RecommendationSourceControl feature="daily" />
       </div>
       {/* hero 与歌单 / 榜单详情页同一套；**不能加 overflow-hidden**（批量条面板是
@@ -366,30 +402,32 @@ export function DailyRecommendPage(): React.JSX.Element {
       
         <DetailHero coverUrl={coverUrl}>
 
-        <div className="relative flex gap-4 px-6 pb-3.5 pt-3.5">
-          {/* 封面（h-36，144px）定义整块 hero 的高度：右侧内容必须塞进这个高度里，
-              不能把页头撑得比封面高（用户 2026-10-24：「高度不要超过图片，内容
-              全部往右边搭」）。比专辑/歌手页的 112px 大一号 —— 这页右侧信息更多。 */}
-          <HeroCover src={coverUrl} fallback="推" size="lg" />
+        <div className="daily-header relative flex gap-4 px-6 pb-3.5 pt-3.5">
+          <div className="daily-cover"><HeroCover src={coverUrl} fallback="推" size="lg" /></div>
 
-          <div className="flex min-w-0 flex-1 flex-col justify-end">
+          <div className="daily-info flex min-w-0 flex-1 flex-col justify-end pb-0.5">
             {/* 元信息与「共 N 首」并成一行：hero 高度由封面定死，右侧每多一行就会
                 把页头撑得比封面高（用户 2026-10-24）。模型名长的时候靠 truncate 收住。 */}
             <HeroEyebrow className="truncate text-2xs">{/* 本地模型精选时把模型名也写出来：用户要能看出「这次真的是哪个模型在挑」 */}
               {accountMode
-                ? `${result?.date ? `${result.date} · ` : ""}${sourceName || "平台账号"} · 平台账号 · ${loading ? progress || "获取中…" : `共 ${songs.length} 首`}`
+                ? `${result?.date ? `${result.date} · ` : ""}${sourceName || "平台账号"} · 平台账号 · ${loading ? progress || "获取中…" : trackCountText}`
                 : serverMode
                   ? tr("serverRecommend.daily.eyebrow", {
                       datePrefix: result?.date ? `${result.date} · ` : "",
                       taste: tasteLabel,
-                      status: loading ? progress || tr("serverRecommend.daily.fetchingShort") : tr("serverRecommend.daily.totalCount", { count: songs.length }),
+                      status: loading
+                        ? progress || tr("serverRecommend.daily.fetchingShort")
+                        : query.trim()
+                          ? trackCountText
+                          : tr("serverRecommend.daily.totalCount", { count: songs.length }),
                     })
                 : result
-                  ? `${result.date} · ${modeLabel}${result.model ? ` · ${result.model}` : ""} · ${tasteLabel} · ${loading ? progress || "生成中…" : `共 ${songs.length} 首`}`
+                  ? `${result.date} · ${modeLabel}${result.model ? ` · ${result.model}` : ""} · ${tasteLabel} · ${loading ? progress || "生成中…" : trackCountText}`
                   : "全部已装音源"}</HeroEyebrow>
-            <HeroTitle>{result?.title || "每日推荐"}</HeroTitle>
-            {/* 摘要只给两行：hero 高度由封面定死，多一行就会把页头撑高 */}
-            <p className="mt-1 line-clamp-1 text-xs text-muted-foreground">
+            <HeroTitle className="daily-title">{result?.title || "每日推荐"}</HeroTitle>
+            <details className="daily-explanation mt-1 text-xs text-muted-foreground">
+            <summary className="cursor-pointer hover:text-foreground">为什么推荐这些歌</summary>
+            <p className="mt-1 text-xs text-muted-foreground">
               {result?.summary ||
                 (accountMode
                   ? "仅使用所选平台账号的每日推荐，保留平台返回顺序。"
@@ -397,14 +435,6 @@ export function DailyRecommendPage(): React.JSX.Element {
                     ? tr("serverRecommend.daily.heroSummary")
                     : "按你的播放记录挑的，每天换一批")}
             </p>
-            {/* 口味画像 + 本期风格线并排一行：页头高度由封面定死，右侧内容不能
-                再多占一行（用户 2026-10-24：「高度不要超过图片，内容全部往右边搭」）。
-                画像文字可截断（全文放 title），风格线 chip 不换行。
-                - 口味画像：用户 2026-10-23 反馈推荐不该只看歌手，那就要让他能验证按什么推。
-                - 本期风格线：用户 2026-10-24 反馈「风格能再多变一点、推荐维度再多一点」，
-                  候选池搜宽后要把「这期覆盖了哪几条线」摊开；老缓存没有 styleLanes、
-                  或这次没有风格线证据（空数组）→ chips 部分整块不渲染。 */}
-            <div className="mt-1.5 flex min-w-0 items-center gap-2">
               {!accountMode && !serverMode && result?.profileText ? (
                 <p
                   className="min-w-0 truncate text-xs text-muted-foreground"
@@ -413,27 +443,27 @@ export function DailyRecommendPage(): React.JSX.Element {
                   口味画像：{result.profileText}
                 </p>
               ) : null}
-              {!accountMode && !serverMode && result?.styleLanes?.length ? (
-                <div className="flex shrink-0 items-center gap-1.5">
-                  <span className="text-2xs text-muted-foreground">本期风格</span>
-                  <ul role="list" aria-label="本期风格" className="flex items-center gap-1.5">
-                    {result.styleLanes.map((lane) => (
+            </details>
+            <div className="daily-lanes mt-1 flex min-w-0 flex-wrap items-center gap-2">
+              {laneGroups.map((group) => (
+                <div key={group.label} className="flex min-w-0 items-center gap-1.5 overflow-hidden">
+                  <span className="shrink-0 text-2xs text-muted-foreground">{group.label}</span>
+                  <ul role="list" aria-label={group.label} className="flex min-w-0 items-center gap-1.5">
+                    {group.lanes.map((lane) => (
                       <li
                         key={lane.label}
-                        title={`本期歌单里来自「${lane.label}」这条风格线的歌曲数`}
-                        className="whitespace-nowrap rounded-full border border-border px-2 py-0.5 text-2xs text-muted-foreground"
+                        title={tr(group.hint, { label: lane.label, count: lane.count })}
+                        className="truncate rounded-full border border-border px-2 py-0.5 text-2xs text-muted-foreground"
                       >
                         {`${lane.label} ${lane.count}`}
                       </li>
                     ))}
                   </ul>
                 </div>
-              ) : null}
+              ))}
             </div>
 
-            {/* 口味（推荐策略）与操作按钮并排一行：hero 高度已经被封面定死，
-                多一行就把页头撑得比封面高，右侧会空出一大块（这页信息本来就多）。 */}
-            <div className="mt-2 flex flex-wrap items-center gap-2">
+            <div className="daily-actions mt-2 flex flex-wrap items-center gap-2">
               {!accountMode ? <div className={`flex flex-wrap items-center gap-1 ${CONTROL_TRACK}`} role="group" aria-label="推荐口味">
                 {DAILY_TASTE_ORDER.map((item) => {
                   const on = item === taste;
@@ -455,8 +485,8 @@ export function DailyRecommendPage(): React.JSX.Element {
 
               {!accountMode ? <span className="mx-0.5 h-4 w-px shrink-0 bg-border" aria-hidden /> : null}
 
-              <HeroPlayButton disabled={songs.length === 0} onClick={playAll} />
-              <AddAllToQueueButton tracks={sortedTracks} disabled={loading} />
+              <HeroPlayButton disabled={!sortedTracks.length || loading} onClick={playAll} filteredCount={query.trim() ? sortedTracks.length : undefined} />
+              <AddAllToQueueButton tracks={sortedTracks} disabled={loading} filtered={!!query.trim()} />
               <IconButton
                 label={accountMode ? "刷新平台推荐" : serverMode ? tr("serverRecommend.daily.refresh") : "换一批"}
                 variant="outline"
@@ -478,12 +508,13 @@ export function DailyRecommendPage(): React.JSX.Element {
           </div>
 
           {!loading && songs.length > 0 ? (
-            <div className="relative flex shrink-0 flex-col items-end justify-end gap-2 pb-1">
+            <div className="daily-tools relative flex shrink-0 flex-col items-end justify-end gap-2 pb-1">
               {!accountMode ? <TrackSortSelect value={sortValue} onChange={setSortValue} /> : null}
+              <HeroSearchInput label="推荐内搜索" value={query} onChange={changeQuery} />
               <BatchBar
                 embedded
                 tracks={sortedTracks}
-                selected={selected}
+                selected={visibleSelected}
                 selectionKey={trackSelectionKey}
                 onSelectedChange={setSelected}
                 onError={(text) => {
@@ -499,7 +530,7 @@ export function DailyRecommendPage(): React.JSX.Element {
       {/* 冷启动：没有播放历史/收藏/风格种子时，先让用户点几个风格当画像起点。
           不选也能看下面这批平台新歌 —— 等于自动兜底"先给内容"，不让新用户对着空页面。 */}
       {!accountMode && !serverMode && result?.coldStart ? (
-        <section className="shrink-0 border-b border-border bg-secondary/30 px-6 py-4">
+        <section className="max-h-[24vh] shrink-0 overflow-y-auto border-b border-border bg-secondary/30 px-6 py-4">
           <p className="text-sm font-medium">你爱听什么风格？</p>
           <p className="mt-0.5 text-xs text-muted-foreground">
             还没有你的播放记录。选 1–{DAILY_STYLE_SEED_MAX} 个风格，我按这些风格来挑；不选也行，先听下面这批。
@@ -547,7 +578,7 @@ export function DailyRecommendPage(): React.JSX.Element {
         </section>
       ) : null}
 
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      <div ref={viewport} data-track-viewport className="min-h-0 flex-1 overflow-y-auto">
         {error ? (
           <ErrorRetry message={`${accountMode || serverMode ? tr("serverRecommend.daily.fetchErrorPrefix") : tr("serverRecommend.daily.generateErrorPrefix")}：${error}`} onRetry={() => void generate(true)} />
         ) : loading && songs.length === 0 ? (
@@ -557,6 +588,8 @@ export function DailyRecommendPage(): React.JSX.Element {
             title={result?.summary || "还没有可以推荐的歌。"}
             action={<Button onClick={() => void generate(true)}>再试一次</Button>}
           />
+        ) : sortedTracks.length === 0 ? (
+          <EmptyState role="status" title="没有匹配的歌曲，试试其它标题、歌手或专辑" />
         ) : (
           <>
             {loading ? (
@@ -564,12 +597,13 @@ export function DailyRecommendPage(): React.JSX.Element {
             ) : null}
             <TrackList
               tracks={sortedTracks}
+              viewport={viewport}
               showIndex
               showCollect
               showDownload
               reasonOf={reasonOf}
               onBeforePlay={markDailyAttribution}
-              selection={{ ids: selected, onToggle: toggleSelect, onChange: setSelected }}
+              selection={{ ids: visibleSelected, onToggle: toggleSelect, onChange: setSelected }}
             />
             <p className="py-4 text-center text-xs text-muted-foreground">
               {accountMode

@@ -10,27 +10,59 @@ import * as sourceApi from "@/source-scripts";
  *
  * 缓存**跨页面共用** —— 首页「榜单精选」与 /charts 展示的是同一批榜单，从首页点
  * 「全部榜单」进来时，两个页面看到的前几首正因为读同一份缓存才是同一批数据；
- * 各留一份的话换个页面就要把整榜重拉一遍。只有首页区块标题上的刷新按钮会绕过它
- * （force=true）：源站榜单按天/按小时更新，用户点刷新就是想看最新名次。
+ * 各留一份的话换个页面就要把整榜重拉一遍。
  */
-const chartDetailCache = new Map<string, Track[]>();
+const chartDetailCache = new Map<string, { chart: Chart; request: Promise<Track[]> }>();
+let cacheGeneration = 0;
+const lists = new Map<string, Promise<Chart[]>>();
+const detailLimit = 80;
+
+export function loadChartList(source: string, generation: number): Promise<Chart[]> {
+  const key = JSON.stringify([source, generation]);
+  const existing = lists.get(key);
+  if (existing) return existing;
+  const request = sourceApi.getCharts(source).finally(() => {
+    if (lists.get(key) === request) lists.delete(key);
+  });
+  lists.set(key, request);
+  return request;
+}
+
+export function getCachedChart(platform: string, id: string, generation: number): Chart | undefined {
+  if (generation !== cacheGeneration) return undefined;
+  return chartDetailCache.get(`${platform}:${id}`)?.chart;
+}
 
 /** 清空进程内榜单详情缓存，返回被清理的榜单数。 */
 export function clearChartDetailCache(): number {
   const count = chartDetailCache.size;
+  lists.clear();
   chartDetailCache.clear();
   return count;
 }
 
 /** 榜单详情（带进程内缓存）；`force` 绕过缓存重打源站 */
-export async function loadChartDetail(chart: Chart, force = false): Promise<Track[]> {
-  const key = `${chart.platform}:${chart.id}`;
-  if (!force) {
-    const hit = chartDetailCache.get(key);
-    if (hit !== undefined) return hit;
+export function loadChartDetail(chart: Chart, force = false, generation = cacheGeneration): Promise<Track[]> {
+  if (generation !== cacheGeneration) {
+    clearChartDetailCache();
+    cacheGeneration = generation;
   }
-  const rows = await sourceApi.getChartDetail(chart);
-  const list = Array.isArray(rows) ? rows : [];
-  chartDetailCache.set(key, list);
-  return list;
+  const key = `${chart.platform}:${chart.id}`;
+  const hit = chartDetailCache.get(key);
+  if (!force && hit) {
+    chartDetailCache.delete(key);
+    chartDetailCache.set(key, hit);
+    return hit.request;
+  }
+  const request = sourceApi.getChartDetail(chart).then((rows) => Array.isArray(rows) ? rows : [])
+    .catch((error: unknown) => {
+      if (chartDetailCache.get(key)?.request === request) chartDetailCache.delete(key);
+      throw error;
+    });
+  chartDetailCache.set(key, { chart, request });
+  if (chartDetailCache.size > detailLimit) {
+    const oldest = chartDetailCache.keys().next().value;
+    if (oldest !== undefined) chartDetailCache.delete(oldest);
+  }
+  return request;
 }

@@ -32,7 +32,7 @@ export function TrackCard(props: {
       title={`${track.title} - ${track.singer}`}
       className="group w-32 shrink-0 snap-start rounded-lg text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
     >
-      <div className="relative aspect-square w-full overflow-hidden rounded-lg bg-muted ring-1 ring-inset ring-foreground/5">
+      <div data-cover-art className="relative aspect-square w-full overflow-hidden rounded-lg bg-muted ring-1 ring-inset ring-foreground/5">
         {cover ? (
           <img
             src={cover}

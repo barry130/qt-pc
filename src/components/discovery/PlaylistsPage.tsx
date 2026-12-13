@@ -8,6 +8,7 @@ import * as sourceApi from "@/source-scripts";
 import { useMusicSourceStore } from "@/stores/musicSource";
 import { usePlaylistSorts, useSourceRegistryStore } from "@/stores/sourceRegistry";
 import { useKeepAliveActive } from "@/components/layout/keepAliveActive";
+import { useVisibleRequest } from "@/hooks/useVisibleRequest";
 import { CoverCard, CoverGrid } from "./CoverCard";
 import { ErrorRetry, ListLoadProgress } from "./Skeletons";
 import { usePagedList, type PageResult } from "@/hooks/usePagedList";
@@ -37,36 +38,42 @@ export function PlaylistsPage(): React.JSX.Element {
   // 注册表世代：装/卸/换数据包后 +1。本页 keep-alive 常驻，不盯世代的话，
   // 卸载包后旧分类与歌单列表会一直残留（activeSourceId 不变，effect 永不重跑）。
   const metaGeneration = useSourceRegistryStore((s) => s.generation);
+  const active = useKeepAliveActive();
+  const sourceKey = `${activeSourceId}:${metaGeneration}`;
 
   const [categories, setCategories] = useState<PlaylistCategory[]>([]);
-  const [category, setCategory] = useState<string | null>(null);
-  const [sort, setSort] = useState("");
+  const [chosen, setChosen] = useState<{ source: string; category: string | null } | null>(null);
+  const category = chosen?.source === sourceKey ? chosen.category : null;
+  const [categoryError, setCategoryError] = useState(false);
+  const [categoryRetry, setCategoryRetry] = useState(0);
+  const [preferredSort, setSort] = useState("");
+  const [list, setList] = useState(false);
+  const sort = sorts.some((option) => option.id === preferredSort) ? preferredSort : sorts[0]?.id ?? "";
+  const viewport = useRef<HTMLDivElement>(null);
 
   // 音源切换 / 数据包变化 → 重取分类并回到「全部」第一页
-  useEffect(() => {
+  useVisibleRequest(useCallback(() => {
     let cancelled = false;
     setCategories([]);
-    setCategory(null);
+    setCategoryError(false);
+    setChosen((previous) => previous?.source === sourceKey ? previous : null);
+    if (activeSourceId === "local") return;
     void (async () => {
       try {
         const cats = await sourceApi.getPlaylistCategories(activeSourceId);
         if (!cancelled) setCategories(Array.isArray(cats) ? cats : []);
       } catch {
-        if (!cancelled) setCategories([]);
+        if (!cancelled) setCategoryError(true);
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [activeSourceId, metaGeneration]);
+  }, [activeSourceId, sourceKey]), categoryRetry);
 
-  // 排序随源声明变化（切源/换包后）：当前排序不在声明里就回退到第一项。
-  useEffect(() => {
-    // 排序不在声明里就回退到第一项。切排序不用手工清列表：resetKey 里有 sort，
-    // key 一变 usePagedList 在同一帧归位重拉（#36 的两种排序混排由它保证）。
-    if (sorts.length > 0 && !sorts.some((s) => s.id === sort)) setSort(sorts[0]!.id);
-    if (sorts.length === 0 && sort !== "") setSort("");
-  }, [sorts, sort]);
+  useLayoutEffect(() => {
+    if (viewport.current) viewport.current.scrollTop = 0;
+  }, [activeSourceId, category, sort, metaGeneration]);
 
   /**
    * 取第 page 页。hasMore 显式给出：包侧 recommendations 基本不回总数，
@@ -74,6 +81,7 @@ export function PlaylistsPage(): React.JSX.Element {
    */
   const fetchPage = useCallback(
     async (page: number): Promise<PageResult<Playlist>> => {
+      if (activeSourceId === "local") return { list: [], hasMore: false };
       const list = await sourceApi.getRecommendations(activeSourceId, category, page, sort);
       const arr = Array.isArray(list) ? list : [];
       return { list: arr, hasMore: arr.length > 0 };
@@ -83,6 +91,7 @@ export function PlaylistsPage(): React.JSX.Element {
 
   // 一次拉全量：并发把所有页取完，不再自己维护 page/items/hasMore 和观察器。
   const { items, loading, error, finished, reload } = usePagedList<Playlist>({
+    active,
     fetchPage,
     // 按 id 去重，替代原先 load() 里的手工 seen 集合
     keyOf: (p) => `${p.platform}:${p.id}`,
@@ -98,7 +107,7 @@ export function PlaylistsPage(): React.JSX.Element {
   });
 
   const pick = (cat: string | null): void => {
-    setCategory(cat);
+    setChosen({ source: sourceKey, category: cat });
   };
 
   /** 切换排序（v5 契约：id 原样透传给包侧 recommendations），整轮重拉 */
@@ -127,7 +136,10 @@ export function PlaylistsPage(): React.JSX.Element {
         title="歌单广场"
         className="border-b border-border/50"
         actions={
-          sorts.length > 1 ? (
+          <><Button variant="outline" size="sm" onClick={() => {
+            if (viewport.current) viewport.current.scrollTop = 0;
+            setList(!list);
+          }}>{list ? "网格视图" : "列表视图"}</Button>{sorts.length > 1 ? (
             <div className="flex flex-wrap items-center gap-1.5">
               {sorts.map((s) => (
                 <CategoryChip
@@ -138,16 +150,17 @@ export function PlaylistsPage(): React.JSX.Element {
                 />
               ))}
             </div>
-          ) : undefined
+          ) : null}</>
         }
       >
+        {categoryError && <Button size="sm" variant="ghost" onClick={() => setCategoryRetry((value) => value + 1)}>歌单分类加载失败，点击重试</Button>}
         {categories.length > 0 && (
           <CategoryFilter categories={categories} category={category} onPick={pick} />
         )}
       </PageHeader>
 
-      <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-4 pt-2">
-        {error ? (
+      <div ref={viewport} data-cover-viewport className="min-h-0 flex-1 overflow-y-auto px-6 pb-4 pt-2">
+        {error && !items.length ? (
           <ErrorRetry message={`加载失败：${error}`} onRetry={reload} />
         ) : loading ? (
           <GridSkeleton padded={false} />
@@ -155,18 +168,20 @@ export function PlaylistsPage(): React.JSX.Element {
           <EmptyState title="该分类暂无歌单" />
         ) : (
           <>
-            <CoverGrid>
-              {items.map((p) => (
+            <CoverGrid key={String(list)} items={items} viewport={viewport} list={list}>
+              {(playlist) => (
                 <CoverCard
-                  key={`${p.platform}-${p.id}`}
-                  name={p.name}
-                  picUrl={p.picUrl}
-                  subtitle={p.playCount ? `${formatPlayCount(p.playCount)}次播放` : undefined}
-                  item={p}
+                  layout={list ? "list" : "grid"}
+                  key={`${playlist.platform}-${playlist.id}`}
+                  name={playlist.name}
+                  picUrl={playlist.picUrl}
+                  subtitle={playlist.playCount ? `${formatPlayCount(playlist.playCount)}次播放` : ""}
+                  item={playlist}
                   onPick={openPlaylist}
                 />
-              ))}
+              )}
             </CoverGrid>
+            {error && <ErrorRetry message={`部分歌单加载失败：${error}`} onRetry={reload} />}
 
             {/* 端到端拉完前才提示进度，拉到就没有底部文案（用户 m05614） */}
             <ListLoadProgress finished={finished} count={items.length} noun="歌单" unit="个" />

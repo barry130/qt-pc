@@ -1136,7 +1136,7 @@ describe("RecommendationSourceControl read permission & downgrade", () => {
     const serverTab = screen.getByRole("radio", { name: /轻听服务端/ });
     expect(serverTab).toBeTruthy();
     expect(serverTab.textContent).toContain("Beta");
-    expect(serverTab.textContent).toContain("仅限登录");
+    expect(serverTab.textContent).not.toContain("仅限登录");
 
     fireEvent.click(serverTab);
     await vi.waitFor(() => {

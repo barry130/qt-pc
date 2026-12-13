@@ -344,6 +344,7 @@ describe("维度路：榜单把新风格带进候选池（v9）", () => {
     // 页面「本期风格」chips 的数据源
     const labels = (result.styleLanes ?? []).map((lane) => lane.label);
     expect(labels).toContain("国风");
+    expect(result.styleLanes?.find((lane) => lane.label === "国风")?.kind).toBe("chart");
     expect((result.styleLanes ?? []).find((lane) => lane.label === "国风")?.count ?? 0).toBeGreaterThan(0);
     // 榜单曲目真的进了结果（不是只在池里挂着）
     expect(result.items.some((item) => item.track.id.startsWith("g"))).toBe(true);

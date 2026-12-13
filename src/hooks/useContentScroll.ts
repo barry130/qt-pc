@@ -66,7 +66,7 @@ export function useContentScroll(
         // 页面被切走（KeepAliveOutlet 的 display:none）后容器 clientHeight 与
         // scrollHeight 同时归零，isScrollableY 自然为假 → 收起按钮。不必另外查
         // getClientRects：jsdom 没有布局，那个判定恒为空会让整条链路在测试里失效。
-        if (el === null || !isScrollableY(el)) {
+        if (el === null || el.hasAttribute("data-lyric-scroll") || !isScrollableY(el)) {
           setState((s) => (s.visible || s.target !== null ? HIDDEN : s));
           return;
         }

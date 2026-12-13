@@ -1,5 +1,6 @@
 import * as ipc from "@/services/ipc";
 import { AGGREGATE_SOURCES_KEY } from "@/lib/storageKeys";
+import { clearSearchResults } from "@/lib/search-results";
 
 /**
  * 「聚合搜索只用哪几个音源」这一设置（DESIGN §8.8 / §6.5）。
@@ -73,6 +74,7 @@ export async function saveAggregateSources(sources: string[]): Promise<void> {
   const next = parseAggregateSources(JSON.stringify(sources));
   await ipc.setSetting(AGGREGATE_SOURCES_KEY, next === null ? "" : JSON.stringify(next));
   cached = next;
+  clearSearchResults();
 }
 
 /** 清缓存（测试用：同一进程里换 mock 的实现，不重置会读到上一个用例的设置） */

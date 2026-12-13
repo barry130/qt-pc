@@ -1,11 +1,14 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { BarChart3, ChevronRight, Disc3, PackageOpen, RefreshCw, Sparkles } from "lucide-react";
 import type { Chart, Playlist, Track } from "@/types";
 import { cn } from "@/lib/utils";
 import { formatPlayCount } from "@/lib/format";
-import { loadChartDetail } from "@/lib/chart-detail";
-import { useSourceLabel, useSourceRegistryStore, useSourceSupports } from "@/stores/sourceRegistry";
+import { useChartDetails } from "./useChartDetails";
+import { useVisibleRequest } from "@/hooks/useVisibleRequest";
+import { loadChartList } from "@/lib/chart-detail";
+import { toastError } from "@/stores/toast";
+import { useAnySourceSupports, useSourceLabel, useSourceRegistryStore, useSourceSupports } from "@/stores/sourceRegistry";
 import * as sourceApi from "@/source-scripts";
 import { getRecommendations } from "@/source-scripts";
 import { engineSnapshot } from "@/source-engine/client";
@@ -15,15 +18,17 @@ import { CoverCard, SectionTitle } from "./CoverCard";
 import {
   ChartSpotlightCard,
   SPOTLIGHT_MAX_COLS,
-  SPOTLIGHT_TRACKS,
   useSpotlightColumns,
 } from "./ChartSpotlight";
 import { HorizontalScroller } from "./HorizontalScroller";
 import { TrackCard } from "./TrackCard";
 import { LocalMixSection } from "@/components/mine/LocalMixSection";
+import { useListPreferences } from "@/stores/listPreferences";
 import { EmptyState } from "@/components/common/EmptyState";
 import { NoticeBarHost } from "@/components/notice/qt-NoticeBar";
 import { DiscoveryShortcuts } from "./DiscoveryShortcuts";
+import { LocalHome } from "./LocalHome";
+import { useKeepAliveActive } from "@/components/layout/keepAliveActive";
 
 /**
  * 首页 / 发现（路由 /，DESIGN §5.2 / §5.3）。
@@ -63,10 +68,14 @@ const SPOTLIGHT_FETCH = SPOTLIGHT_MAX_COLS * SPOTLIGHT_ROWS;
 const HOME_ROW_COUNT = 20;
 
 export function DiscoverPage(): React.JSX.Element {
-  const navigate = useNavigate();
   const activeSourceId = useMusicSourceStore((s) => s.activeSourceId);
+  return activeSourceId === "local" ? <LocalHome /> : <OnlineHome activeSourceId={activeSourceId} />;
+}
+
+function OnlineHome({ activeSourceId }: { activeSourceId: string }): React.JSX.Element {
+  const navigate = useNavigate();
+  const active = useKeepAliveActive();
   const play = usePlayerStore((s) => s.play);
-  const playQueue = usePlayerStore((s) => s.playQueue);
 
   /** 稳定回调：封面卡 memo 的前提（卡片只把数据项递回来） */
   const openPlaylist = useCallback(
@@ -82,10 +91,15 @@ export function DiscoverPage(): React.JSX.Element {
   // 功能面门控（v4 契约）：数据包声明当前源有没有新歌流/歌单载体、还有没有
   // 任何源有榜单。不支持的区块/快捷入口直接不渲染，也不发对应请求；
   // 未声明（旧包）一律按支持处理，页面与门控上线前完全一致。
-  const showLatest = useSourceSupports(activeSourceId, "latest");
-  const showPlaylists = useSourceSupports(activeSourceId, "playlists");
+  const order = useListPreferences((prefs) => prefs.order);
+  const hidden = useListPreferences((prefs) => prefs.hidden);
+  const supportsLatest = useSourceSupports(activeSourceId, "latest");
+  const supportsPlaylists = useSourceSupports(activeSourceId, "playlists");
+  const supportsChartEntry = useAnySourceSupports("charts");
+  const showLatest = supportsLatest && !hidden.includes("latest");
+  const showPlaylists = supportsPlaylists && !hidden.includes("playlists");
   // 热门榜单区块跟随当前音源（getCharts(activeSourceId)），按当前源判断
-  const showCharts = useSourceSupports(activeSourceId, "charts");
+  const showCharts = useSourceSupports(activeSourceId, "charts") && !hidden.includes("charts");
 
   // 注册表世代：装/卸/换数据包后 +1。本页是 keep-alive 常驻页，effect 依赖
   // 只有 activeSourceId 的话，卸载包后旧榜单/歌单/新歌会一直残留（id 没变、
@@ -95,8 +109,13 @@ export function DiscoverPage(): React.JSX.Element {
   const [songs, setSongs] = useState<Track[]>([]);
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
   const [charts, setCharts] = useState<Chart[]>([]);
-  /** 榜单精选的曲目：键 = `音源:榜单 id`；未到 = 骨架屏 */
-  const [chartTracks, setChartTracks] = useState<Record<string, Track[]>>({});
+  const [latestState, setLatestState] = useState<"loading" | "ready" | "error">("loading");
+  const [playlistState, setPlaylistState] = useState<"loading" | "ready" | "error">("loading");
+  const [chartState, setChartState] = useState<"loading" | "ready" | "error">("loading");
+  const [latestRetry, setLatestRetry] = useState(0);
+  const [playlistRetry, setPlaylistRetry] = useState(0);
+  const { results, load, prefetch, retry, playChart } = useChartDetails(activeSourceId, metaGeneration);
+  const chartRequest = useRef<symbol | null>(null);
   /**
    * 榜单精选的网格是否已挂载 —— 它是 useSpotlightColumns 的重测触发条件。
    *
@@ -122,6 +141,7 @@ export function DiscoverPage(): React.JSX.Element {
 
   // 引擎启动与播放包安装都是异步的，快照轮询最简单；只影响一张卡的显隐
   useEffect(() => {
+    if (!active) return;
     const tick = (): void => {
       const snap = engineSnapshot();
       setEnginePhase(snap.phase);
@@ -130,108 +150,78 @@ export function DiscoverPage(): React.JSX.Element {
     tick();
     const timer = window.setInterval(tick, 3000);
     return () => window.clearInterval(timer);
-  }, []);
+  }, [active]);
 
   // 新歌速递 + 推荐歌单（跟随音源；功能面声明不支持时跳过请求，区块同步隐藏）
-  useEffect(() => {
+  useVisibleRequest(useCallback(() => {
     let cancelled = false;
     setSongs([]);
-    setPlaylists([]);
-    if (!showLatest && !showPlaylists) return;
-    void (async () => {
-      const [s, p] = await Promise.all([
-        showLatest
-          ? sourceApi.getLatestSongs(activeSourceId, HOME_ROW_COUNT, 0).catch(() => [] as Track[])
-          : ([] as Track[]),
-        // 插件化试点：推荐歌单经 source-scripts 统一入口分发
-        // （scheme=script 走共享脚本包，否则原 Rust 通道），其余调用不变
-        showPlaylists
-          ? getRecommendations(activeSourceId, null, 1).catch(() => [] as Playlist[])
-          : ([] as Playlist[]),
-      ]);
-      // IPC 在测试/异常环境下可能返回非数组，这里统一兜底（页面只做展示，允许区块为空）
+    if (!showLatest) return;
+    setLatestState("loading");
+    void sourceApi.getLatestSongs(activeSourceId, HOME_ROW_COUNT, 0).then((tracks) => {
       if (cancelled) return;
-      setSongs(Array.isArray(s) ? s.slice(0, HOME_ROW_COUNT) : []);
-      // 首页只展示一行，按 HOME_ROW_COUNT 截断；接口按页给 30 条，多的不进 DOM。
-      // 与「新歌速递」同数：两行长短不一会被读成其中一行没加载完。
-      setPlaylists(Array.isArray(p) ? p.slice(0, HOME_ROW_COUNT) : []);
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [activeSourceId, showLatest, showPlaylists, metaGeneration]);
+      setSongs(Array.isArray(tracks) ? tracks.slice(0, HOME_ROW_COUNT) : []);
+      setLatestState("ready");
+    }).catch(() => { if (!cancelled) setLatestState("error"); });
+    return () => { cancelled = true; };
+  }, [showLatest, activeSourceId]), `${metaGeneration}:${latestRetry}`);
+
+  useVisibleRequest(useCallback(() => {
+    let cancelled = false;
+    setPlaylists([]);
+    if (!showPlaylists) return;
+    setPlaylistState("loading");
+    void getRecommendations(activeSourceId, null, 1).then((items) => {
+      if (cancelled) return;
+      setPlaylists(Array.isArray(items) ? items.slice(0, HOME_ROW_COUNT) : []);
+      setPlaylistState("ready");
+    }).catch(() => { if (!cancelled) setPlaylistState("error"); });
+    return () => { cancelled = true; };
+  }, [showPlaylists, activeSourceId]), `${metaGeneration}:${playlistRetry}`);
 
   // 热门榜单 —— 跟随当前音源（与 /charts 页面同口径；全源聚合会混入其它源的榜，
   // 点进详情后该 chart 不属于当前源，详情页拿不到标题）。没有任何源有榜单时跳过。
-  useEffect(() => {
-    let cancelled = false;
+  useVisibleRequest(useCallback(() => {
+    const request = Symbol();
+    chartRequest.current = request;
+    setRefreshing(false);
     setCharts([]);
     if (!showCharts) return;
-    void (async () => {
-      const c = await sourceApi
-        .getCharts(activeSourceId)
-        .catch(() => [] as Chart[]);
-      if (!cancelled) setCharts(Array.isArray(c) ? c.slice(0, SPOTLIGHT_FETCH) : []);
-    })();
+    setChartState("loading");
+    void loadChartList(activeSourceId, metaGeneration).then((items) => {
+      if (request !== chartRequest.current) return;
+      setCharts(Array.isArray(items) ? items.slice(0, SPOTLIGHT_FETCH) : []);
+      setChartState("ready");
+    }).catch(() => { if (request === chartRequest.current) setChartState("error"); });
     return () => {
-      cancelled = true;
+      chartRequest.current = null;
     };
-  }, [showCharts, activeSourceId, metaGeneration]);
+  }, [showCharts, activeSourceId, metaGeneration]));
 
-  // 榜单精选：拿前 N 个榜各拉一次详情，取前 3 首。
-  // 每个榜各自 catch —— 一个榜挂了不该让另外三张卡空着；失败记成空数组，
-  // 卡片显示「暂无曲目」，和「这个榜真的没歌」是同一副样子（首页不做错误态）。
   useEffect(() => {
-    let cancelled = false;
-    if (!showCharts || charts.length === 0) return;
-    const picked = charts.slice(0, spotlightCount);
-    void (async () => {
-      const rows = await Promise.all(
-        picked.map(async (c) => {
-          const key = `${c.platform}:${c.id}`;
-          const list = c.contentType === "programs"
-             ? []
-             : await loadChartDetail(c).catch(() => [] as Track[]);
-          return [key, list] as const;
-        }),
-      );
-      if (cancelled) return;
-      setChartTracks((prev) => {
-        const next = { ...prev };
-        for (const [key, list] of rows) next[key] = list;
-        return next;
-      });
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [charts, showCharts, spotlightCount]);
+    if (!showCharts || !active) return;
+    for (const chart of charts.slice(0, spotlightCount)) prefetch(chart);
+  }, [charts, showCharts, spotlightCount, prefetch, active]);
 
-  // 刷新：绕过详情缓存重拉榜单列表与每张卡的曲目（源站榜单是按天/按小时更新的，
-  // 用户点它就是想看最新名次）。缓存整体丢弃，避免新旧混着显示。
   const refreshSpotlight = async (): Promise<void> => {
     if (refreshing) return;
+    const request = Symbol();
+    chartRequest.current = request;
     setRefreshing(true);
     try {
-      const c = await sourceApi
-        .getCharts(activeSourceId)
-        .catch(() => [] as Chart[]);
-      const picked = (Array.isArray(c) ? c : []).slice(0, spotlightCount);
-      const rows = await Promise.all(
-        picked.map(async (chart) => {
-          const list = chart.contentType === "programs"
-             ? []
-             : await loadChartDetail(chart, true).catch(() => [] as Track[]);
-          return [`${chart.platform}:${chart.id}`, list] as const;
-        }),
-      );
-      // 整体替换而不是合并：只保留本次仍在展示的榜，换源后旧源的曲目不再留在表里
-      const next: Record<string, Track[]> = {};
-      for (const [key, list] of rows) next[key] = list;
-      setChartTracks(next);
-      setCharts(Array.isArray(c) ? c.slice(0, SPOTLIGHT_FETCH) : []);
+      const list = await loadChartList(activeSourceId, metaGeneration);
+      if (request !== chartRequest.current) return;
+      const fresh = list.slice(0, SPOTLIGHT_FETCH);
+      setCharts(fresh);
+      setChartState("ready");
+      await Promise.all(fresh.slice(0, spotlightCols * SPOTLIGHT_ROWS).map((chart) => load(chart, true)));
+    } catch {
+      if (request === chartRequest.current) {
+        if (!charts.length) setChartState("error");
+        toastError("榜单刷新失败，请重试");
+      }
     } finally {
-      setRefreshing(false);
+      if (request === chartRequest.current) setRefreshing(false);
     }
   };
 
@@ -250,25 +240,18 @@ export function DiscoverPage(): React.JSX.Element {
     });
   };
 
-  /** 整张榜入队播放；节目型榜单只浏览节目，不播放容器。 */
-  const playChart = async (chart: Chart): Promise<void> => {
-    if (chart.contentType === "programs") return;
-    const list =
-      chartTracks[`${chart.platform}:${chart.id}`] ??
-      (await loadChartDetail(chart).catch(() => [] as Track[]));
-    if (list.length > 0) await playQueue(list, 0);
-  };
-
-  const activeSourceLabel = useSourceLabel(activeSourceId);
-  const sourceLabel =
-    activeSourceId === "local" ? "本地音乐" : activeSourceLabel;
+  const sourceLabel = useSourceLabel(activeSourceId);
 
   return (
-    <div className="h-full min-w-0 overflow-y-auto pb-5 codex:mx-auto codex:max-w-[1440px]">
+    <div className="flex h-full min-w-0 flex-col overflow-y-auto pb-5 [&>*]:shrink-0 codex:mx-auto codex:max-w-[1440px]">
       {/* 首页通告栏（后端 display & 2）：没通告时组件自己返回 null，不留空白 */}
       <NoticeBarHost />
-      <DiscoveryShortcuts sourceLabel={sourceLabel} songs={songs} playlists={playlists} charts={charts}
-        showLatest={showLatest} showPlaylists={showPlaylists} showCharts={showCharts} />
+      {!hidden.includes("shortcuts") && (
+        <div style={{ order: order.indexOf("shortcuts") + 1 }}>
+          <DiscoveryShortcuts sourceLabel={sourceLabel} songs={songs} playlists={playlists} charts={charts}
+            showLatest={supportsLatest} showPlaylists={supportsPlaylists} showCharts={supportsChartEntry} />
+        </div>
+      )}
 
       {/* 未装播放包引导（引擎正常、只缺播放包时才显示）：数据功能不受影响，
           只是在线试听需要播放音源包（应用不内置，需自行安装）；
@@ -304,14 +287,14 @@ export function DiscoverPage(): React.JSX.Element {
         </section>
       )}
 
-      <LocalMixSection />
+      {!hidden.includes("mix") && <div style={{ order: order.indexOf("mix") + 1 }}><LocalMixSection /></div>}
 
       {/* 榜单精选（跟随当前音源；当前源没声明榜单时整块隐藏）。
           列数随内容区实测宽度浮动（见 useSpotlightColumns）：左封面 + 右前三首。
           比原来的横向封面行多给了一层信息，所以原来那条「热门榜单」行已经删掉，
           不再重复展示同一批榜单。 */}
       {showCharts && (
-      <section className="mt-6 px-6">
+      <section style={{ order: order.indexOf("charts") + 1 }} className="mt-6 px-6">
         <SectionTitle
           title="榜单精选"
           action={
@@ -337,7 +320,7 @@ export function DiscoverPage(): React.JSX.Element {
             </div>
           }
         />
-        {charts.length === 0 ? (
+        {chartState === "loading" ? <p role="status">正在加载榜单…</p> : chartState === "error" ? <button className="text-sm text-primary" disabled={refreshing} onClick={() => void refreshSpotlight()}>榜单加载失败，点击重试</button> : charts.length === 0 ? (
           <EmptyState variant="block" size="sm" className="py-8" icon={BarChart3} title="暂无榜单" />
         ) : (
           <div
@@ -351,8 +334,8 @@ export function DiscoverPage(): React.JSX.Element {
               <ChartSpotlightCard
                 key={`${c.platform}-${c.id}`}
                 chart={c}
-                tracks={chartTracks[`${c.platform}:${c.id}`]?.slice(0, SPOTLIGHT_TRACKS)}
-                total={chartTracks[`${c.platform}:${c.id}`]?.length}
+                tracks={results[`${c.platform}:${c.id}`]}
+                onRetry={() => void retry(c)}
                 onOpen={() => openChart(c)}
                 onPlayAll={() => void playChart(c)}
                 onPlayTrack={(t) => void play(t)}
@@ -365,7 +348,7 @@ export function DiscoverPage(): React.JSX.Element {
 
       {/* 新歌速递（跟随当前源；当前源无新歌流时整块隐藏） */}
       {showLatest && (
-      <section className="mt-6 px-6">
+      <section style={{ order: order.indexOf("latest") + 1 }} className="mt-6 px-6">
         <SectionTitle
           title="新歌速递"
           action={
@@ -379,7 +362,7 @@ export function DiscoverPage(): React.JSX.Element {
             </button>
           }
         />
-        {songs.length === 0 ? (
+        {latestState === "loading" ? <p role="status">正在加载新歌…</p> : latestState === "error" ? <button className="text-sm text-primary" onClick={() => setLatestRetry((value) => value + 1)}>新歌加载失败，点击重试</button> : songs.length === 0 ? (
           <EmptyState variant="block" size="sm" className="py-8" icon={Sparkles} title="暂无新歌" />
         ) : (
           <HorizontalScroller>
@@ -397,7 +380,7 @@ export function DiscoverPage(): React.JSX.Element {
 
       {/* 推荐歌单（跟随当前源；当前源无歌单载体时整块隐藏） */}
       {showPlaylists && (
-      <section className="mt-6 px-6">
+      <section style={{ order: order.indexOf("playlists") + 1 }} className="mt-6 px-6">
         <SectionTitle
           title="推荐歌单"
           action={
@@ -411,7 +394,7 @@ export function DiscoverPage(): React.JSX.Element {
             </button>
           }
         />
-        {playlists.length === 0 ? (
+        {playlistState === "loading" ? <p role="status">正在加载歌单…</p> : playlistState === "error" ? <button className="text-sm text-primary" onClick={() => setPlaylistRetry((value) => value + 1)}>歌单加载失败，点击重试</button> : playlists.length === 0 ? (
           <EmptyState variant="block" size="sm" className="py-8" icon={Disc3} title="暂无推荐歌单" />
         ) : (
           // 与「新歌速递」同款横向滚动行（同宽卡片、同箭头、同滚轮转横滚）。

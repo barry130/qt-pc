@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { DiscoveryShortcuts } from "@/components/discovery/DiscoveryShortcuts";
+import { LocalHome } from "@/components/discovery/LocalHome";
 import { KeepAliveActiveContext } from "@/components/layout/keepAliveActive";
 import { useBroadcastPlayback } from "@/hooks/useBroadcastPlayback";
 import { useLocaleStore } from "@/lib/i18n";
@@ -10,6 +11,7 @@ import { invalidatePlaylistCoverCache } from "@/lib/playlist-cover-cache";
 import * as ipc from "@/services/ipc";
 import { useBroadcastStore } from "@/stores/broadcast";
 import { useFavoritesStore } from "@/stores/favorites";
+import { resetHomeShortcuts, useListPreferences } from "@/stores/listPreferences";
 import { usePlayerStore } from "@/stores/player";
 import { useRadioStore } from "@/stores/radio";
 import type { BroadcastStation, BroadcastStatus } from "@/services/ipc";
@@ -21,6 +23,9 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) })
 vi.mock("@/services/ipc", async importOriginal => ({
   ...await importOriginal<typeof import("@/services/ipc")>(),
   listMyPlaylists: vi.fn(async () => []),
+  listHistory: vi.fn(async () => []),
+  listLocalMixes: vi.fn(async () => []),
+  getLocalTracks: vi.fn(async () => []),
   getPlaylistCover: vi.fn(async () => null),
 }));
 
@@ -55,6 +60,7 @@ function savedPlaylist(platform: string, pid: string, picUrl: string): MyPlaylis
 }
 
 beforeEach(() => {
+  resetHomeShortcuts();
   vi.mocked(ipc.listMyPlaylists).mockReset().mockResolvedValue([]);
   vi.mocked(ipc.getPlaylistCover).mockReset().mockResolvedValue(null);
   invalidatePlaylistCoverCache();
@@ -87,6 +93,36 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks());
 
 describe("首页发现音乐卡片", () => {
+  it("本地首页按需读取曲库，当前曲目直接续听，切页后不处理迟到的随机曲目", async () => {
+    const local = { ...song, id: "F:/music/test.flac", platform: "local" };
+    const play = vi.spyOn(usePlayerStore.getState(), "play").mockResolvedValue(undefined);
+    usePlayerStore.setState({ state: playerStatus("paused", local) });
+    let resolveTracks!: (songs: Track[]) => void;
+    vi.mocked(ipc.getLocalTracks).mockClear().mockReturnValueOnce(new Promise((resolve) => { resolveTracks = resolve; }));
+    const view = render(<KeepAliveActiveContext.Provider value={true}><LocalHome /></KeepAliveActiveContext.Provider>);
+    expect(ipc.getLocalTracks).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "继续播放" }));
+    expect(usePlayerStore.getState().toggle).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByRole("button", { name: "随机听一首" }));
+    expect(ipc.getLocalTracks).toHaveBeenCalledOnce();
+    view.rerender(<KeepAliveActiveContext.Provider value={false}><LocalHome /></KeepAliveActiveContext.Provider>);
+    await act(async () => resolveTracks([local]));
+    expect(play).not.toHaveBeenCalled();
+  });
+
+  it("空曲库提示添加文件夹，随机选歌不替换现有队列", async () => {
+    const local = { ...song, id: "F:/music/test.flac", platform: "local" };
+    const play = vi.spyOn(usePlayerStore.getState(), "play").mockResolvedValue(undefined);
+    vi.mocked(ipc.getLocalTracks).mockResolvedValueOnce([]).mockResolvedValueOnce([local]);
+    render(<LocalHome />);
+    const button = screen.getByRole("button", { name: "随机听一首" });
+    expect(screen.queryByText("继续播放")).toBeNull();
+    fireEvent.click(button);
+    expect(await screen.findByText(/曲库暂无歌曲/)).toBeTruthy();
+    expect(play).not.toHaveBeenCalled();
+    fireEvent.click(button);
+    await waitFor(() => expect(play).toHaveBeenCalledWith(local));
+  });
   it("收藏封面从全部歌单随机选取，切换音源保持稳定，移除收藏后更新", async () => {
     const first = savedPlaylist("wyy", "first", "https://example.test/favorite-first.jpg");
     const second = savedPlaylist("qq", "second", "https://example.test/favorite-second.jpg");
@@ -111,7 +147,7 @@ describe("首页发现音乐卡片", () => {
     await waitFor(() => expect(image()).toBeNull());
   });
 
-  it("自建歌单封面使用本地图片，图片损坏时保留默认收藏入口", async () => {
+  it.each(["背景", "封面"])("自建歌单使用本地图片，%s损坏时保留默认收藏入口", async (layer) => {
     const local = savedPlaylist("local", "custom", "C:\\covers\\custom.png");
     const dataUrl = "data:image/png;base64,aGVsbG8=";
     vi.mocked(ipc.listMyPlaylists).mockResolvedValue([local]);
@@ -120,7 +156,7 @@ describe("首页发现音乐卡片", () => {
     const card = screen.getByRole("article", { name: "我的收藏" });
     await waitFor(() => expect(card.querySelector("img")?.getAttribute("src")).toBe(dataUrl));
     expect(ipc.getPlaylistCover).toHaveBeenCalledWith(local.pid);
-    fireEvent.error(card.querySelector("img")!);
+    fireEvent.error(card.querySelector(layer === "背景" ? ":scope > img" : "button img")!);
     expect(card.querySelector("img")).toBeNull();
     fireEvent.click(within(card).getByRole("button", { name: "我的收藏" }));
     expect(navigation.navigate).toHaveBeenLastCalledWith({ to: "/my/playlists" });
@@ -142,15 +178,15 @@ describe("首页发现音乐卡片", () => {
 
   it("提供真实功能入口，进入首页不会自行开启 FM 或广播", () => {
     render(<Shortcuts />);
-    expect(screen.getAllByRole("article")).toHaveLength(5);
-    expect(screen.getAllByRole("article")[0].getAttribute("aria-label")).toBe("每日推荐");
+    expect(screen.getAllByRole("article").map((card) => card.getAttribute("aria-label"))).toEqual([
+      "我的收藏", "本地音乐", "最近播放", "每日推荐", "私人 FM", "网络广播", "播客",
+    ]);
     expect(screen.getByRole("heading", { name: "发现音乐" })).toBeTruthy();
     expect(useRadioStore.getState().start).not.toHaveBeenCalled();
     expect(useBroadcastStore.getState().resume).not.toHaveBeenCalled();
     const destinations = [
-      ["我的收藏", "/my/playlists"],
-      ["每日推荐", "/daily-recommend"], ["每日新歌", "/daily"], ["歌单广场", "/playlists"],
-      ["排行榜", "/charts"], ["本地音乐", "/library"],
+      ["我的收藏", "/my/playlists"], ["最近播放", "/history"], ["播客", "/podcast"],
+      ["每日推荐", "/daily-recommend"], ["本地音乐", "/library"],
     ];
     for (const [label, destination] of destinations) {
       fireEvent.click(screen.getByRole("button", { name: label }));
@@ -159,11 +195,37 @@ describe("首页发现音乐卡片", () => {
     expect(screen.queryByText(song.title)).toBeNull();
   });
 
+  it("全部入口允许直接打开未固定的功能，置顶、隐藏和恢复默认互不影响导航", () => {
+    render(<Shortcuts />);
+    const open = () => {
+      fireEvent.click(screen.getByRole("button", { name: "全部入口" }));
+      return within(screen.getByRole("dialog", { name: "全部入口" }));
+    };
+    for (const [label, destination] of [["每日新歌", "/daily"], ["歌单广场", "/playlists"], ["排行榜", "/charts"], ["听歌识曲", "/recognition"]]) {
+      expect(screen.queryByRole("article", { name: label })).toBeNull();
+      fireEvent.click(open().getByRole("button", { name: label }));
+      expect(navigation.navigate).toHaveBeenLastCalledWith({ to: destination });
+      expect(screen.queryByRole("dialog")).toBeNull();
+    }
+    const dialog = open();
+    fireEvent.click(dialog.getByRole("button", { name: "置顶排行榜" }));
+    fireEvent.click(dialog.getByRole("switch", { name: "我的收藏" }));
+    fireEvent.click(dialog.getByRole("button", { name: "完成" }));
+    expect(screen.getAllByRole("article")[0].getAttribute("aria-label")).toBe("排行榜");
+    expect(screen.queryByRole("article", { name: "我的收藏" })).toBeNull();
+    fireEvent.click(open().getByRole("button", { name: "恢复默认" }));
+    fireEvent.click(screen.getByRole("button", { name: "完成" }));
+    expect(screen.getAllByRole("article")[0].getAttribute("aria-label")).toBe("我的收藏");
+    expect(screen.queryByRole("article", { name: "排行榜" })).toBeNull();
+    expect(navigation.navigate).toHaveBeenCalledTimes(4);
+  });
+
   it("当前音源不支持的入口隐藏，FM 和广播仍然可用", () => {
+    useListPreferences.setState(({ shortcuts }) => ({ shortcuts: ["charts", ...shortcuts, "latest", "playlists"] }));
     render(<DiscoveryShortcuts sourceLabel="测试音源" songs={[]} playlists={[]} charts={[]}
       showLatest={false} showPlaylists={false} showCharts={false} />);
-    expect(screen.getAllByRole("article")).toHaveLength(5);
-    expect(screen.getAllByRole("article")[0].getAttribute("aria-label")).toBe("每日推荐");
+    expect(screen.getAllByRole("article")).toHaveLength(7);
+    expect(screen.getAllByRole("article")[0].getAttribute("aria-label")).toBe("我的收藏");
     fireEvent.click(screen.getByRole("button", { name: "我的收藏" }));
     expect(navigation.navigate).toHaveBeenLastCalledWith({ to: "/my/playlists" });
     expect(screen.queryByRole("heading", { name: "每日新歌" })).toBeNull();
@@ -171,6 +233,8 @@ describe("首页发现音乐卡片", () => {
     expect(screen.queryByRole("heading", { name: "排行榜" })).toBeNull();
     expect(screen.getByRole("button", { name: "开始收听私人 FM" })).toBeTruthy();
     expect(screen.getByRole("article", { name: "网络广播" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "全部入口" }));
+    expect(within(screen.getByRole("dialog")).queryByRole("button", { name: /每日新歌|歌单广场|排行榜/ })).toBeNull();
   });
 
   it("开始 FM 时防止重复点击，未完成的准备过程仍然可以取消", async () => {

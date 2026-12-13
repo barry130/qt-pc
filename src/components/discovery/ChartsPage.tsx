@@ -1,13 +1,16 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { errMsg } from "@/lib/utils";
 import { useNavigate } from "@tanstack/react-router";
-import type { Chart, SourceId, Track } from "@/types";
-import * as sourceApi from "@/source-scripts";
-import { loadChartDetail } from "@/lib/chart-detail";
+import type { Chart } from "@/types";
+import { loadChartList } from "@/lib/chart-detail";
+import { useChartDetails } from "./useChartDetails";
+import { useVisibleRequest } from "@/hooks/useVisibleRequest";
+import { useKeepAliveActive } from "@/components/layout/keepAliveActive";
 import { useMusicSourceStore } from "@/stores/musicSource";
 import { usePlayerStore } from "@/stores/player";
 import { useSourceLabel, useSourceRegistryStore } from "@/stores/sourceRegistry";
-import { ChartSpotlightCard, SPOTLIGHT_TRACKS, useSpotlightColumns } from "./ChartSpotlight";
+import { ChartSpotlightCard, useSpotlightColumns } from "./ChartSpotlight";
+import { ErrorRetry } from "./Skeletons";
 
 import { EmptyState, GridSkeleton, PageHeader } from "@/components/ui";
 /**
@@ -34,7 +37,6 @@ import { EmptyState, GridSkeleton, PageHeader } from "@/components/ui";
 export function ChartsPage(): React.JSX.Element {
   const navigate = useNavigate();
   const play = usePlayerStore((s) => s.play);
-  const playQueue = usePlayerStore((s) => s.playQueue);
   const activeSourceId = useMusicSourceStore((s) => s.activeSourceId);
   const sourceLabel = useSourceLabel(activeSourceId);
   // 注册表世代：装/卸/换数据包后 +1。本页 keep-alive 常驻，不盯世代的话，
@@ -44,20 +46,21 @@ export function ChartsPage(): React.JSX.Element {
   const [charts, setCharts] = useState<Chart[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  /** 每张卡的曲目：键 = `音源:榜单 id`；未到 = 骨架屏（同首页「榜单精选」） */
-  const [chartTracks, setChartTracks] = useState<Record<string, Track[]>>({});
-  /** 已经发起过请求的榜单，避免重排/滚动反复打源站（失败也记，不自动重试） */
-  const requested = useRef<Set<string>>(new Set());
+  const [reload, setReload] = useState(0);
+  const active = useKeepAliveActive();
+  const { results, prefetch, retry, playChart } = useChartDetails(activeSourceId, metaGeneration);
   /** 整页都是网格，ref 同时给 useSpotlightColumns 测宽和下面的可视区懒加载 */
   const { gridRef, cols } = useSpotlightColumns(charts.length > 0);
 
-  useEffect(() => {
+  useVisibleRequest(useCallback(() => {
     let cancelled = false;
-    setLoading(true);
+    setCharts([]);
     setError(null);
+    setLoading(activeSourceId !== "local");
+    if (activeSourceId === "local") return;
     void (async () => {
       try {
-        const list = await sourceApi.getCharts(activeSourceId as SourceId);
+        const list = await loadChartList(activeSourceId, metaGeneration);
         if (cancelled) return;
         setCharts(Array.isArray(list) ? list : []);
       } catch (err) {
@@ -71,7 +74,7 @@ export function ChartsPage(): React.JSX.Element {
     return () => {
       cancelled = true;
     };
-  }, [activeSourceId, metaGeneration]);
+  }, [activeSourceId, metaGeneration]), reload);
 
   /**
    * 卡片详情按**可视区**懒加载 —— 本页与首页最要紧的一处刻意不同。
@@ -89,57 +92,33 @@ export function ChartsPage(): React.JSX.Element {
    * 省流那一层，不能让页面在这里卡住不显示曲目。
    */
   useEffect(() => {
-    if (charts.length === 0) return;
+    if (!active || charts.length === 0) return;
     const grid = gridRef.current;
     if (grid === null) return;
 
-    const load = (chart: Chart): void => {
-      const key = `${chart.platform}:${chart.id}`;
-      if (requested.current.has(key)) return;
-      requested.current.add(key);
-      if (chart.contentType === "programs") {
-        setChartTracks((prev) => ({ ...prev, [key]: [] }));
-        return;
-      }
-      void loadChartDetail(chart)
-        .catch(() => [] as Track[])
-        .then((list) => {
-          // 单个榜挂了不该让整页报错：记成空数组，卡片显示「暂无曲目」
-          setChartTracks((prev) => ({ ...prev, [key]: list }));
-        });
-    };
-
     if (typeof IntersectionObserver === "undefined") {
-      for (const chart of charts) load(chart);
+      for (const chart of charts) prefetch(chart);
       return;
     }
+    const cards = new Map(Array.from(grid.children, (node, index) => [node, charts[index]] as const));
     const io = new IntersectionObserver(
       (entries) => {
         for (const entry of entries) {
           if (!entry.isIntersecting) continue;
-          // 卡片是网格的直接子节点、顺序与 charts 一一对应，所以下标即索引；
-          // 不在卡上加 data-index 是因为卡片组件不接受额外属性（同首页的取数口径）
-          const idx = Array.from(grid.children).indexOf(entry.target);
-          const chart = idx >= 0 ? charts[idx] : undefined;
-          if (chart !== undefined) load(chart);
+          const chart = cards.get(entry.target);
+          if (chart) prefetch(chart);
           io.unobserve(entry.target);
         }
       },
       { rootMargin: "240px" },
     );
-    for (const node of Array.from(grid.children)) io.observe(node);
-    return () => io.disconnect();
+    for (const node of cards.keys()) io.observe(node);
+    return () => {
+      cards.clear();
+      io.disconnect();
+    };
     // cols 不是读值、只当重排信号：列数一变卡片位置全变，视口里是谁要重算一遍
-  }, [charts, cols, gridRef]);
-
-  /** 整张榜入队：节目型榜单只浏览节目，不请求或播放容器。 */
-  const playChart = async (chart: Chart): Promise<void> => {
-    if (chart.contentType === "programs") return;
-    const list =
-      chartTracks[`${chart.platform}:${chart.id}`] ??
-      (await loadChartDetail(chart).catch(() => [] as Track[]));
-    if (list.length > 0) await playQueue(list, 0);
-  };
+  }, [active, charts, cols, gridRef, prefetch]);
 
   const openChart = (chart: Chart): void => {
     if (chart.contentType === "programs") {
@@ -167,7 +146,7 @@ export function ChartsPage(): React.JSX.Element {
           <GridSkeleton count={12} padded={false} />
         )}
         {!loading && error && (
-          <EmptyState tone="destructive" title={`加载失败：${error}`} />
+          <ErrorRetry message={`加载失败：${error}`} onRetry={() => setReload((count) => count + 1)} />
         )}
         {!loading && !error && charts.length === 0 && (
           <EmptyState title="该音源暂无榜单" />
@@ -184,8 +163,8 @@ export function ChartsPage(): React.JSX.Element {
               <ChartSpotlightCard
                 key={`${c.platform}-${c.id}`}
                 chart={c}
-                tracks={chartTracks[`${c.platform}:${c.id}`]?.slice(0, SPOTLIGHT_TRACKS)}
-                total={chartTracks[`${c.platform}:${c.id}`]?.length}
+                tracks={results[`${c.platform}:${c.id}`]}
+                onRetry={() => void retry(c)}
                 onOpen={() => openChart(c)}
                 onPlayAll={() => void playChart(c)}
                 onPlayTrack={(t) => void play(t)}

@@ -31,8 +31,9 @@ type Fetch = (page: number) => Promise<PageResult<string>>;
 
 let last!: ReturnType<typeof usePagedList<string>>;
 
-function Probe(props: { id: string; fetchPage: Fetch }) {
+function Probe(props: { id: string; fetchPage: Fetch; active?: boolean }) {
   last = usePagedList<string>({
+    active: props.active,
     fetchPage: props.fetchPage,
     keyOf: (item) => item,
     resetKey: props.id,
@@ -51,6 +52,24 @@ function opts(fetchPage: Fetch) {
 describe("usePagedList 缓存任务隔离", () => {
   afterEach(() => {
     clearPagedAllJobs();
+  });
+
+  it("隐藏期间切换分类不发请求，返回时只读取最终分类并复用结果", async () => {
+    const requested: string[] = [];
+    const page = (id: string, active: boolean) => <Probe id={id} active={active} fetchPage={async () => {
+      requested.push(id);
+      return { list: [id], hasMore: false };
+    }} />;
+    const view = render(page("old", false));
+    view.rerender(page("new", false));
+    expect(requested).toEqual([]);
+    view.rerender(page("new", true));
+    await act(settle);
+    view.rerender(page("new", false));
+    view.rerender(page("new", true));
+    await act(settle);
+    expect(requested).toEqual(["new"]);
+    expect(last.items).toEqual(["new"]);
   });
 
   it("切到别的 key 后，旧 key 的后台任务只用旧 key 的取数函数", async () => {

@@ -1,8 +1,9 @@
 import type { ComponentType, ReactNode } from "react";
 
-import { Play } from "lucide-react";
+import { Play, Search, X } from "lucide-react";
 
 import { cn } from "@/lib/utils";
+import { useT } from "@/lib/i18n";
 import { IconButton } from "@/components/common/IconButton";
 
 /**
@@ -55,6 +56,7 @@ export function HeroCover(props: {
   const size = props.size ?? "md";
   return (
     <div
+      data-cover-art
       className={cn(
         "shrink-0 overflow-hidden rounded-xl bg-secondary shadow-raised ring-1 ring-foreground/[0.08] codex:rounded-lg codex:shadow-none",
         size === "lg" ? "h-36 w-36" : "h-28 w-28",
@@ -126,12 +128,16 @@ export function HeroMeta(props: {
 export function HeroPlayButton(props: {
   onClick: () => void;
   disabled?: boolean;
+  filteredCount?: number;
   icon?: ComponentType<{ className?: string }>;
 }): React.JSX.Element {
   const Icon = props.icon ?? Play;
+  const translate = useT();
   return (
     <IconButton
-      label="播放全部"
+      label={props.filteredCount === undefined
+        ? translate("queueAction.playAll")
+        : translate("queueAction.playFiltered", { count: props.filteredCount })}
       variant="primary"
       size="lg"
       disabled={props.disabled}
@@ -160,5 +166,44 @@ export function DetailHero(props: {
       {props.coverUrl ? <HeroBackdrop src={props.coverUrl} /> : null}
       {props.children}
     </Tag>
+  );
+}
+
+export function HeroSearchInput(props: {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  title?: string;
+}): React.JSX.Element {
+  return (
+    <div className="flex h-8 w-44 items-center gap-2 rounded-lg border border-input bg-background/80 px-2 focus-within:ring-1 focus-within:ring-ring">
+      <Search className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden />
+      <input
+        type="search"
+        aria-label={props.label}
+        placeholder={props.label}
+        title={props.title ?? "搜索标题、歌手、专辑"}
+        value={props.value}
+        onChange={(event) => props.onChange(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === "Escape") {
+            event.preventDefault();
+            props.onChange("");
+          }
+        }}
+        className="h-full min-w-0 flex-1 bg-transparent text-xs outline-none placeholder:text-muted-foreground [&::-webkit-search-cancel-button]:hidden"
+      />
+      {props.value ? (
+        <button
+          type="button"
+          title="清空搜索"
+          onClick={() => props.onChange("")}
+          className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-secondary hover:text-foreground"
+        >
+          <X className="h-3.5 w-3.5" aria-hidden />
+          <span className="sr-only">清空搜索</span>
+        </button>
+      ) : null}
+    </div>
   );
 }

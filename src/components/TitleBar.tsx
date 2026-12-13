@@ -9,6 +9,8 @@ import { useHint } from "@/components/common/Hint";
 import { MessagesPopover } from "@/components/mine/MessagesPopover";
 import { avatarUrl, displayName, useAuthStore } from "@/stores/auth";
 import { qtresCoverUrl } from "@/lib/lrc";
+import { songSearchDestination } from "@/lib/search-params";
+import { useMusicSourceStore } from "@/stores/musicSource";
 
 /**
  * 自定义标题栏（DESIGN §5.3）：
@@ -23,6 +25,7 @@ export function TitleBar(): React.JSX.Element {
   const router = useRouter();
   const session = useAuthStore((s) => s.session);
   const profile = useAuthStore((s) => s.profile);
+  const local = useMusicSourceStore((store) => store.activeSourceId === "local");
   // 头像地址：CSP 不放开外部域名，远程头像经 qtres 代理（Rust 代取）加载
   const avatar = avatarUrl(profile);
   const avatarSrc = avatar ? qtresCoverUrl(avatar) : null;
@@ -40,7 +43,7 @@ export function TitleBar(): React.JSX.Element {
   const settingsHint = useHint("设置");
   const skinHint = useHint("皮肤");
   const goSearch = (): void => {
-    void navigate({ to: "/search", search: { q: "", type: "song" } });
+    void navigate(songSearchDestination(local));
   };
 
   return (
@@ -52,11 +55,11 @@ export function TitleBar(): React.JSX.Element {
       // 表现就是「点了没反应」。
       // 标题栏自身不铺底色：默认主题落在 AppShell 的外框底色上（与侧栏、播放坞同一层），
       // Codex 本来就是透明。
-      className="relative z-20 col-span-1 col-start-2 row-start-1 flex h-11 min-w-0 shrink-0 select-none items-center justify-between codex:h-14"
+      className="@container/titlebar relative z-20 col-span-1 col-start-2 row-start-1 flex h-11 min-w-0 shrink-0 select-none items-center justify-between codex:h-14"
     >
       {/* 左：返回 + 全局搜索入口 + 识曲 / 字幕 / 音源切换。
           左沿留 pl-5：返回键的图标与下方内容画布里的页面标题左沿对齐 */}
-      <div className="flex h-full min-w-0 flex-1 items-center gap-2 pl-5 pr-3 codex:gap-1 codex:pr-2">
+      <div className="flex h-full min-w-0 flex-1 items-center gap-1 px-2 @min-[48rem]/titlebar:gap-2 @min-[48rem]/titlebar:pl-5 @min-[48rem]/titlebar:pr-3 codex:gap-1 codex:pr-2">
         {/* 返回：路由用的是 memory history，必须走 router.history（window.history 无效） */}
         <button
           type="button"
@@ -73,17 +76,14 @@ export function TitleBar(): React.JSX.Element {
         <button
           type="button"
           onClick={goSearch}
-          title="打开搜索页：搜索历史 · 热门搜索 · 热门歌单"
+          title={local ? "搜索本地歌曲、歌手、专辑或文件名" : "搜索歌曲、歌手、专辑或歌单"}
           aria-label="搜索"
           onMouseDown={(e) => e.stopPropagation()}
           onDoubleClick={(e) => e.stopPropagation()}
-          className="flex h-8 w-full max-w-80 items-center gap-2 rounded-lg bg-foreground/[0.05] px-3 text-xs text-muted-foreground transition-colors duration-fast hover:bg-foreground/[0.08] hover:text-foreground codex:hidden"
+          className="flex h-8 min-w-8 max-w-80 flex-1 items-center gap-2 rounded-lg bg-foreground/[0.05] px-2 text-xs text-muted-foreground transition-colors duration-fast hover:bg-foreground/[0.08] hover:text-foreground @min-[48rem]/titlebar:px-3 codex:hidden"
         >
           <Search className="h-3.5 w-3.5 shrink-0" aria-hidden />
-          <span className="truncate">搜索歌曲 / 歌手 / 专辑 / 歌单</span>
-          <kbd className="ml-auto hidden shrink-0 rounded px-1 py-px font-sans text-3xs text-muted-foreground sm:inline">
-            Ctrl K
-          </kbd>
+          <span className="truncate">{local ? "搜索本地歌曲 / 歌手 / 专辑 / 文件名" : "搜索歌曲 / 歌手 / 专辑 / 歌单"}</span>
         </button>
         <div className="codex:order-2 codex:ml-auto" onMouseDown={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
           <SongRecognitionButton />
@@ -96,7 +96,7 @@ export function TitleBar(): React.JSX.Element {
 
       {/* 右：账号 / 通知 / 设置 / 皮肤 + 窗口控制
           （顺序按用户 2026-10-31 要求：头像在最内、窗口控制贴右沿） */}
-      <div className="flex h-full items-stretch">
+      <div className="flex h-full shrink-0 items-stretch">
         <Link
           to={session ? "/profile" : "/login"}
           title={session ? displayName(profile, "账号") : "登录"}

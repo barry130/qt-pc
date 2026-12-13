@@ -87,15 +87,14 @@ export function useSpotlightColumns(mounted: boolean): {
  */
 export function ChartSpotlightCard(props: {
   chart: Chart;
-  /** 前 3 首；undefined = 还在取，渲染骨架 */
-  tracks: Track[] | undefined;
-  /** 整榜曲目数（用于右上角提示；未知时不显示） */
-  total?: number;
+  tracks: Track[] | null | undefined;
+  onRetry: () => void;
   onOpen: () => void;
   onPlayAll: () => void;
   onPlayTrack: (track: Track) => void;
 }): React.JSX.Element {
-  const { chart, tracks, total, onOpen, onPlayAll, onPlayTrack } = props;
+  const { chart, tracks, onRetry, onOpen, onPlayAll, onPlayTrack } = props;
+  const total = tracks?.length;
   const cover = qtresCoverUrl(chart.picUrl);
   const [loadFailed, setLoadFailed] = useState(false);
 
@@ -132,7 +131,7 @@ export function ChartSpotlightCard(props: {
 
       <div className="flex items-start gap-3">
         <div className="relative h-20 w-20 shrink-0">
-          <div className="group/cover relative h-full w-full overflow-hidden rounded-lg ring-1 ring-inset ring-foreground/[0.06]">
+          <div data-cover-art className="group/cover relative h-full w-full overflow-hidden rounded-lg ring-1 ring-inset ring-foreground/[0.06]">
             <button
               type="button"
               onClick={onOpen}
@@ -156,16 +155,14 @@ export function ChartSpotlightCard(props: {
                 </div>
               )}
             </button>
-            {/* 整张榜入队：详情是懒加载的（列表只取前 3 首），这里按需再拉一次全量 */}
             <button
               type="button"
               onClick={isPrograms ? onOpen : onPlayAll}
+              disabled={!isPrograms && total === 0}
               aria-label={isPrograms ? `浏览榜单节目 ${chart.name}` : `播放榜单 ${chart.name}`}
-              className="absolute inset-0 flex items-center justify-center bg-black/40 opacity-0 transition-opacity duration-base group-hover/cover:opacity-100"
+              className="absolute bottom-1 right-1 flex h-8 w-8 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-raised transition-opacity duration-base hover:opacity-90 disabled:hidden"
             >
-              <span className="flex h-8 w-8 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-raised">
-                {isPrograms ? <Headphones className="h-4 w-4" /> : <Play className="h-4 w-4 fill-current" />}
-              </span>
+              {isPrograms ? <Headphones className="h-4 w-4" /> : <Play className="h-4 w-4 fill-current" />}
             </button>
           </div>
         </div>
@@ -175,6 +172,13 @@ export function ChartSpotlightCard(props: {
             <li className="px-1 py-1 text-xs text-muted-foreground">
               点击查看节目列表
             </li>
+          ) : tracks === null ? (
+            <li className="flex items-center gap-2 px-1 py-1 text-xs text-muted-foreground">
+              加载失败
+              <button type="button" onClick={onRetry} aria-label={`重试加载 ${chart.name}`} className="text-primary hover:underline">
+                重试
+              </button>
+            </li>
           ) : tracks === undefined ? (
             Array.from({ length: 3 }, (_, i) => (
               <li key={i} className="px-1 py-1.5">
@@ -182,7 +186,7 @@ export function ChartSpotlightCard(props: {
               </li>
             ))
           ) : (
-            tracks.map((t, i) => (
+            tracks.slice(0, SPOTLIGHT_TRACKS).map((t, i) => (
               <li key={`${t.id}-${i}`}>
                 <button
                   type="button"
@@ -202,7 +206,7 @@ export function ChartSpotlightCard(props: {
               </li>
             ))
           )}
-          {!isPrograms && tracks !== undefined && tracks.length === 0 ? (
+          {!isPrograms && total === 0 ? (
             <li className="px-1 py-1 text-xs text-muted-foreground">暂无曲目</li>
           ) : null}
         </ol>

@@ -9,8 +9,12 @@ import {
   useSourceSupports,
 } from "@/stores/sourceRegistry";
 import * as sourceApi from "@/source-scripts";
-import { usePagedList, type PageResult } from "@/hooks/usePagedList";
+import { useSearchAnchor, useSearchResults } from "@/hooks/useSearchResults";
+import { AddAllToQueueButton } from "./player/AddAllToQueueButton";
+import type { PageResult } from "@/lib/paged-all";
+import type { SearchHit } from "@/lib/search-results";
 import { parseSearchType, type SearchType } from "@/lib/search-params";
+import { packageContinuation, usePackageContinuation } from "@/stores/packageContinuation";
 import { usePlayerStore } from "@/stores/player";
 import { useMusicSourceStore } from "@/stores/musicSource";
 import {
@@ -20,7 +24,8 @@ import {
   removeSearchHistoryItem,
 } from "@/lib/search-history";
 import { readAggregateSources } from "@/lib/aggregate-sources";
-import { songKey } from "@/lib/song-key";
+import { prioritizeExactSongs, searchSongKey } from "@/lib/song-key";
+import { filterTracks } from "@/lib/track-selection";
 import { formatPlayCount } from "@/lib/format";
 import { CoverCard, CoverGrid } from "./discovery/CoverCard";
 import { ListLoadProgress, TrackRowsSkeleton } from "./discovery/Skeletons";
@@ -29,7 +34,7 @@ import { IconButton } from "@/components/common/IconButton";
 import { TrackList } from "@/components/discovery/TrackList";
 import { isComposingEnter } from "@/lib/keyboard";
 
-import { Button, EmptyState, Segmented } from "@/components/ui";
+import { Button, EmptyState, Input, Segmented } from "@/components/ui";
 /**
  * 搜索页（路由 /search?q=，DESIGN §5.2：关键字走 URL query，前进 / 后退可复现）。
  *
@@ -46,7 +51,7 @@ import { Button, EmptyState, Segmented } from "@/components/ui";
  * - 输入中：按历史 + 热搜词前缀/包含联想（音源包没有 suggest 接口，取自本地数据）
  * - 聚合开关只作用于「歌曲」页签（歌单/歌手/专辑保持当前源）
  *
- * 取全量（2026-10-30，用户 m05614）：四类结果与聚合模式都走 `usePagedList` 的
+ * 取全量（2026-10-30，用户 m05614）：四类结果与聚合模式都走 `useSearchResults` 的
  * all 模式 —— 进页就把后续页并发取完，没有哨兵，也没有「继续下拉加载更多 /
  * 已经到底了」。搜索类接口没有 total/hasMore 返回位，收尾只能靠「满页 = 可能
  * 还有下一页」推断（见 fetchPage），所以每页条数必须等于音源包自述的 searchPageMax。
@@ -64,19 +69,6 @@ const TABS: { key: Tab; label: string }[] = [
   { key: "artist", label: "歌手" },
   { key: "album", label: "专辑" },
 ];
-
-/**
- * 分页命中的判别联合：**一个页签一种 kind**，而 resetKey 里带页签 ⇒ 列表里
- * 只会出现一种 kind。包一层是因为 usePagedList 只吃单一元素类型，而四个页签
- * 的结果模型不同（Track / Playlist / Artist / Album）——比堆四份分页状态干净，
- * 也让「聚合模式的行内源标」能直接从 track.platform 还原（searchAllBatches 已把
- * platform 归属到每首曲目）。
- */
-type SearchHit =
-  | { kind: "song"; track: Track }
-  | { kind: "playlist"; playlist: Playlist }
-  | { kind: "artist"; artist: Artist }
-  | { kind: "album"; album: Album };
 
 /** 翻页去重键：四个模型都有 platform + id，kind 前缀防跨页签串味 */
 function hitKey(hit: SearchHit): string {
@@ -98,6 +90,20 @@ function asArray<T>(value: T[] | null | undefined): T[] {
 }
 
 export function SearchPage(): React.JSX.Element {
+  const source = useMusicSourceStore((store) => store.activeSourceId);
+  return source === "local" ? <LocalSearchRedirect /> : <OnlineSearchPage />;
+}
+
+function LocalSearchRedirect(): null {
+  const navigate = useNavigate();
+  const { q: query } = useSearch({ strict: false }) as { q?: string };
+  useEffect(() => {
+    void navigate({ to: "/library", search: { q: query ?? "" }, replace: true });
+  }, [navigate, query]);
+  return null;
+}
+
+function OnlineSearchPage(): React.JSX.Element {
   const tr = useT();
   const urlParams = useSearch({ strict: false }) as { q?: string; type?: string };
   const navigate = useNavigate();
@@ -169,53 +175,18 @@ export function SearchPage(): React.JSX.Element {
    */
   const resetKey = `${q}|${tab}|${aggregateMode ? "agg" : "one"}|${activeSourceId}|${pageSize}|${registryGeneration}`;
 
-  /**
-   * 「上游分页参数不生效」的兜底：部分音源会无视 page 反复返回同一页，而
-   * hasMore 按「满页 = 还有」恒为真 → 哨兵一相交就无限续页、把上游打爆。
-   * 记一份本轮已见 id：一整页全是被去重掉的重复条目 ⇒ 立即收尾。
-   */
-  const seenRef = useRef<{ key: string; ids: Set<string>; songs: Set<string> }>({
-    key: "",
-    ids: new Set(),
-    songs: new Set(),
-  });
-
-  /**
-   * 取第 page 页。**显式回 `{ list, hasMore }`**（而不是让 usePagedList 按
-   * `list.length >= pageSize` 推断）有两个理由：
-   * - 聚合模式的合并总数 = 源数 × 每页条数，拿它比 pageSize 会在最后一页把
-   *   「四源各剩几条」误判成还满一页，白打一轮请求；
-   * - 顺手带上「本页是否真有新条目」的收尾判定。
-   */
   const fetchPage = async (page: number): Promise<PageResult<SearchHit>> => {
     if (!q) return { list: [], hasMore: false };
-    if (seenRef.current.key !== resetKey) {
-      seenRef.current = { key: resetKey, ids: new Set<string>(), songs: new Set<string>() };
-    }
     let hits: SearchHit[];
     let full: boolean;
     if (tab === "song" && aggregateMode) {
       // 聚合音源由设置决定（设置 → 音源包 → 聚合搜索音源；null = 全部）
       const aggSources = (await readAggregateSources()) ?? undefined;
-      // **合并去重与相关性排序在数据包里做**（`searchMerged`，META_REVISION 7）：
-      // 多源的标题写法、版本后缀、元数据完整度都是音源层的知识，各端各写一份必然
-      // 漂移。宿主只负责「拿一条已经排好的列表」；旧数据包没有该入口时，门面会
-      // 自动退回「拉分批 + 本地合并」，结果形状一致。
       const page1 = await sourceApi.searchMergedPage(q, page, pageSize, {
         sources: aggSources,
         preferSource: activeSourceId,
       });
-      const merged = asArray(page1.tracks);
-      // 跨页去重按「同一首歌」而不是「同一源的同一个 id」：翻第 2 页时，第 1 页
-      // 已经出现过的歌往往会在**另一个源**再搜到一次，只比 platform:id 会漏掉它。
-      const songKeys = seenRef.current.songs;
-      const fresh = merged.filter((track) => {
-        const key = songKey(track);
-        if (songKeys.has(key)) return false;
-        songKeys.add(key);
-        return true;
-      });
-      hits = fresh.map((track) => ({ kind: "song" as const, track }));
+      hits = asArray(page1.tracks).map((track) => ({ kind: "song" as const, track }));
       // 「还有下一页」由数据包按**合并前的各源原始条数**判定（`full`）：合并去重
       // 后的条数必然少于各源之和，拿它比 pageSize 会在第 1 页就误判到底。
       full = page1.full;
@@ -236,32 +207,19 @@ export function SearchPage(): React.JSX.Element {
       hits = list.map((album) => ({ kind: "album" as const, album }));
       full = list.length >= pageSize;
     }
-    const ids = seenRef.current.ids;
-    const fresh = hits.filter((hit) => !ids.has(hitKey(hit)));
-    for (const hit of hits) ids.add(hitKey(hit));
-    return { list: hits, hasMore: full && fresh.length > 0 };
+    return { list: hits, hasMore: full };
   };
 
-  // 搜索代际、请求去重、追加去重全部交给 usePagedList：resetKey 一变（换词 /
-  // 换页签 / 换源 / 切聚合）就在同一帧回第一页重拉，旧请求的应答被丢弃
-  const { items, loading, error, finished, reload } = usePagedList<SearchHit>({
+  const { items, results, loading, error, finished, reload, retry, viewport, setFilter } = useSearchResults({
     fetchPage,
-    keyOf: hitKey,
+    keyOf: (hit) => aggregateMode && hit.kind === "song" ? searchSongKey(hit.track) : hitKey(hit),
     resetKey,
     pageSize,
-    // 一次拉全量（用户 m05614：不要滚动续页、底部不要「已经到底了」）。
-    mode: "all",
-    // 搜索不做 cacheKey：每个关键词一张全量表太占内存，离开页面即取消任务。
-    // 12 页 × 每页上限（聚合模式取各源最小上限）≈ 上千条，再往后用户也不会翻。
-    maxPages: 12,
   });
 
   // 有 q 才算「搜过」：落地页（历史 + 热搜）只在没有关键词时展示
   const searched = q.length > 0;
   const searching = searched && loading;
-  // 失败只让出「首屏」：续页失败时 error 有值，但已加载的结果必须继续展示
-  // （usePagedList 在非首页失败时保留 items），否则用户会以为列表被清空了
-  const showResults = error === null || items.length > 0;
 
   // 当前页签被功能面挤掉（切音源/换包后）时回退「歌曲」，否则内容区会停在
   // 一个已不渲染的页签上。页签在 URL 里 ⇒ 回退也必须改写 URL（replace，
@@ -314,7 +272,7 @@ export function SearchPage(): React.JSX.Element {
       setSuggestedWord(null);
       // 历史只记「主动发起的搜索」：前进/后退复现 URL 不算，避免污染历史
       void addSearchHistory(trimmed).then(() => getSearchHistory()).then(setHistory).catch(() => {});
-      // 正常只负责导航：q 变了 resetKey 就变，usePagedList 自己回第一页重拉，
+      // 正常只负责导航：q 变了 resetKey 就变，useSearchResults 自己回第一页重拉，
       // 这里再取一次数只会对同一次提交打两遍引擎请求。
       // 例外：提交的词与当前 URL 相同时 navigate 不产生新的 q、resetKey 不动，
       // 主动 reload 一次，保证「重复回车 = 重新搜索」的手感。
@@ -409,31 +367,31 @@ export function SearchPage(): React.JSX.Element {
   );
 
   const empty = items.length === 0;
+  const install = <Button size="sm" variant="outline" onClick={() => {
+    usePackageContinuation.setState({ pending: packageContinuation({ q, type: tab }) });
+    void navigate({ to: "/settings/$section", params: { section: "source-package" } });
+  }}>检查音源包，保留搜索</Button>;
 
   // 四个页签共用一份分页列表（resetKey 里带页签 ⇒ 列表里只有一种 kind），
   // 渲染前按 kind 摊平成各自的模型；只有当前页签那一路非空。
-  const songs = useMemo(
-    () => items.flatMap((hit) => (hit.kind === "song" ? [hit.track] : [])),
-    [items],
-  );
-  const playlists = useMemo(
-    () => items.flatMap((hit) => (hit.kind === "playlist" ? [hit.playlist] : [])),
-    [items],
-  );
-  const artists = useMemo(
-    () => items.flatMap((hit) => (hit.kind === "artist" ? [hit.artist] : [])),
-    [items],
-  );
-  const albums = useMemo(
-    () => items.flatMap((hit) => (hit.kind === "album" ? [hit.album] : [])),
-    [items],
-  );
-
-  /**
-   * 聚合模式也渲染**同一份** `songs` 列表（合并去重已在 fetchPage 里做完），
-   * 行尾只多一个源标告诉用户这首歌是从哪个源来的 —— 不再按源分段：同一首歌
-   * 在四个源各出现一次、还顶着「网易云音乐 60 首」这种分组头，比没有聚合还难用。
-   */
+  const { songs, playlists, artists, albums } = useMemo(() => {
+    const songs: Track[] = [];
+    const playlists: Playlist[] = [];
+    const artists: Artist[] = [];
+    const albums: Album[] = [];
+    for (const hit of items) {
+      switch (hit.kind) {
+        case "song": songs.push(hit.track); break;
+        case "playlist": playlists.push(hit.playlist); break;
+        case "artist": artists.push(hit.artist); break;
+        case "album": albums.push(hit.album); break;
+      }
+    }
+    return { songs: aggregateMode ? prioritizeExactSongs(songs, q) : songs, playlists, artists, albums };
+  }, [items, aggregateMode, q]);
+  const filtered = results.filter.trim() !== "";
+  const matches = useMemo(() => filterTracks(songs, results.filter), [songs, results.filter]);
+  useSearchAnchor(viewport, results, matches);
 
   return (
     <div className="@container/search flex h-full min-w-0 flex-col">
@@ -527,6 +485,17 @@ export function SearchPage(): React.JSX.Element {
         >
           {searching ? "搜索中…" : "搜索"}
         </Button>
+        {tab === "song" && songs.length > 0 && (
+          <Input type="search" className="h-10 w-32 max-w-[30%] text-xs" value={results.filter}
+            aria-label={tr("tools.search.filter")} placeholder={tr("tools.search.filter")}
+            onChange={(event) => setFilter(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Escape" && !event.nativeEvent.isComposing) {
+                event.preventDefault();
+                setFilter("");
+              }
+            }} />
+        )}
       </div>
 
       {/* 页签栏只在**搜过之后**出现：落地页（历史 / 热搜）上没有结果可
@@ -550,28 +519,33 @@ export function SearchPage(): React.JSX.Element {
             聚合搜索
           </Button>
         )}
+        {tab === "song" && <Button size="sm" variant="ghost" onClick={() => void navigate({ to: "/library", search: { q: keyword.trim(), personal: true } })}>查本地、下载与收藏</Button>}
         {tab === "song" && songs.length > 0 && (
           // 搜索进页即拉全量（all 模式），补页期间 songs 还在涨，所以文案与
           // title 都写清条数，避免用户以为只放了屏幕里那几首。
           <Button
             variant="ghost"
             icon={<Play className="h-3.5 w-3.5 fill-current" />}
-            onClick={() => void playQueue(songs, 0)}
-            title={`把已加载的 ${songs.length} 首加入队列，从第一首开始播放`}
+            disabled={!matches.length}
+            onClick={() => void playQueue(matches, 0)}
+            title={filtered ? tr("queueAction.playFiltered", { count: matches.length }) : `用已加载的 ${songs.length} 首替换队列，从第一首开始播放`}
           >
-            播放全部
+            {filtered ? tr("tools.search.playMatches", { count: matches.length }) : "播放全部"}
           </Button>
         )}
+        {tab === "song" && songs.length > 0 && <AddAllToQueueButton tracks={matches} filtered />}
       </div>
       )}
 
-      <div className="min-h-0 flex-1 overflow-y-auto">
-        {error && empty && (
-          <div className="p-6 text-center text-sm text-destructive">
-            搜索失败：{error}
+      <div ref={viewport} data-track-viewport className="min-h-0 flex-1 overflow-y-auto">
+        {error !== null && empty && (
+          <div className="flex flex-col items-center gap-3 p-6 text-center text-sm text-destructive">
+            <p role="alert">搜索失败：{error}</p>
+            <Button variant="ghost" onClick={retry}>{tr("tools.search.retry")}</Button>
+            {install}
           </div>
         )}
-        {!error && searched && empty && !searching && (
+        {error === null && searched && empty && !searching && (
           // 空状态给出口（UX 审查：No Results 不能是死胡同）
           <div className="flex flex-col items-center gap-2 py-14 text-center">
             <SearchX className="h-8 w-8 text-muted-foreground/50" aria-hidden />
@@ -579,6 +553,7 @@ export function SearchPage(): React.JSX.Element {
             <p className="text-xs text-muted-foreground/70">
               换个关键词试试，或用标题栏切换音源再搜
             </p>
+            {install}
           </div>
         )}
         {!error && searching && empty && <div className="px-2 pb-6 pt-2"><TrackRowsSkeleton rows={6} /></div>}
@@ -596,56 +571,58 @@ export function SearchPage(): React.JSX.Element {
 
         {/* 歌曲页签：单源与聚合都是一条列表，每行歌名右侧标出平台简称
             （聚合去重后「它来自哪个源」仍然是有用信息） */}
-        {showResults && tab === "song" && songs.length > 0 && (
-          <div className="px-2 pb-6 pt-2"><TrackList tracks={songs} showCollect showDownload /></div>
+        {tab === "song" && songs.length > 0 && (
+          matches.length > 0
+            ? <div className="px-2 pb-6 pt-2"><TrackList tracks={matches} showCollect showDownload viewport={viewport} /></div>
+            : <EmptyState title={tr("queue.noMatch")} />
         )}
 
         {tab === "playlist" && playlists.length > 0 && (
           <div className="px-6 pb-6 pt-2">
-            <CoverGrid>
-              {playlists.map((p) => (
+            <CoverGrid items={playlists} viewport={viewport}>
+              {(playlist) => (
                 <CoverCard
-                  key={p.id}
-                  name={p.name}
-                  picUrl={p.picUrl}
-                  subtitle={p.playCount ? `${formatPlayCount(p.playCount)}次播放` : undefined}
-                  item={p}
+                  key={playlist.id}
+                  name={playlist.name}
+                  picUrl={playlist.picUrl}
+                  subtitle={playlist.playCount ? `${formatPlayCount(playlist.playCount)}次播放` : ""}
+                  item={playlist}
                   onPick={pickPlaylist}
                 />
-              ))}
+              )}
             </CoverGrid>
           </div>
         )}
 
         {tab === "artist" && artists.length > 0 && (
           <div className="px-6 pb-6 pt-2">
-            <CoverGrid>
-              {artists.map((a) => (
+            <CoverGrid items={artists} viewport={viewport}>
+              {(artist) => (
                 <CoverCard
-                  key={a.id}
-                  name={a.name}
-                  picUrl={a.picUrl}
-                  item={a}
+                  key={artist.id}
+                  name={artist.name}
+                  picUrl={artist.picUrl}
+                  item={artist}
                   onPick={openArtist}
                 />
-              ))}
+              )}
             </CoverGrid>
           </div>
         )}
 
         {tab === "album" && albums.length > 0 && (
           <div className="px-6 pb-6 pt-2">
-            <CoverGrid>
-              {albums.map((a) => (
+            <CoverGrid items={albums} viewport={viewport}>
+              {(album) => (
                 <CoverCard
-                  key={a.id}
-                  name={a.name}
-                  picUrl={a.picUrl}
-                  subtitle={a.artist}
-                  item={a}
+                  key={album.id}
+                  name={album.name}
+                  picUrl={album.picUrl}
+                  subtitle={album.artist ?? ""}
+                  item={album}
                   onPick={openAlbum}
                 />
-              ))}
+              )}
             </CoverGrid>
           </div>
         )}
@@ -653,18 +630,18 @@ export function SearchPage(): React.JSX.Element {
         {/* 全量拉取（all 模式）：没有哨兵、也没有「已经到底了」。
             后台补页失败时 error 有值但列表还在，给一个「重试」出口，
             否则只剩顶部红字、没有任何自救路径。 */}
-        {searched && error !== null && !finished && (
+        {searched && error !== null && !empty && (
           <div className="py-3 text-center text-xs text-muted-foreground">
             <button
               type="button"
-              onClick={reload}
+              onClick={retry}
               className="text-destructive underline-offset-2 hover:underline"
             >
-              剩余结果加载失败，点此重试
+              {tr("tools.search.retryRemaining")}
             </button>
           </div>
         )}
-        {searched && (
+        {searched && !empty && (
           <ListLoadProgress finished={finished} count={items.length} noun="结果" unit="条" />
         )}
       </div>

@@ -14,6 +14,8 @@ import { useTrackRatings, useRatingsStore } from "@/stores/ratings";
 import { isUnsupportedStylePlatform, useSongStyleStore, waitingForStyleCache } from "@/stores/song-style";
 import { useFavoriteFlags } from "@/hooks/useFavoriteFlags";
 import { useTrackSelection } from "@/hooks/useTrackSelection";
+import { useRowWindow } from "@/hooks/useRowWindow";
+import { playOnClick, songRowStyle, useListPreferences, type Density } from "@/stores/listPreferences";
 import type { TrackSelection } from "@/lib/track-selection";
 import { EmptyState } from "@/components/common/EmptyState";
 import { toast, toastError, toastSuccess } from "@/stores/toast";
@@ -84,6 +86,7 @@ export interface LocalListOptions {
 
 export function TrackList(props: {
   tracks: Track[];
+  viewport?: React.RefObject<HTMLDivElement | null>;
   /** 是否显示 1/2/3 序号（榜单详情用；歌单/新歌用播放态图标） */
   showIndex?: boolean;
   /** 传入后每行右侧出现「移除」按钮 */
@@ -116,6 +119,7 @@ export function TrackList(props: {
    */
   reasonOf?: (track: Track) => string | undefined;
   onBeforePlay?: (track: Track) => void;
+  onPlayStarted?: (track: Track, action: Promise<void>) => void;
 }): React.JSX.Element {
   const {
     tracks,
@@ -128,22 +132,30 @@ export function TrackList(props: {
     local,
     reasonOf,
     onBeforePlay,
+    onPlayStarted,
   } = props;
   const selection = selectionProp ?? local?.selection;
+  const windowed = useRowWindow(tracks.length, props.viewport);
+  const density = useListPreferences((prefs) => prefs.density);
   const { keyOf, select, selectAll, clear } = useTrackSelection(tracks, selection);
   // 本地曲库页的朴素行：无封面、无下载标记（对齐下载管理的行模板）
   const plainRow = local?.plainRow === true;
   const storePlay = usePlayerStore((s) => s.play);
   const onBeforePlayRef = useRef(onBeforePlay);
   onBeforePlayRef.current = onBeforePlay;
+  const onPlayStartedRef = useRef(onPlayStarted);
+  onPlayStartedRef.current = onPlayStarted;
   const play = useCallback<typeof storePlay>(
     (track, beforeResolve) => {
       onBeforePlayRef.current?.(track);
-      return beforeResolve !== undefined ? storePlay(track, beforeResolve) : storePlay(track);
+      const action = beforeResolve !== undefined ? storePlay(track, beforeResolve) : storePlay(track);
+      onPlayStartedRef.current?.(track, action);
+      return action;
     },
     [storePlay],
   );
   const currentTrackId = usePlayerStore((s) => s.state?.trackId ?? null);
+  const preparingTrack = usePlayerStore((store) => store.preparingTrack);
   const currentPlatform = usePlayerStore((s) => s.state?.track?.platform ?? s.state?.sourceId ?? null);
   const downloaded = useDownloadsStore((s) => s.downloaded);
   const active = useDownloadsStore((s) => s.active);
@@ -180,17 +192,22 @@ export function TrackList(props: {
   const banSinger = useDislikesStore((s) => s.banSinger);
   const unbanSong = useDislikesStore((s) => s.unbanSong);
   const handleDislikeError = useCallback((msg: string) => {
-    latest.current.onError?.(msg);
+    if (latest.current.onError) latest.current.onError(msg);
+    else toastError(msg);
   }, []);
   const handleBanSong = useCallback(
-    (t: Track) => {
-      banSong(t).catch((err) => handleDislikeError(errMsg(err)));
+    (track: Track) => {
+      banSong(track).then((added) => {
+        if (added) toastSuccess(`已屏蔽《${track.title}》，再次点击可取消`);
+        else handleDislikeError("未能添加屏蔽规则，请检查歌曲信息");
+      }).catch((err) => handleDislikeError(errMsg(err)));
     },
     [banSong, handleDislikeError],
   );
   const handleBanSinger = useCallback(
     (singer: string) => {
-      banSinger(singer).catch((err) => handleDislikeError(errMsg(err)));
+      banSinger(singer).then(() => toastSuccess(`已屏蔽歌手 ${singer}，可在设置中管理`))
+        .catch((err) => handleDislikeError(errMsg(err)));
     },
     [banSinger, handleDislikeError],
   );
@@ -200,8 +217,8 @@ export function TrackList(props: {
         .then((ok) => {
           if (!ok) {
             // 重启后 / 换设备进了同一个账号的心净列表 → 本地查不到规则 id
-            latest.current.onError?.("这条屏蔽规则不在这台设备上（请在设置页管理）");
-          }
+            handleDislikeError("未找到这首歌的屏蔽规则，请在设置中检查歌手或歌曲规则");
+          } else toastSuccess(`已取消屏蔽《${t.title}》`);
         })
         .catch((err) => handleDislikeError(errMsg(err)));
     },
@@ -238,6 +255,8 @@ export function TrackList(props: {
 
   return (
     <div
+      ref={windowed.group}
+      style={windowed.style}
       role="group"
       aria-label="歌曲列表"
       onKeyDown={(e) => {
@@ -253,30 +272,35 @@ export function TrackList(props: {
         }
       }}
     >
-      {tracks.map((t, i) => {
-        const dbId = trackDbId(t);
+      {(windowed.focusRow ? tracks.slice(windowed.start, windowed.end) : tracks).map((track, offset) => {
+        const index = windowed.start + offset;
+        const dbId = trackDbId(track);
         const isDownloaded = downloaded.has(dbId);
         return (
           <TrackRow
-            key={rowKeys[i]}
-            track={t}
-            index={i}
-            active={currentTrackId === t.id && currentPlatform === t.platform}
+            density={density}
+            key={rowKeys[index]}
+            track={track}
+            index={index}
+            focusRow={windowed.focusRow}
+            rowCount={windowed.focusRow && tracks.length}
+            active={currentTrackId === track.id && currentPlatform === track.platform}
+            preparing={preparingTrack?.id === track.id && preparingTrack.platform === track.platform}
             downloaded={isDownloaded}
             downloading={!isDownloaded && active.has(dbId)}
-            disliked={dislikeFlags[i] === true}
-            favorited={favoriteFlags[i] === true}
+            disliked={dislikeFlags[index] === true}
+            favorited={favoriteFlags[index] === true}
             showIndex={showIndex}
             plainRow={plainRow}
             // 本地行：悬停按钮换成「播放」，行尾带定位 / 删除
-            localRow={local !== undefined && t.platform === "local"}
+            localRow={local !== undefined && track.platform === "local"}
             onBanSong={handleBanSong}
             onBanSinger={handleBanSinger}
             onUnban={handleUnban}
             showCollect={showCollect}
             showDownload={showDownload}
             selectable={selection !== undefined}
-            selected={selection?.ids.has(keyOf(t)) === true}
+            selected={selection?.ids.has(keyOf(track)) === true}
             onSelect={select}
             // 注意：onRemove 传下去的是**稳定化的包装函数**（恒为函数），
             // 是否需要「移除」按钮必须由这个布尔决定，不能判 onRemove 是否存在
@@ -287,7 +311,7 @@ export function TrackList(props: {
             onChanged={handleChanged}
             onError={handleError}
             play={play}
-            reason={reasonOf?.(t)}
+            reason={reasonOf?.(track)}
           />
         );
       })}
@@ -296,13 +320,17 @@ export function TrackList(props: {
 }
 
 interface TrackRowProps {
+  density: Density;
   track: Track;
   index: number;
+  rowCount?: number;
+  focusRow?: (index: number) => void;
   /**
    * 整个列表（保留仅为 `memo` 的引用稳定性：点击整行只播这一首，不再整列表入队）。
    */
   tracks?: Track[];
   active: boolean;
+  preparing: boolean;
   downloaded: boolean;
   downloading: boolean;
   showIndex: boolean;
@@ -587,29 +615,31 @@ const TrackRow = memo(function TrackRow(props: TrackRowProps): React.JSX.Element
     <div
       role="button"
       data-track-row="true"
+      data-track-index={props.focusRow ? i : undefined}
+      style={songRowStyle(props.density, !!props.focusRow)}
       tabIndex={0}
       aria-current={activeRow ? "true" : undefined}
+      aria-busy={props.preparing || undefined}
       aria-pressed={selectable ? selected : undefined}
       aria-keyshortcuts={selectable ? "Control+Space Meta+Space Shift+Space Control+A Meta+A Escape" : undefined}
       onClick={(e) => {
-        if (!onSelect(i, e)) void play(t);
+        if (!onSelect(i, e) && playOnClick(e.detail)) void play(t);
       }}
       onKeyDown={(e) => {
         // 子按钮 / 复选框的 Enter 和 Space 不能冒泡成整行播放。
         if (e.target !== e.currentTarget) return;
         if (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "Home" || e.key === "End") {
           e.preventDefault();
-          const rows = Array.from(e.currentTarget.parentElement?.querySelectorAll<HTMLElement>("[data-track-row='true']") ?? []);
-          const nextIndex = e.key === "Home" ? 0 : e.key === "End" ? rows.length - 1 : i + (e.key === "ArrowDown" ? 1 : -1);
-          const next = rows[nextIndex];
-          if (next) {
-            // 先记住出发点：第一次 Shift+方向键也能包含原先聚焦的那行。
-            if (e.shiftKey) {
-              onSelect(i, e, "anchor");
-              onSelect(nextIndex, e);
-            }
-            next.focus();
+          const rows = props.focusRow ? undefined : e.currentTarget.parentElement?.querySelectorAll<HTMLElement>("[data-track-row='true']");
+          const count = props.rowCount ?? rows?.length ?? 0;
+          const nextIndex = e.key === "Home" ? 0 : e.key === "End" ? count - 1 : i + (e.key === "ArrowDown" ? 1 : -1);
+          if (nextIndex < 0 || nextIndex >= count) return;
+          if (e.shiftKey) {
+            onSelect(i, e, "anchor");
+            onSelect(nextIndex, e);
           }
+          if (props.focusRow) props.focusRow(nextIndex);
+          else rows?.[nextIndex]?.focus();
         } else if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();
           if (!onSelect(i, e)) void play(t);
@@ -674,7 +704,7 @@ const TrackRow = memo(function TrackRow(props: TrackRowProps): React.JSX.Element
         )}
       </span>
       {!plainRow && (
-        <div className="h-9 w-9 shrink-0 overflow-hidden rounded-md bg-secondary ring-1 ring-inset ring-foreground/[0.06]">
+        <div data-cover-art className="h-9 w-9 shrink-0 overflow-hidden rounded-md bg-secondary ring-1 ring-inset ring-foreground/[0.06]">
           {t.platform === "local" ? (
             <LocalCover path={t.id} className="h-full w-full object-cover" />
           ) : cover ? (
@@ -682,11 +712,12 @@ const TrackRow = memo(function TrackRow(props: TrackRowProps): React.JSX.Element
           ) : null}
         </div>
       )}
-      <div className="min-w-0 flex-1">
+      <div className="min-w-0 flex-1" title={[t.title, t.singer, t.album, t.platform === "local" && t.id].filter(Boolean).join(" · ")}>
         <div className="flex items-center gap-1.5">
           <span className={`truncate text-sm ${activeRow ? "font-medium text-primary" : ""}`}>{t.title}</span>
           {/* 平台简称：本地曲目由 SourceTag 自己判空（本地没有"平台"可言） */}
           <SourceTag platform={t.platform} size="xs" />
+          {props.preparing && <span className="shrink-0 text-2xs text-primary">{tr("tools.track.preparing")}</span>}
           {!plainRow && isDownloaded && (
             <span className="shrink-0 rounded bg-secondary px-1 py-px text-3xs text-muted-foreground">
               已下载
@@ -721,7 +752,7 @@ const TrackRow = memo(function TrackRow(props: TrackRowProps): React.JSX.Element
           ) : null}
           {t.album ? (
             <>
-              <span className="shrink-0">·</span>
+              {t.singer ? <span className="shrink-0">·</span> : null}
               {t.platform === "local" ? (
                 <span className="truncate">{t.album}</span>
               ) : (
@@ -739,12 +770,15 @@ const TrackRow = memo(function TrackRow(props: TrackRowProps): React.JSX.Element
               )}
             </>
           ) : null}
+          {reason ? (
+            <>
+              {t.singer || t.album ? <span className="shrink-0">·</span> : null}
+              <span className="track-reason truncate text-muted-foreground/80" title={reason}>
+                {reason}
+              </span>
+            </>
+          ) : null}
         </div>
-        {/* 推荐理由（每日推荐页）：单独一行、字号更小，不与「歌手 · 专辑」抢同一行。
-            只有调用方传了 `reasonOf` 才有值，其它页面不渲染任何多余节点。 */}
-        {reason ? (
-          <p className="mt-0.5 truncate text-2xs text-muted-foreground/80">{reason}</p>
-        ) : null}
       </div>
       {/* 悬停露出队列操作：下一首播放 / 加入队尾（不打断当前播放）；
           本地模式第一个按钮改为「播放」，语义同点击整行（从这首起播当前列表） */}

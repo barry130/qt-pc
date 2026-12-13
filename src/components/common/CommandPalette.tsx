@@ -28,6 +28,11 @@ import {
 import { cn } from "@/lib/utils";
 import { usePlayerStore } from "@/stores/player";
 import { useFavoritesStore } from "@/stores/favorites";
+import { useMusicSourceStore } from "@/stores/musicSource";
+import { radioOwnsQueue, useRadioStore } from "@/stores/radio";
+import { useT } from "@/lib/i18n";
+import { requestFocus, songSearchDestination } from "@/lib/search-params";
+import { searchSettings } from "@/lib/settings-search";
 import * as ipc from "@/services/ipc";
 
 /**
@@ -73,7 +78,10 @@ const PAGES: PageEntry[] = [
   { label: "歌单广场", to: "/playlists", icon: ListMusic, keywords: "playlist" },
   { label: "排行榜", to: "/charts", icon: BarChart3, keywords: "chart rank" },
   { label: "我的收藏", to: "/my/playlists", icon: ListMusic, keywords: "mine favorites 收藏 我的歌单" },
-  { label: "音源平台管理", to: "/source-accounts", icon: KeyRound, keywords: "account login source policy aggregate" },
+  { label: "音源平台管理", to: "/source-accounts", icon: KeyRound, keywords: "account login source policy aggregate 自动签到 聚合搜索 平台登录" },
+  { label: "私人 FM", to: "/radio", icon: Radio, keywords: "私人电台 radio fm" },
+  { label: "播客", to: "/podcast", icon: Radio, keywords: "podcast" },
+  { label: "网络广播", to: "/broadcast", icon: Radio, keywords: "broadcast 电台 直播" },
   { label: "本地音乐", to: "/library", icon: Music, keywords: "local" },
   { label: "下载管理", to: "/downloads", icon: Download, keywords: "download task" },
   { label: "最近播放", to: "/history", icon: Clock, keywords: "history" },
@@ -82,23 +90,6 @@ const PAGES: PageEntry[] = [
   // 外观不在侧栏（入口是标题栏右侧「皮肤」按钮），但它是高频目的地，
   // 命令面板仍要能直达，故单列一条 —— 不再挂在设置的分节列表里。
   { label: "外观与皮肤", to: "/appearance", icon: Palette, keywords: "appearance skin theme 皮肤 主题 配色 背景 字体" },
-];
-
-/** 设置页各页签（components/SettingsPage.tsx 的 section 键） */
-const SETTINGS_SECTIONS: { label: string; section: string }[] = [
-  { label: "通用", section: "general" },
-  // 「外观」已提为一级页 /appearance（见 PAGES），不再是设置页签
-  { label: "桌面歌词", section: "desktop-lyric" },
-  { label: "播放", section: "playback" },
-  { label: "播放条", section: "player-bar" },
-  { label: "声音", section: "sound" },
-  { label: "下载", section: "download" },
-  { label: "网络", section: "network" },
-  { label: "AI 设置", section: "ai" },
-  { label: "屏蔽", section: "dislike" },
-  { label: "音源包", section: "source-package" },
-  { label: "快捷键", section: "shortcut" },
-  { label: "关于", section: "about" },
 ];
 
 /**
@@ -124,6 +115,9 @@ const KIND_HINT: Record<CommandKind, string> = {
 
 export function CommandPalette(): React.JSX.Element | null {
   const navigate = useNavigate();
+  const tr = useT();
+  const local = useMusicSourceStore((store) => store.activeSourceId === "local");
+  const radioActive = useRadioStore(radioOwnsQueue);
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
@@ -150,12 +144,12 @@ export function CommandPalette(): React.JSX.Element | null {
       if (event.key.toLowerCase() !== "k") return;
       if (!event.ctrlKey && !event.metaKey) return;
       event.preventDefault();
-      setOpen((prev) => !prev);
-      if (!open) setQuery("");
+      if (open) close();
+      else setOpen(true);
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [open]);
+  }, [open, close]);
 
   // 打开后立刻聚焦输入框（autoFocus 不够：面板是条件渲染，聚焦时机在挂载后）
   useEffect(() => {
@@ -168,6 +162,7 @@ export function CommandPalette(): React.JSX.Element | null {
     const list: Command[] = [];
 
     for (const page of PAGES) {
+      if (local && ["/daily", "/daily-recommend", "/charts", "/playlists"].includes(page.to)) continue;
       list.push({
         id: `page:${page.to}`,
         kind: "page",
@@ -180,20 +175,15 @@ export function CommandPalette(): React.JSX.Element | null {
       });
     }
 
-    for (const section of SETTINGS_SECTIONS) {
+    if (!radioActive) {
       list.push({
-        id: `settings:${section.section}`,
-        kind: "page",
-        label: `设置 · ${section.label}`,
-        hint: "设置",
-        icon: Settings,
-        keywords: `settings 设置 ${section.label} ${section.section}`.toLowerCase(),
-        run: () => {
-          void navigate({
-            to: "/settings/$section",
-            params: { section: section.section },
-          });
-        },
+        id: "action:queue",
+        kind: "action",
+        label: "打开播放队列",
+        hint: "Ctrl+J",
+        icon: ListMusic,
+        keywords: "queue 播放列表",
+        run: () => usePlayerStore.getState().setQueueOpen(true),
       });
     }
 
@@ -204,7 +194,7 @@ export function CommandPalette(): React.JSX.Element | null {
         label: "播放 / 暂停",
         hint: "空格",
         icon: Play,
-        keywords: "play pause 播放 暂停 toggle",
+        keywords: "play 播放 暂停 toggle",
         run: () => {
           void usePlayerStore.getState().toggle();
         },
@@ -261,7 +251,8 @@ export function CommandPalette(): React.JSX.Element | null {
         icon: Pause,
         keywords: "pause 暂停",
         run: () => {
-          void usePlayerStore.getState().toggle();
+          const player = usePlayerStore.getState();
+          if (player.state?.status === "playing") void player.toggle();
         },
       },
       {
@@ -286,46 +277,55 @@ export function CommandPalette(): React.JSX.Element | null {
       {
         id: "action:search",
         kind: "page",
-        label: "打开搜索页",
-        hint: "Ctrl+F 语义",
+        label: local ? "搜索本地歌曲" : "打开搜索页",
         icon: Search,
         keywords: "search 搜索 找歌",
         run: () => {
-          void navigate({ to: "/search", search: { q: "", type: "song" } });
+          void navigate(songSearchDestination(local));
         },
       },
     );
 
     return list;
-  }, [navigate]);
+  }, [navigate, local, radioActive]);
 
   const trimmed = query.trim().toLowerCase();
 
-  const results = useMemo<Command[]>(() => {
-    const scored = commands
+  if (!open) return null;
+
+  const settings = searchSettings(trimmed).map<Command>(({ section, focus, label }) => ({
+    id: `settings:${focus ?? section}`,
+    kind: "page",
+    label: focus ? tr(focus) : tr("settings.titleWithSection", { section: label }),
+    hint: focus ? label : tr("settings.title"),
+    icon: Settings,
+    keywords: trimmed,
+    run: () => void navigate({ to: "/settings/$section", params: { section }, search: focus ? { focus } : {}, state: focus ? requestFocus : undefined }),
+  }));
+  const results = [...commands, ...settings]
       .map((cmd) => ({ cmd, score: scoreOf(cmd, trimmed) }))
       .filter((entry) => entry.score > 0)
-      .sort((a, b) => b.score - a.score)
+      .sort((first, next) => next.score - first.score)
       .map((entry) => entry.cmd);
 
-    if (trimmed === "") return scored;
-
-    // 自由输入永远有出口：最后一条把词带进搜索页
-    scored.push({
+  if (trimmed) {
+    results.push({
       id: "search:free",
       kind: "search",
       label: `搜索 “${query.trim()}”`,
-      hint: "在搜索页打开",
+      hint: local ? "在本地音乐中搜索" : "在搜索页打开",
       icon: Search,
       keywords: "",
       run: () => {
-        void navigate({ to: "/search", search: { q: query.trim(), type: "song" } });
+        void navigate(songSearchDestination(local, query.trim()));
       },
     });
-    return scored;
-  }, [commands, trimmed, query, navigate]);
+  }
 
-  if (!open) return null;
+  const moveTo = (index: number): void => {
+    setActiveIndex(index);
+    document.getElementById(`qt-cmd-${results[index]?.id}`)?.scrollIntoView?.({ block: "nearest" });
+  };
 
   const runAt = (index: number): void => {
     const cmd = results[index];
@@ -365,14 +365,12 @@ export function CommandPalette(): React.JSX.Element | null {
               }
               if (event.key === "ArrowDown") {
                 event.preventDefault();
-                setActiveIndex((prev) => (results.length === 0 ? 0 : (prev + 1) % results.length));
+                moveTo((activeIndex + 1) % results.length);
                 return;
               }
               if (event.key === "ArrowUp") {
                 event.preventDefault();
-                setActiveIndex((prev) =>
-                  results.length === 0 ? 0 : (prev - 1 + results.length) % results.length,
-                );
+                moveTo((activeIndex - 1 + results.length) % results.length);
                 return;
               }
               if (event.key === "Enter") {

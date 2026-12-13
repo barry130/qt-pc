@@ -4,6 +4,7 @@ import { qtresImageSrc } from "@/lib/lrc";
 import { useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { toastError } from "@/stores/toast";
+import { DiscoveryGlassHero } from "./DiscoveryGlassHero";
 
 // 无封面时的方形底色：一组低彩度、同明度的深色，白字对比均 ≥4.6:1；封面图加载后被盖住。
 // 2026-12-01 简约化：去掉了卡片底部的深色色条与同心圆装饰，说明文字直接落在页面底色上，
@@ -18,7 +19,10 @@ const TONES = {
   charcoal: "bg-gradient-to-br from-[#797c80] to-[#5a5c60]",
 } as const;
 
-export function DiscoveryCard(props: {
+export type DiscoveryLayout = "hero" | "compact" | "codex";
+
+export interface DiscoveryCardProps {
+  layout: DiscoveryLayout;
   title: string;
   description: string;
   subtitle: string;
@@ -31,7 +35,14 @@ export function DiscoveryCard(props: {
   status?: string;
   playing?: boolean;
   actions?: React.ReactNode;
-}): React.JSX.Element {
+}
+
+export function DiscoveryCard(props: DiscoveryCardProps): React.JSX.Element {
+  if (props.layout !== "codex") return <DiscoveryGlassHero {...props} />;
+  return <CodexCard {...props} />;
+}
+
+function CodexCard(props: DiscoveryCardProps): React.JSX.Element {
   const coverUrl = qtresImageSrc(props.cover);
   const [failedCover, setFailedCover] = useState<string | null>(null);
   const hasCover = coverUrl !== null && failedCover !== coverUrl;

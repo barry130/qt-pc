@@ -72,6 +72,7 @@ import {
   interleaveByLanes,
   laneCoverage,
   type DimensionLanes,
+  type LaneKind,
 } from "@/lib/recommend-dimensions";
 import { getSearchHistory } from "@/lib/search-history";
 import { useMusicSourceStore } from "@/stores/musicSource";
@@ -545,7 +546,7 @@ export interface DailyRecommendResult {
    * 这张歌单到底覆盖了哪几条线，否则变没变多他无从判断。
    * 按条数降序，最多 5 条；没有风格线证据时（老缓存、纯歌手扩展路径）为空数组。
    */
-  styleLanes?: { label: string; count: number }[];
+  styleLanes?: { label: string; count: number; kind?: LaneKind }[];
   /**
    * 这次是**冷启动**结果：用户没有任何播放历史、没有收藏、也没选过风格。
    *
@@ -1381,6 +1382,7 @@ export async function buildCandidatePool(
 /** 候选池 + 风格线：`tracks` 是去重合并后的全部候选，`laneOf` 是维度路带回来的 provenance */
 export interface CandidatePoolResult {
   tracks: Track[];
+  laneKinds: Map<string, LaneKind>;
   /** trackKey → 这条曲目来自哪几条风格线（第一条是主线） */
   laneOf: Map<string, string[]>;
   /** 由画像/搜索历史推出来的线（tag / 语种 / 相邻风格 / 搜索词）；榜单线不在内 */
@@ -1438,7 +1440,8 @@ export async function buildCandidatePoolWithLanes(
   const affinityLanes = new Set(
     lanes.lanes.filter((lane) => lane.kind !== "chart").map((lane) => lane.label),
   );
-  return { tracks, laneOf, affinityLanes };
+  const laneKinds = new Map(lanes.lanes.map((lane) => [lane.label, lane.kind]));
+  return { tracks, laneOf, affinityLanes, laneKinds };
 }
 
 /**
@@ -2662,6 +2665,7 @@ export async function generateDailyRecommend(
   const {
     tracks: unfilteredPool,
     laneOf,
+    laneKinds,
     affinityLanes,
   } = await buildCandidatePoolWithLanes(pref, source, {
     taste,
@@ -2729,11 +2733,11 @@ export async function generateDailyRecommend(
   }
   const rulePicked = interleaveByLanes(diverse, interleaveLaneOf, rankTarget);
   // 本期覆盖了哪几条线：给页面显示（老缓存/纯歌手路径为空数组）
-  const laneStatsOf = (list: { track: Track }[]): { label: string; count: number }[] =>
+  const laneStatsOf = (list: { track: Track }[]) =>
     laneCoverage(
       list.map((item) => item.track),
       laneOf,
-    );
+    ).map((lane) => ({ ...lane, kind: laneKinds.get(lane.label) }));
   // 规则结果永远只取前 DAILY_TARGET 首（降级与补齐都用它）
   const ruleItems: DailyRecommendItem[] = rulePicked.slice(0, DAILY_TARGET).map((track) => ({
     track,

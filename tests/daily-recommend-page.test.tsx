@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import type { Track } from "@/types";
 import type { DailyRecommendMode, DailyRecommendResult, DailyTaste } from "@/lib/daily-recommend";
 
@@ -51,10 +51,45 @@ vi.mock("@/lib/daily-recommend", async (importOriginal) => {
 // 曲目行与批量条要读收藏、下载、音质等一堆 store/IPC，与本区块无关；
 // 替身掉，让「页面能渲染出来」只受本区块影响（真实行渲染另有用例覆盖）。
 vi.mock("@/components/discovery/TrackList", () => ({
-  TrackList: () => <div data-testid="track-list" />,
+  TrackList: ({
+    tracks,
+    selection,
+  }: {
+    tracks: Track[];
+    selection?: { ids: Set<string> };
+  }) => (
+    <div
+      data-testid="track-list"
+      data-titles={tracks.map((track) => track.title).join(",")}
+      data-selectable={selection ? "yes" : "no"}
+    />
+  ),
 }));
 vi.mock("@/components/discovery/BatchBar", () => ({
-  BatchBar: () => <div data-testid="batch-bar" />,
+  BatchBar: ({
+    tracks,
+    selected,
+    selectionKey,
+    onSelectedChange,
+  }: {
+    tracks: Track[];
+    selected: Set<string>;
+    selectionKey: (track: Track) => string;
+    onSelectedChange: (next: Set<string>) => void;
+  }) => (
+    <div
+      data-testid="batch-bar"
+      data-titles={tracks.map((track) => track.title).join(",")}
+      data-selected-count={String(selected.size)}
+    >
+      <button
+        type="button"
+        onClick={() => onSelectedChange(new Set(tracks.map(selectionKey)))}
+      >
+        全选测试
+      </button>
+    </div>
+  ),
 }));
 
 const playQueue = vi.fn(async () => {});
@@ -73,7 +108,7 @@ function track(id: string, title: string): Track {
 }
 
 /** 一份完整结果（字段对齐 DailyRecommendResult）；`styleLanes` 缺省 = 老缓存 */
-function makeResult(styleLanes?: { label: string; count: number }[]): DailyRecommendResult {
+function makeResult(styleLanes?: DailyRecommendResult["styleLanes"]): DailyRecommendResult {
   return {
     date: "2026-10-24",
     mode: "rule",
@@ -94,7 +129,7 @@ function makeResult(styleLanes?: { label: string; count: number }[]): DailyRecom
 /** 本期覆盖的两条风格线（后台按条数降序给，页面不该重排） */
 const LANES = [
   { label: "古风", count: 22 },
-  { label: "粤语", count: 7 },
+  { label: "民谣", count: 7 },
 ];
 
 async function renderPage(): Promise<void> {
@@ -115,6 +150,34 @@ beforeEach(() => {
 });
 
 describe("每日推荐页 · 本期风格", () => {
+  it("直接提供推荐内搜索与批量多选，筛选联动播放和勾选范围", async () => {
+    await renderPage();
+    const filter = await screen.findByRole("searchbox", { name: "推荐内搜索" });
+    expect(screen.queryByRole("button", { name: "多选" })).toBeNull();
+    expect(screen.getByTestId("batch-bar").getAttribute("data-titles")).toBe("青花瓷,海阔天空");
+    expect(screen.getByTestId("track-list").getAttribute("data-selectable")).toBe("yes");
+
+    fireEvent.click(screen.getByRole("button", { name: "全选测试" }));
+    expect(screen.getByTestId("batch-bar").getAttribute("data-selected-count")).toBe("2");
+
+    fireEvent.change(filter, { target: { value: "海阔" } });
+    expect(screen.getByTestId("batch-bar").getAttribute("data-titles")).toBe("海阔天空");
+    expect(screen.getByTestId("batch-bar").getAttribute("data-selected-count")).toBe("1");
+    fireEvent.click(screen.getByLabelText("播放筛选出的 1 首并替换队列"));
+    expect(playQueue).toHaveBeenCalledWith([expect.objectContaining({ title: "海阔天空" })], 0, undefined, expect.any(Function), expect.any(AbortSignal));
+
+    fireEvent.keyDown(filter, { key: "Escape" });
+    expect((filter as HTMLInputElement).value).toBe("");
+    expect(screen.getByTestId("batch-bar").getAttribute("data-selected-count")).toBe("1");
+
+    fireEvent.change(filter, { target: { value: "不匹配" } });
+    expect(screen.getByText(/没有匹配的歌曲/)).toBeTruthy();
+    expect((screen.getByLabelText("播放筛选出的 0 首并替换队列") as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "清空搜索" }));
+    expect(screen.getByTestId("track-list").getAttribute("data-titles")).toBe("青花瓷,海阔天空");
+    expect(screen.getByTestId("batch-bar").getAttribute("data-selected-count")).toBe("0");
+  });
+
   it("有风格线时每条一个 chip，数量与含义都在", async () => {
     await renderPage();
     // 等生成结果落到页面上（h1 是 result.title）
@@ -123,7 +186,7 @@ describe("每日推荐页 · 本期风格", () => {
 
     expect(screen.getByText("本期风格")).toBeTruthy();
     expect(screen.getByText("古风 22")).toBeTruthy();
-    expect(screen.getByText("粤语 7")).toBeTruthy();
+    expect(screen.getByText("民谣 7")).toBeTruthy();
 
     // 语义上是「一组风格线」：list + 两条 listitem，读屏能听出来
     const list = screen.getByRole("list", { name: "本期风格" });
@@ -131,8 +194,27 @@ describe("每日推荐页 · 本期风格", () => {
 
     // chip 的 title 说明这个数字是什么
     expect(screen.getByText("古风 22").getAttribute("title")).toBe(
-      "本期歌单里来自「古风」这条风格线的歌曲数",
+      "通过「古风」风格推荐了 22 首",
     );
+  });
+
+  it("榜单和搜索词归入推荐来源，只有流派标签展示在本期风格", async () => {
+    generateDailyRecommend.mockResolvedValue(makeResult([
+      { label: "国风", count: 12, kind: "chart" },
+      { label: "晴天", count: 5, kind: "search" },
+      { label: "民谣", count: 3, kind: "genre" },
+    ]));
+    await renderPage();
+    const sources = await screen.findByRole("list", { name: "推荐来源" });
+    expect(sources.textContent).toBe("国风 12晴天 5");
+    expect(screen.getByRole("list", { name: "本期风格" }).textContent).toBe("民谣 3");
+  });
+
+  it("旧缓存只有榜单和搜索词时不显示本期风格", async () => {
+    generateDailyRecommend.mockResolvedValue(makeResult([{ label: "巅峰榜·热歌", count: 13 }, { label: "晴天", count: 6 }]));
+    await renderPage();
+    expect(await screen.findByRole("list", { name: "推荐来源" })).toBeTruthy();
+    expect(screen.queryByText("本期风格")).toBeNull();
   });
 
   it("styleLanes 为空数组时整块不渲染（不留空白、不占高度）", async () => {

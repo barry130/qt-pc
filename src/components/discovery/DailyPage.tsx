@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type { Track } from "@/types";
 import { DEFAULT_TRACK_SORT, parseTrackSort, sortTracks } from "@/lib/track-sort";
@@ -11,7 +11,7 @@ import {
   useSourceRegistryStore,
 } from "@/stores/sourceRegistry";
 import { qtresCoverUrl } from "@/lib/lrc";
-import { retainTrackSelection, trackSelectionKey } from "@/lib/track-selection";
+import { filterTracks, retainTrackSelection, trackSelectionKey } from "@/lib/track-selection";
 import { usePagedList, type PageResult } from "@/hooks/usePagedList";
 import { TrackList } from "./TrackList";
 import { BatchBar } from "./BatchBar";
@@ -19,7 +19,7 @@ import { TrackSortSelect } from "@/components/TrackSortSelect";
 import { ErrorRetry, ListLoadProgress, TrackRowsSkeleton } from "./Skeletons";
 
 
-import { DetailHero, EmptyState, HeroCover, HeroEyebrow, HeroMeta, HeroPlayButton, HeroTitle } from "@/components/ui";
+import { DetailHero, EmptyState, HeroCover, HeroEyebrow, HeroMeta, HeroPlayButton, HeroSearchInput, HeroTitle } from "@/components/ui";
 import { AddAllToQueueButton } from "@/components/player/AddAllToQueueButton";
 /**
  * 每页条数：沿用原实现的 50。
@@ -154,6 +154,8 @@ export function DailyPage(): React.JSX.Element {
 
   // 批量管理的已勾选曲目 id 集合（见 BatchBar）
   const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [query, setQuery] = useState("");
+  const viewport = useRef<HTMLDivElement>(null);
   /** 批量操作的失败提示：与整页加载失败分开，别把已加载的列表顶掉 */
   const [actionError, setActionError] = useState<string | null>(null);
 
@@ -164,10 +166,20 @@ export function DailyPage(): React.JSX.Element {
   // 顺序不变（sortTracks 是纯函数，重排整段已加载列表）。
   const [sortValue, setSortValue] = useState(DEFAULT_TRACK_SORT);
   const { key: sortKey, desc: sortDesc } = parseTrackSort(sortValue);
+  const visibleSongs = useMemo(() => filterTracks(songs, query), [songs, query]);
   const sortedSongs = useMemo(
-    () => sortTracks(songs, sortKey, sortDesc),
-    [songs, sortKey, sortDesc],
+    () => sortTracks(visibleSongs, sortKey, sortDesc),
+    [visibleSongs, sortKey, sortDesc],
   );
+  const visibleSelected = useMemo(
+    () => retainTrackSelection(visibleSongs, selected),
+    [visibleSongs, selected],
+  );
+  const changeQuery = (value: string): void => {
+    if (viewport.current) viewport.current.scrollTop = 0;
+    setQuery(value);
+    setSelected((prev) => retainTrackSelection(filterTracks(songs, value), prev));
+  };
 
   // hero 的门面封面：本页不是某个实体（没有歌单封面 / 榜单配图可拿），
   // 沿用列表里**第一张有图的曲目封面**，与专辑页同款回退 —— 一张都取不到
@@ -187,8 +199,12 @@ export function DailyPage(): React.JSX.Element {
   // 换源 / 重载后列表整体作废，勾选集里若还留着这些 id，「已选 N 首」就虚高；
   // 往下翻页时列表是**追加**的，已勾选的不会消失，所以这里只做收窄、不清空。
   useEffect(() => {
-    setSelected((prev) => retainTrackSelection(songs, prev));
-  }, [songs]);
+    setQuery("");
+  }, [activeSourceId, metaGeneration]);
+
+  useEffect(() => {
+    setSelected((prev) => retainTrackSelection(visibleSongs, prev));
+  }, [visibleSongs]);
 
   return (
     <div className="flex h-full min-w-0 flex-col">
@@ -203,18 +219,28 @@ export function DailyPage(): React.JSX.Element {
             不是被推进来的详情页；标题栏里已经有全局返回。所以这里省掉详情页
             那条 `BackButton` 行，hero 直接从封面 + 信息开始。 */}
         <div className="relative flex gap-4 px-6 pb-3.5 pt-3.5">
-          <HeroCover src={coverUrl} fallback="新" size="md" />
+          <HeroCover src={coverUrl} fallback="新" size="lg" />
 
           <div className="flex min-w-0 flex-1 flex-col justify-end pb-0.5">
             <HeroEyebrow>{sourceLabel}</HeroEyebrow>
             <HeroTitle>每日新歌</HeroTitle>
-            <HeroMeta>{loading ? "加载中…" : `共 ${songs.length} 首`}</HeroMeta>
+            <HeroMeta live>
+              {loading
+                ? "加载中…"
+                : query.trim()
+                  ? `显示 ${visibleSongs.length} / ${songs.length} 首`
+                  : `共 ${songs.length} 首歌`}
+            </HeroMeta>
             <p className="mt-1 line-clamp-1 text-xs text-muted-foreground">
               跟随当前音源，切换音源会自动重取
             </p>
             <div className="mt-2 flex flex-wrap items-center gap-2">
-              <HeroPlayButton disabled={songs.length === 0} onClick={() => void playQueue(sortedSongs, 0)} />
-              <AddAllToQueueButton tracks={sortedSongs} disabled={loading} />
+              <HeroPlayButton
+                filteredCount={query.trim() ? sortedSongs.length : undefined}
+                disabled={loading || sortedSongs.length === 0}
+                onClick={() => void playQueue(sortedSongs, 0)}
+              />
+              <AddAllToQueueButton tracks={sortedSongs} disabled={loading} filtered={!!query.trim()} />
             </div>
           </div>
 
@@ -230,10 +256,11 @@ export function DailyPage(): React.JSX.Element {
           {!loading && !error && songs.length > 0 ? (
             <div className="relative flex shrink-0 flex-col items-end justify-end gap-2 pb-1">
               <TrackSortSelect value={sortValue} onChange={setSortValue} />
+              <HeroSearchInput label="新歌内搜索" value={query} onChange={changeQuery} />
               <BatchBar
                 embedded
                 tracks={sortedSongs}
-                selected={selected}
+                selected={visibleSelected}
                 selectionKey={trackSelectionKey}
                 onSelectedChange={setSelected}
                 onError={setActionError}
@@ -243,24 +270,27 @@ export function DailyPage(): React.JSX.Element {
         </div>
       </DetailHero>
 
-      <div className="min-h-0 flex-1 overflow-y-auto">
-        {actionError && (
-          <div className="px-6 pt-4 text-center text-sm text-destructive">{actionError}</div>
-        )}
+      {actionError && (
+        <div className="px-6 pt-4 text-center text-sm text-destructive">{actionError}</div>
+      )}
+      <div ref={viewport} data-track-viewport className="min-h-0 flex-1 overflow-y-auto">
         {error ? (
           <ErrorRetry message={`加载失败：${error}`} onRetry={reload} />
         ) : loading ? (
           <TrackRowsSkeleton rows={8} />
         ) : songs.length === 0 ? (
           <EmptyState title="暂无新歌" />
+        ) : visibleSongs.length === 0 ? (
+          <EmptyState role="status" title="没有匹配的歌曲，试试其它标题、歌手或专辑" />
         ) : (
           <>
             <TrackList
               tracks={sortedSongs}
+              viewport={viewport}
               showIndex
               showCollect
               showDownload
-              selection={{ ids: selected, onToggle: toggleSelect, onChange: setSelected }}
+              selection={{ ids: visibleSelected, onToggle: toggleSelect, onChange: setSelected }}
             />
             {/* 不挂哨兵：整轮拉完前才提示进度，拉到就没有底部文案（用户 m05614） */}
             <ListLoadProgress finished={finished} count={songs.length} />

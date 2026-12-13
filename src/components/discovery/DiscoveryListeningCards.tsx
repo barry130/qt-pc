@@ -4,9 +4,10 @@ import { useT } from "@/lib/i18n";
 import { useBroadcastStore } from "@/stores/broadcast";
 import { usePlayerStore } from "@/stores/player";
 import { radioOwnsQueue, useRadioStore } from "@/stores/radio";
-import { DiscoveryAction, DiscoveryCard } from "./DiscoveryCard";
+import { DiscoveryAction, DiscoveryCard, type DiscoveryLayout } from "./DiscoveryCard";
 
-export function FmDiscoveryCard(): React.JSX.Element {
+export function FmDiscoveryCard({ layout }: { layout: DiscoveryLayout }): React.JSX.Element {
+  const surface = layout === "codex" ? "overlay" : "glass";
   const translate = useT();
   const navigate = useNavigate();
   const ownsQueue = useRadioStore(radioOwnsQueue);
@@ -37,6 +38,7 @@ export function FmDiscoveryCard(): React.JSX.Element {
   };
   return (
     <DiscoveryCard
+      layout={layout}
       title={translate("nav.radio")}
       icon={Radio}
       tone="plum"
@@ -49,11 +51,12 @@ export function FmDiscoveryCard(): React.JSX.Element {
       onOpen={open}
       actions={<>
         {preparing ? (
-          <DiscoveryAction key="cancel" label={translate(restoring ? "listening.fm.cancelRestore" : "common.cancel")} icon={X}
+          <DiscoveryAction key="cancel" surface={surface} label={translate(restoring ? "listening.fm.cancelRestore" : "common.cancel")} icon={X}
             onClick={() => useRadioStore.getState().stop(false)} />
         ) : (
           <DiscoveryAction
             key={ownsQueue ? "toggle" : "start"}
+            surface={surface}
             label={translate(playing ? "discovery.fm.pause" : ownsQueue ? failed ? "discovery.fm.retry" : "discovery.fm.resume" : "discovery.fm.start")}
             icon={failed ? RefreshCw : playing ? Pause : Play}
             loading={buffering}
@@ -65,7 +68,7 @@ export function FmDiscoveryCard(): React.JSX.Element {
           />
         )}
         {ownsQueue && track && !preparing ? (
-          <DiscoveryAction label={translate("discovery.fm.next")} icon={SkipForward} secondary loading={advancing} disabled={advancing}
+          <DiscoveryAction surface={surface} label={translate("discovery.fm.next")} icon={SkipForward} secondary loading={advancing} disabled={advancing}
             onClick={() => useRadioStore.getState().next()} />
         ) : null}
       </>}
@@ -73,7 +76,8 @@ export function FmDiscoveryCard(): React.JSX.Element {
   );
 }
 
-export function BroadcastDiscoveryCard(): React.JSX.Element {
+export function BroadcastDiscoveryCard({ layout }: { layout: DiscoveryLayout }): React.JSX.Element {
+  const surface = layout === "codex" ? "overlay" : "glass";
   const translate = useT();
   const navigate = useNavigate();
   const status = useBroadcastStore(state => state.status.state);
@@ -93,6 +97,7 @@ export function BroadcastDiscoveryCard(): React.JSX.Element {
     : translate("listening.live.resume");
   return (
     <DiscoveryCard
+      layout={layout}
       title={translate("nav.broadcast")}
       icon={Antenna}
       tone="ocean"
@@ -110,6 +115,7 @@ export function BroadcastDiscoveryCard(): React.JSX.Element {
       actions={hasSession ? <>
         <DiscoveryAction
           key={station?.id ?? stationName ?? "live"}
+          surface={surface}
           label={label}
           icon={failed && !canRetry ? ArrowUpRight : failed ? RefreshCw : playing ? Pause : Play}
           loading={buffering}
@@ -122,7 +128,7 @@ export function BroadcastDiscoveryCard(): React.JSX.Element {
             else if (broadcast.status.state === "paused") await broadcast.resume();
           }}
         />
-        <DiscoveryAction label={translate("listening.live.stop")} icon={Square} secondary
+        <DiscoveryAction surface={surface} label={translate("listening.live.stop")} icon={Square} secondary
           onClick={() => useBroadcastStore.getState().stop()} />
       </> : undefined}
     />

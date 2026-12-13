@@ -131,6 +131,44 @@ afterEach(() => {
 });
 
 describe("搜索页一次拉全量", () => {
+  it("本地模式保留搜索词转入曲库，不向在线音源发送请求", async () => {
+    router.search = { q: "本地测试 Demo-115" };
+    useMusicSourceStore.setState({ activeSourceId: "local", aggregateMode: true });
+    render(<SearchPage />);
+    await act(settle);
+    expect(router.navigate).toHaveBeenCalledWith({ to: "/library", search: { q: router.search.q }, replace: true });
+    expect(api.searchMusic).not.toHaveBeenCalled();
+    expect(api.searchMergedPage).not.toHaveBeenCalled();
+    expect(api.getAllHotWords).not.toHaveBeenCalled();
+  });
+
+  it("首页失败时只显示重试，不同时提示加载中或没有结果", async () => {
+    router.search = { q: "首页失败" };
+    api.searchMusic.mockRejectedValueOnce(new Error("网络超时")).mockResolvedValueOnce([track("retry")]);
+    const { container, getByText } = render(<SearchPage />);
+    await act(settle);
+    expect(container.textContent).toContain("网络超时");
+    expect(container.textContent).not.toMatch(/没有找到相关内容|正在加载其余|剩余结果加载失败/);
+    fireEvent.click(getByText("重新搜索"));
+    await act(settle);
+    expect(getByText("曲目retry")).toBeTruthy();
+  });
+
+  it("补页失败时保留已有歌曲，点击重试只补失败页", async () => {
+    router.search = { q: "补页失败" };
+    api.searchMusic.mockResolvedValueOnce([track("first"), track("second")])
+      .mockRejectedValueOnce(new Error("网络超时")).mockResolvedValueOnce([track("last")]);
+    const { getByText, queryByText } = render(<SearchPage />);
+    await act(settle);
+    fireEvent.click(getByText("剩余结果加载失败，点此重试"));
+    expect(getByText("曲目first")).toBeTruthy();
+    await act(settle);
+    expect(getByText("曲目second")).toBeTruthy();
+    expect(getByText("曲目last")).toBeTruthy();
+    expect(queryByText(/剩余结果加载失败/)).toBeNull();
+    expect(api.searchMusic.mock.calls.map((args) => args[2])).toEqual([1, 2, 2]);
+  });
+
   it("歌曲页签：按 searchPageMax 自动把后续页拉完，不需要滚动", async () => {
     router.search = { q: "稻香" };
     api.searchMusic.mockImplementation(async (_kw: unknown, _src: unknown, page: unknown) =>
@@ -281,6 +319,27 @@ describe("搜索页一次拉全量", () => {
     // 没有分组头，也就没有「N 首」这种累计文案
     expect(container.textContent).not.toContain("3 首");
     expectNoScrollFooter(container);
+  });
+
+  it("首屏重复不影响满页判断，并发补页按页码去重，保留较早页的版本", async () => {
+    router.search = { q: "稻香" };
+    let finishThird!: (value: Track[]) => void;
+    const third = new Promise<Track[]>((resolve) => { finishThird = resolve; });
+    api.searchMusic.mockImplementation(async (...args: unknown[]) => {
+      switch (args[2]) {
+        case 1: return [track("first"), track("first")];
+        case 2: return [track("second"), track("second2")];
+        case 3: return third;
+        case 4: return [{ ...track("shared"), title: "较晚页" }];
+        default: return [];
+      }
+    });
+    const { container } = render(<SearchPage />);
+    await waitFor(() => expect(api.searchMusic).toHaveBeenCalledWith("稻香", "qq", 4, 2));
+    await act(async () => { finishThird([track("third"), track("shared")]); await settle(); });
+    expect(container.textContent?.match(/曲目first/g)).toHaveLength(1);
+    expect(container.textContent).toContain("曲目shared");
+    expect(container.textContent).not.toContain("较晚页");
   });
 
   it("上游无视 page 反复返回同一页：去重后立即收尾，不再请求下一页", async () => {

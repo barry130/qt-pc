@@ -1,14 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { FileDown, Heart, Pencil, Search, Share2, SlidersHorizontal, X } from "lucide-react";
+import { FileDown, Heart, Pencil, Share2, SlidersHorizontal } from "lucide-react";
 import { useNavigate } from "@tanstack/react-router";
+import { getCachedChart, loadChartDetail, loadChartList } from "@/lib/chart-detail";
 import { errMsg } from "@/lib/utils";
 import { filterTracks, retainTrackSelection, trackSelectionKey } from "@/lib/track-selection";
 import { DEFAULT_TRACK_SORT, parseTrackSort, sortTracks } from "@/lib/track-sort";
-import type { Chart, MyPlaylistSummary, SmartPlaylistMeta, SourceId, Track } from "@/types";
+import type { MyPlaylistSummary, SmartPlaylistMeta, SourceId, Track } from "@/types";
 import * as ipc from "@/services/ipc";
 import * as sourceApi from "@/source-scripts";
 import { qtresCoverUrl } from "@/lib/lrc";
 import { usePlayerStore } from "@/stores/player";
+import { useSourceRegistryStore } from "@/stores/sourceRegistry";
 import { useFavoritesStore } from "@/stores/favorites";
 import { TrackList } from "./TrackList";
 import { BatchBar } from "./BatchBar";
@@ -21,6 +23,8 @@ import { invalidatePlaylistCoverCache } from "@/lib/playlist-cover-cache";
 import { useT } from "@/lib/i18n";
 import { PlaylistShareCard } from "@/components/player/PlaylistShareCard";
 import { AddAllToQueueButton } from "@/components/player/AddAllToQueueButton";
+import { ContinueListButton } from "@/components/player/ContinueListButton";
+import { followList } from "@/lib/list-progress";
 import { toastSuccess } from "@/stores/toast";
 import { PlaylistFollowControls } from "@/components/mine/PlaylistFollowControls";
 
@@ -31,6 +35,7 @@ import {
   HeroEyebrow,
   HeroMeta,
   HeroPlayButton,
+  HeroSearchInput,
   HeroTitle,
   Modal,
   Button,
@@ -110,6 +115,8 @@ export function PlaylistDetailPage(props: PlaylistDetailPageProps): React.JSX.El
 function PlaylistDetailContent(props: PlaylistDetailPageProps): React.JSX.Element {
   const { platform, id, kind = "playlist" } = props;
   const isChart = kind === "chart";
+  const list = JSON.stringify([kind, platform, id]);
+  const chartGeneration = useSourceRegistryStore((store) => isChart ? store.generation : 0);
   const isLocal = !isChart && platform === ipc.LOCAL_PLATFORM;
   const playQueue = usePlayerStore((s) => s.playQueue);
   const navigate = useNavigate();
@@ -135,6 +142,7 @@ function PlaylistDetailContent(props: PlaylistDetailPageProps): React.JSX.Elemen
   /** 批量管理的已勾选曲目 id 集合（三个分支共用，见 BatchBar） */
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [query, setQuery] = useState("");
+  const viewport = useRef<HTMLDivElement>(null);
   /** 排序（默认顺序）：只改显示顺序，不改歌单本身，也不影响收藏/下载状态 */
   const [sortValue, setSortValue] = useState(DEFAULT_TRACK_SORT);
   const visibleTracks = useMemo(() => filterTracks(tracks, query), [tracks, query]);
@@ -148,6 +156,7 @@ function PlaylistDetailContent(props: PlaylistDetailPageProps): React.JSX.Elemen
   }, [visibleTracks, sortValue]);
   const visibleSelected = useMemo(() => retainTrackSelection(visibleTracks, selected), [visibleTracks, selected]);
   const changeQuery = (value: string): void => {
+    if (viewport.current) viewport.current.scrollTop = 0;
     setQuery(value);
     // 缩小视图就丢弃隐藏选择；清空搜索也不会悄悄恢复曾隐藏的勾选。
     setSelected((prev) => retainTrackSelection(filterTracks(tracks, value), prev));
@@ -199,31 +208,17 @@ function PlaylistDetailContent(props: PlaylistDetailPageProps): React.JSX.Elemen
       try {
         let list: Track[];
         if (isChart) {
-          // 榜单详情的取数分两步：先按 (platform, id) 在榜单列表里找出它的
-          // 名字与配图，再拿这份元信息去取曲目（getChartDetail 要整个 Chart）。
-          // 列表取不到（聚合接口偶发失败）不该挡住曲目：名字退回占位即可。
-          const chart: Chart = {
-            id,
-            platform: platform as SourceId,
-            name: "",
-            picUrl: "",
-            description: null,
-          };
-          try {
-            const charts = await sourceApi.getCharts(platform as SourceId);
-            const found = (Array.isArray(charts) ? charts : []).find(
-              (c) => c.platform === platform && c.id === id,
-            );
-            if (found) {
-              chart.name = found.name;
-              chart.picUrl = found.picUrl;
-            }
-          } catch {
-            // 榜单列表取不到不影响取详情
+          const force = reload > 0;
+          let chart = force ? undefined : getCachedChart(platform, id, chartGeneration);
+          if (!chart?.name) {
+            const charts = await loadChartList(platform, chartGeneration).catch(() => []);
+            if (cancelled) return;
+            chart = (Array.isArray(charts) ? charts : []).find(
+              (entry) => entry.platform === platform && entry.id === id,
+            ) ?? { id, platform: platform as SourceId, name: "", picUrl: "", description: null };
           }
-          const rows = await sourceApi.getChartDetail(chart);
+          list = await loadChartDetail(chart, force, chartGeneration);
           if (cancelled) return;
-          list = Array.isArray(rows) ? rows : [];
           setName(chart.name);
           setDescription(null);
           setPicUrl(chart.picUrl);
@@ -261,6 +256,9 @@ function PlaylistDetailContent(props: PlaylistDetailPageProps): React.JSX.Elemen
           const pl = await sourceApi.getPlaylistDetail(platform as SourceId, id);
           if (cancelled) return;
           list = pl.tracks ?? [];
+          if (!list.length && !pl.name?.trim() && !pl.complete) {
+            throw new Error("音源暂未返回歌单详情，请重试或换一个歌单");
+          }
           setName(pl.name);
           setDescription(pl.description ?? null);
           setPicUrl(pl.picUrl);
@@ -286,7 +284,7 @@ function PlaylistDetailContent(props: PlaylistDetailPageProps): React.JSX.Elemen
     return () => {
       cancelled = true;
     };
-  }, [platform, id, kind, isLocal, isChart, reload]);
+  }, [platform, id, kind, isLocal, isChart, chartGeneration, reload]);
 
   useEffect(() => {
     setSelected((prev) => retainTrackSelection(visibleTracks, prev));
@@ -490,7 +488,7 @@ function PlaylistDetailContent(props: PlaylistDetailPageProps): React.JSX.Elemen
             <HeroTitle>{name || fallbackTitle}</HeroTitle>
             {/* 只报「共 N 首歌」：各音源 playCount 口径不一（有的算累计播放、
                 有的直接给歌数），拿不到一致含义就不摆出来 */}
-            {!loading ? (
+            {!loading && !error ? (
               <HeroMeta live>{query.trim() ? `显示 ${visibleTracks.length} / ${tracks.length} 首` : `共 ${tracks.length} 首歌`}</HeroMeta>
             ) : null}
             {/* 榜单不带简介：它是榜单，简介位留给歌单（在线歌单的简介本来就长，
@@ -499,8 +497,15 @@ function PlaylistDetailContent(props: PlaylistDetailPageProps): React.JSX.Elemen
               <p className="mt-1 line-clamp-2 text-xs text-muted-foreground">{description}</p>
             ) : null}
             <div className="mt-2 flex flex-wrap items-center gap-2">
-              <HeroPlayButton disabled={loading || visibleTracks.length === 0} onClick={() => void playQueue(sortedTracks, 0)} />
-              <AddAllToQueueButton tracks={sortedTracks} disabled={loading} />
+              <HeroPlayButton
+                filteredCount={query.trim() ? sortedTracks.length : undefined}
+                disabled={loading || sortedTracks.length === 0}
+                onClick={() => {
+                  followList(list, sortedTracks, sortedTracks[0], playQueue(sortedTracks, 0));
+                }}
+              />
+              <AddAllToQueueButton tracks={sortedTracks} disabled={loading} filtered={!!query.trim()} />
+              <ContinueListButton tracks={sortedTracks} list={list} />
               {/* 歌单级收藏只给歌单（榜单没有这个层级），且两颗来源点下去
                   不是一回事：
                   - 在线歌单：收藏 / 取消收藏（归属在音源，曲目不受影响）；
@@ -595,35 +600,11 @@ function PlaylistDetailContent(props: PlaylistDetailPageProps): React.JSX.Elemen
           {!loading && !error && tracks.length > 0 ? (
             <div className="relative flex shrink-0 flex-col items-end justify-end gap-2 pb-1">
               <TrackSortSelect value={sortValue} onChange={setSortValue} />
-              <div className="flex h-8 w-44 items-center gap-2 rounded-lg border border-input bg-background/80 px-2 focus-within:ring-1 focus-within:ring-ring">
-                <Search className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden />
-                <input
-                  type="search"
-                  aria-label={isChart ? "榜单内搜索" : "歌单内搜索"}
-                  placeholder={isChart ? "榜单内搜索" : "歌单内搜索"}
-                  title="搜索标题、歌手、专辑"
-                  value={query}
-                  onChange={(e) => changeQuery(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Escape") {
-                      e.preventDefault();
-                      changeQuery("");
-                    }
-                  }}
-                  className="h-full min-w-0 flex-1 bg-transparent text-xs outline-none placeholder:text-muted-foreground [&::-webkit-search-cancel-button]:hidden"
-                />
-                {query ? (
-                  <button
-                    type="button"
-                    title="清空搜索"
-                    onClick={() => changeQuery("")}
-                    className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-secondary hover:text-foreground"
-                  >
-                    <X className="h-3.5 w-3.5" aria-hidden />
-                    <span className="sr-only">清空搜索</span>
-                  </button>
-                ) : null}
-              </div>
+              <HeroSearchInput
+                label={isChart ? "榜单内搜索" : "歌单内搜索"}
+                value={query}
+                onChange={changeQuery}
+              />
               <BatchBar
                 embedded
                 tracks={sortedTracks}
@@ -656,11 +637,10 @@ function PlaylistDetailContent(props: PlaylistDetailPageProps): React.JSX.Elemen
         </div>
       )}
 
-      <div className="min-h-0 flex-1 overflow-y-auto">
-        {/* 行级 / 批量操作失败的提示条：与整页加载失败分开，列表照常可用 */}
-        {actionError && (
-          <div className="px-6 pt-4 text-center text-sm text-destructive">{actionError}</div>
-        )}
+      {actionError && (
+        <div className="px-6 pt-4 text-center text-sm text-destructive">{actionError}</div>
+      )}
+      <div ref={viewport} data-track-viewport className="min-h-0 flex-1 overflow-y-auto">
         {loading ? (
           <TrackRowsSkeleton rows={10} />
         ) : error ? (
@@ -673,6 +653,8 @@ function PlaylistDetailContent(props: PlaylistDetailPageProps): React.JSX.Elemen
         ) : (
           <TrackList
             tracks={sortedTracks}
+            onPlayStarted={(track, action) => followList(list, [track], track, action)}
+            viewport={viewport}
             showIndex={isChart}
             showCollect
             showDownload

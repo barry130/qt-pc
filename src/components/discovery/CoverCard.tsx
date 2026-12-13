@@ -1,4 +1,5 @@
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useLayoutEffect, useState } from "react";
+import { useRowWindow } from "@/hooks/useRowWindow";
 import { Play } from "lucide-react";
 import { qtresCoverUrl } from "@/lib/lrc";
 import { cn } from "@/lib/utils";
@@ -14,7 +15,7 @@ type CoverCardProps<T> = {
    * 不用「外部传 className 覆盖」是因为根节点已带 `w-full`，再叠一个 `w-32`
    * 两者特异性相同，最终宽度取决于样式表里的先后顺序 —— 属于看运气的写法。
    */
-  layout?: "grid" | "row";
+  layout?: "grid" | "row" | "list";
   /**
    * 卡片对应的数据项。与 `onPick` 一起传，而不是让调用方内联 `onClick={() => …}`：
    * 网格里几十上百张卡片，内联箭头每次都换新引用会把 memo 打穿（#12）。
@@ -35,9 +36,17 @@ function CoverCardInner<T>(props: CoverCardProps<T>): React.JSX.Element {
   const cover = qtresCoverUrl(picUrl);
   // 上游 404 / 代取失败 → <img> error，退到首字兜底，不留空白卡
   const [loadFailed, setLoadFailed] = useState(false);
+  if (layout === "list") return (
+    <button type="button" title={name} onClick={() => onPick(item)} className="flex h-14 min-w-0 items-center gap-3 rounded-lg px-3 text-left hover:bg-secondary focus-visible:ring-2">
+      {cover && !loadFailed ? <img data-cover-art className="h-10 w-10 rounded-md object-cover" src={cover} loading="lazy" decoding="async" alt="" onError={() => setLoadFailed(true)} /> : <span data-cover-art className="grid h-10 w-10 place-items-center rounded-md bg-secondary">{name.slice(0, 1)}</span>}
+      <span className="min-w-0 flex-1 truncate text-sm">{name}</span>
+      <span className="max-w-48 truncate text-xs text-muted-foreground">{subtitle}</span>
+    </button>
+  );
   return (
     <button
       type="button"
+      title={name}
       onClick={() => onPick(item)}
       // grid：w-full 不能省 —— grid item 会 stretch 撑开，但放进横向滚动卡片行
       // （普通 flex/div 容器）时 button 是 inline-block，不写 w-full 会按内容收缩。
@@ -48,7 +57,7 @@ function CoverCardInner<T>(props: CoverCardProps<T>): React.JSX.Element {
         layout === "row" ? "w-32 shrink-0 snap-start" : "w-full",
       )}
     >
-      <div className="relative aspect-square w-full overflow-hidden rounded-xl ring-1 ring-inset ring-foreground/[0.06]">
+      <div data-cover-art className="relative aspect-square w-full overflow-hidden rounded-xl ring-1 ring-inset ring-foreground/[0.06]">
         {cover && !loadFailed ? (
           <img
             src={cover}
@@ -83,14 +92,14 @@ function CoverCardInner<T>(props: CoverCardProps<T>): React.JSX.Element {
       >
         {name}
       </div>
-      {subtitle ? (
+      {subtitle !== undefined ? (
         <div
           className={cn(
             "mt-0.5 truncate text-muted-foreground",
             layout === "row" ? "text-2xs" : "text-xs",
           )}
         >
-          {subtitle}
+          {subtitle || "\u00a0"}
         </div>
       ) : null}
     </button>
@@ -117,33 +126,65 @@ export const CoverCard = memo(CoverCardInner) as typeof CoverCardInner;
 const TARGET_CARD_W = 128;
 const GAP = 16;
 
-export function CoverGrid(props: {
-  children: React.ReactNode;
+export function CoverGrid<Item>(props: {
+  list?: boolean;
+  items: Item[];
+  viewport: React.RefObject<HTMLDivElement | null>;
+  children: (item: Item) => React.ReactNode;
 }): React.JSX.Element {
-  const ref = useRef<HTMLDivElement | null>(null);
-  const [cols, setCols] = useState(5);
+  const { items, viewport, children } = props;
+  const [columns, setCols] = useState(5);
+  const cols = props.list ? 1 : columns;
+  const { group, start, end, style, focusRow } = useRowWindow(items.length, viewport, cols);
 
-  useEffect(() => {
-    const el = ref.current;
-    if (!el || typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(() => {
-      const w = el.clientWidth;
-      if (w <= 0) return;
-      const c = Math.floor((w + GAP) / (TARGET_CARD_W + GAP));
-      setCols(Math.max(3, Math.min(14, c)));
-    });
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, []);
+  useLayoutEffect(() => {
+    const element = group.current;
+    if (!element) return;
+    const measure = () => {
+      const width = element.clientWidth;
+      if (width <= 0) return;
+      const columns = Math.floor((width + GAP) / (TARGET_CARD_W + GAP));
+      setCols(Math.max(3, Math.min(14, columns)));
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [group]);
 
   return (
     <div
-      ref={ref}
-      className="grid gap-4"
+      ref={group}
+      data-cover-count={items.length}
+      className={props.list ? "grid" : "grid gap-4"}
+      onKeyDown={(event) => {
+        if (event.altKey || event.metaKey || event.ctrlKey) return;
+        const index = start + Array.prototype.indexOf.call(event.currentTarget.children, event.target);
+        if (index < start) return;
+        let target: number;
+        switch (event.key) {
+          case "Home": target = 0; break;
+          case "End": target = items.length - 1; break;
+          case "ArrowUp": target = index - cols; break;
+          case "ArrowDown": target = Math.min(items.length - 1, index + cols); break;
+          case "ArrowLeft": target = index - 1; break;
+          case "ArrowRight": target = index + 1; break;
+          case "Tab":
+            target = index + (event.shiftKey ? -1 : 1);
+            if (target >= start && target < end) return;
+            break;
+          default: return;
+        }
+        if (target < 0 || target >= items.length) return;
+        event.preventDefault();
+        if (focusRow) focusRow(target);
+        else (event.currentTarget.children[target] as HTMLElement)?.focus();
+      }}
       // 1fr 均分 → 每行铺满整屏；卡片宽度会在 128px 基础上略微拉伸吃掉余数
-      style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}
+      style={{ ...style, gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}
     >
-      {props.children}
+      {items.slice(start, end).map(children)}
     </div>
   );
 }

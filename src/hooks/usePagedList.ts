@@ -41,6 +41,7 @@ export function usePagedList<T>(options: {
   /** 每页条数：数组返回时用它判断「满页 = 可能还有下一页」 */
   pageSize: number;
   mode?: "scroll" | "all";
+  active?: boolean;
   /** all 模式的并发数，默认 6 */
   concurrency?: number;
   /** all 模式的页数上限（安全阀），默认 120 页 */
@@ -72,7 +73,7 @@ export function usePagedList<T>(options: {
   sentinelRef: React.RefObject<HTMLDivElement | null>;
   reload: () => void;
 } {
-  const { resetKey, mode = "scroll", pageSize } = options;
+  const { resetKey, mode = "scroll", pageSize, active = true } = options;
   const isAll = mode === "all";
 
   // fetchPage / keyOf 多为内联箭头（每次渲染都是新函数），用 ref 读，
@@ -118,6 +119,7 @@ export function usePagedList<T>(options: {
   }
 
   useEffect(() => {
+    if (!active) return;
     let cancelled = false;
     const first = cursor.page <= 1;
     setView((v) => (first ? { ...EMPTY_VIEW } : { ...v, loading: true, error: null }));
@@ -197,7 +199,7 @@ export function usePagedList<T>(options: {
     };
     // cursor.nonce 让 reload() 即使页码没变也能重跑
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cursor.key, cursor.page, cursor.nonce, isAll, cacheKey]);
+  }, [cursor.key, cursor.page, cursor.nonce, isAll, cacheKey, active]);
 
   const reload = useCallback(() => {
     setView(EMPTY_VIEW);

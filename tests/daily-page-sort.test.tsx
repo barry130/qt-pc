@@ -63,20 +63,48 @@ vi.mock("@/hooks/usePagedList", () => ({
 
 // 纯工具：本页只关心「全选 / 批量」拿到的是哪份列表，勾选收窄逻辑另有测试。
 vi.mock("@/lib/lrc", () => ({ qtresCoverUrl: (url: string) => url }));
-vi.mock("@/lib/track-selection", () => ({
-  retainTrackSelection: (_tracks: Track[], prev: Set<string>) => prev,
-  trackSelectionKey: "wyy",
-}));
 
 // 列表 / 批量条都退化成可读的标题串：断言它们的 `tracks` 就是排序后的顺序。
 vi.mock("@/components/discovery/TrackList", () => ({
-  TrackList: ({ tracks }: { tracks: Track[] }) => (
-    <div data-testid="track-list" data-titles={tracks.map((track) => track.title).join(",")} />
+  TrackList: ({
+    tracks,
+    selection,
+  }: {
+    tracks: Track[];
+    selection?: { ids: Set<string>; onChange?: (next: Set<string>) => void };
+  }) => (
+    <div
+      data-testid="track-list"
+      data-titles={tracks.map((track) => track.title).join(",")}
+      data-selectable={selection ? "yes" : "no"}
+      data-selected={selection ? [...selection.ids].join(",") : ""}
+    />
   ),
 }));
 vi.mock("@/components/discovery/BatchBar", () => ({
-  BatchBar: ({ tracks }: { tracks: Track[] }) => (
-    <div data-testid="batch-bar" data-titles={tracks.map((track) => track.title).join(",")} />
+  BatchBar: ({
+    tracks,
+    selected,
+    selectionKey,
+    onSelectedChange,
+  }: {
+    tracks: Track[];
+    selected: Set<string>;
+    selectionKey: (track: Track) => string;
+    onSelectedChange: (next: Set<string>) => void;
+  }) => (
+    <div
+      data-testid="batch-bar"
+      data-titles={tracks.map((track) => track.title).join(",")}
+      data-selected-count={String(selected.size)}
+    >
+      <button
+        type="button"
+        onClick={() => onSelectedChange(new Set(tracks.map(selectionKey)))}
+      >
+        全选测试
+      </button>
+    </div>
   ),
 }));
 
@@ -90,14 +118,16 @@ vi.mock("@/components/discovery/Skeletons", () => ({
 vi.mock("@/components/common/IconButton", () => ({
   IconButton: ({
     label,
+    disabled,
     onClick,
     children,
   }: {
     label: string;
+    disabled?: boolean;
     onClick?: () => void;
     children?: ReactNode;
   }) => (
-    <button type="button" aria-label={label} onClick={onClick}>
+    <button type="button" aria-label={label} disabled={disabled} onClick={onClick}>
       {children}
     </button>
   ),
@@ -152,5 +182,35 @@ describe("每日新歌排序", () => {
     expect(batchTitles()).toBe("B 歌,A 歌");
     // 界面上的勾选态也要跟着走
     expect(screen.getByRole("button", { name: "排序方向" }).textContent).toContain("倒序");
+  });
+
+  it("支持新歌内搜索与常驻多选，筛选会同步收窄播放与勾选范围", () => {
+    render(<DailyPage />);
+
+    expect(screen.getByTestId("track-list").getAttribute("data-selectable")).toBe("yes");
+    const searchInput = screen.getByRole("searchbox", { name: "新歌内搜索" });
+    fireEvent.click(screen.getByRole("button", { name: "全选测试" }));
+    expect(screen.getByTestId("batch-bar").getAttribute("data-selected-count")).toBe("2");
+
+    fireEvent.change(searchInput, { target: { value: "专辑甲" } });
+    expect(screen.getByText("显示 1 / 2 首")).toBeTruthy();
+    expect(listTitles()).toBe("A 歌");
+    expect(batchTitles()).toBe("A 歌");
+    expect(screen.getByTestId("batch-bar").getAttribute("data-selected-count")).toBe("1");
+
+    fireEvent.click(screen.getByRole("button", { name: "播放筛选出的 1 首并替换队列" }));
+    expect(playQueue).toHaveBeenCalledWith([songs[1]], 0);
+
+    fireEvent.keyDown(searchInput, { key: "Escape" });
+    expect((searchInput as HTMLInputElement).value).toBe("");
+    expect(listTitles()).toBe("B 歌,A 歌");
+    expect(screen.getByTestId("batch-bar").getAttribute("data-selected-count")).toBe("1");
+
+    fireEvent.change(searchInput, { target: { value: "无匹配" } });
+    expect(screen.getByText(/没有匹配的歌曲/)).toBeTruthy();
+    expect((screen.getByRole("button", { name: "播放筛选出的 0 首并替换队列" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "清空搜索" }));
+    expect(screen.getByText("共 2 首歌")).toBeTruthy();
+    expect(screen.getByTestId("batch-bar").getAttribute("data-selected-count")).toBe("0");
   });
 });
