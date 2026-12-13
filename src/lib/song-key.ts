@@ -114,3 +114,35 @@ export function songKey(track: Track): string {
   const singers = splitSingers(track.singer).sort().join("/");
   return `${title}|${singers}`;
 }
+
+const versionMarkers = /\b(?:live|remix|instrumental|acoustic|demo|cover|mv)\b|现场版?|伴奏|翻唱|纯音乐|演唱会|视频/gi;
+
+function versionName(text: string): string {
+  const markers = text.match(versionMarkers) ?? [];
+  return [...new Set(markers.map((marker) => marker.toLowerCase()
+    .replace(/现场版?|演唱会/, "live").replace(/伴奏|纯音乐/, "instrumental")
+    .replace("翻唱", "cover").replace("视频", "mv")))].sort().join("+");
+}
+
+export function searchSongKey(track: Track): string {
+  return `${songKey(track)}|${versionName(`${track.title} ${track.version ?? ""}`)}`;
+}
+
+export function prioritizeExactSongs(tracks: Track[], query: string): Track[] {
+  const requested = versionName(query);
+  const needle = normText(query.replace(versionMarkers, ""));
+  if (!needle) return tracks;
+  const exact: Track[] = [];
+  const alternate: Track[] = [];
+  const remaining: Track[] = [];
+  for (const track of tracks) {
+    const title = normText(track.title.replace(versionMarkers, ""));
+    const singer = normText(track.singer);
+    if (title && (title === needle || title + singer === needle || singer + title === needle)) {
+      const version = versionName(`${track.title} ${track.version ?? ""}`);
+      if (requested === version) exact.push(track);
+      else alternate.push(track);
+    } else remaining.push(track);
+  }
+  return [...exact, ...alternate, ...remaining];
+}

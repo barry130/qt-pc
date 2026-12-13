@@ -159,6 +159,21 @@ export async function setScanMinSize(bytes: number): Promise<void> {
   );
 }
 
+export async function recentLocalTracks(): Promise<Track[]> {
+  return invoke("recent_local_tracks");
+}
+
+export interface LocalAudioInfo {
+  sampleRate: number | null;
+  bitDepth: number | null;
+  channels: number | null;
+  bitrate: number | null;
+}
+
+export async function currentLocalAudioInfo(id: string): Promise<LocalAudioInfo> {
+  return invoke("current_local_audio_info", { id });
+}
+
 export async function getLocalTracks(): Promise<Track[]> {
   return invoke("get_local_tracks");
 }
@@ -575,8 +590,8 @@ export async function checkFavoriteFlags(tracks: Track[]): Promise<boolean[]> {
   return invoke("check_favorite_flags", { tracks });
 }
 
-export async function listHistory(limit?: number): Promise<HistoryItem[]> {
-  return invoke("list_history", { limit: limit ?? 0 });
+export async function listHistory(limit?: number, offset?: number): Promise<HistoryItem[]> {
+  return invoke("list_history", { limit: limit ?? 0, ...(offset !== undefined && { offset }) });
 }
 
 export async function clearHistory(): Promise<void> {
@@ -1305,6 +1320,17 @@ export async function parsePlaylistJson(
 }
 
 /** 打开系统「选择文件夹」对话框；用户取消返回 null */
+export async function relinkMissingFile(from: string, to: string, allowLegacy = false): Promise<boolean> {
+  return invoke("relink_missing_file", { from, to, allowLegacy });
+}
+
+export async function pickLocalAudio(multiple = true, cue = false): Promise<string[]> {
+  const result = await invoke<string | string[] | null>("plugin:dialog|open", {
+    options: { multiple, title: cue ? "重新定位到原 CUE 分轨文件" : multiple ? "添加本地音乐" : "重新定位到原音频文件", filters: [{ name: cue ? "CUE" : "音频", extensions: cue ? ["cue"] : ["mp3", "flac", "wav", "ogg", "oga", "m4a", "aac", "aiff", "aif", "caf", "mka", "mp1", "mp2", ...(multiple ? ["cue"] : [])] }] },
+  });
+  return Array.isArray(result) ? result : result ? [result] : [];
+}
+
 export async function pickDirectory(title = "选择文件夹"): Promise<string | null> {
   const result = await invoke<string | string[] | null>("plugin:dialog|open", {
     options: { directory: true, multiple: false, title },

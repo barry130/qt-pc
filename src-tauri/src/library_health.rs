@@ -270,6 +270,7 @@ mod tests {
             album: "专辑".to_string(),
             duration_ms,
             file_size: 1024,
+            content_hash: None,
             mtime: 1,
             format: "flac".to_string(),
             embedded_lyric: None,

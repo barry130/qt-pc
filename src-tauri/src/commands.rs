@@ -1284,6 +1284,10 @@ fn default_appearance() -> serde_json::Value {
         "mode": "system",
         "skinId": "default",
         "customColor": "#6366f1",
+        "cardStyle": "outlined",
+        "accentStyle": "skin",
+        "coverRadius": "soft",
+        "wallpaperOpacity": "medium",
         "followCoverColor": false,
         "reduceMotion": false,
         "fontScale": 1.0,
@@ -2326,6 +2330,40 @@ pub async fn cmd_get_local_tracks(state: State<'_, AppState>) -> Result<Vec<Trac
         .map_err(|e| format!("读取本地曲目失败: {e}"))?
 }
 
+#[tauri::command(rename = "recent_local_tracks")]
+pub async fn cmd_recent_local_tracks(state: State<'_, AppState>) -> Result<Vec<Track>, String> {
+    let Some(db) = state.db.clone() else {
+        return Ok(Vec::new());
+    };
+    tauri::async_runtime::spawn_blocking(move || db.with(crate::db::store::local::recent_local_tracks))
+        .await
+        .map_err(|error| format!("读取最近添加失败: {error}"))?
+}
+
+#[tauri::command(rename = "current_local_audio_info")]
+pub async fn cmd_current_local_audio_info(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<serde_json::Value, String> {
+    use lofty::file::AudioFile;
+    let track = state.engine.snapshot().track
+        .filter(|track| track.platform.is_local() && track.id == id)
+        .ok_or("当前曲目已改变")?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = crate::cue::strip_cue_suffix(&track.id);
+        let audio = lofty::probe::Probe::open(path)
+            .and_then(|probe| probe.read())
+            .map_err(|error| format!("读取音频参数失败: {error}"))?;
+        let properties = audio.properties();
+        Ok(serde_json::json!({
+            "sampleRate": properties.sample_rate(),
+            "bitDepth": properties.bit_depth(),
+            "channels": properties.channels(),
+            "bitrate": properties.audio_bitrate(),
+        }))
+    }).await.map_err(|error| format!("读取音频参数失败: {error}"))?
+}
+
 /// 读本地曲目的文件大小 / 修改时间（供按大小、修改时间排序）。
 #[tauri::command(rename = "get_local_track_files")]
 pub async fn cmd_get_local_track_files(
@@ -2337,6 +2375,34 @@ pub async fn cmd_get_local_track_files(
     tauri::async_runtime::spawn_blocking(move || db.with(crate::db::store::query_local_track_files))
         .await
         .map_err(|e| format!("读取本地曲目文件属性失败: {e}"))?
+}
+
+#[tauri::command(rename = "relink_missing_file")]
+pub async fn cmd_relink_missing_file(
+    state: State<'_, AppState>,
+    from: String,
+    to: String,
+    allow_legacy: Option<bool>,
+) -> Result<bool, String> {
+    let db = state.db.clone().ok_or("曲库不可用")?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = std::path::Path::new(&to);
+        let physical = crate::cue::strip_cue_suffix(&from);
+        let original = std::path::Path::new(physical);
+        let cue = physical != from;
+        if !path.is_absolute() || !path.is_file() || cue != crate::cue::is_cue_file(path)
+            || (!cue && !crate::local::is_audio_file(path)) {
+            return Err("请选择对应的原音频或 CUE 文件".to_string());
+        }
+        if original.try_exists().map_err(|error| format!("无法检查原文件: {error}"))? {
+            return Err("原音频仍存在，请重新扫描".to_string());
+        }
+        let (mut rows, _) = crate::local::scan_files(&[to]);
+        let extension = original.extension().and_then(|value| value.to_str()).unwrap_or_default();
+        rows.retain(|row| row.format.eq_ignore_ascii_case(extension));
+        db.with(|conn| crate::db::store::local::relink_missing_file(conn, &from, &rows, allow_legacy.unwrap_or(false)))?
+            .ok_or_else(|| "目标已入库、音频指纹或分轨信息不匹配，未修改曲库".to_string())
+    }).await.map_err(|error| format!("重新定位失败: {error}"))?
 }
 
 /// 读缺失的本地曲目（扫描后文件已不在的记录），供本地曲库「体检」用。
@@ -2513,10 +2579,11 @@ pub async fn cmd_open_local_paths(
     if let (Some(db), false) = (state.db.clone(), rows.is_empty()) {
         // 入库失败不该让「拖进去播不了」——用户要的动作是播放，入库只是附带
         let result = tauri::async_runtime::spawn_blocking(move || {
+            let lyrics = crate::library_scan::collect_local_lyrics(&rows, &mut crate::local::ScanLyrics::default());
             db.with(|conn| {
                 crate::db::store::upsert_local_tracks(conn, &rows)?;
                 crate::db::store::reconcile_local_cue_tracks(conn, &rows)?;
-                let written = crate::library_scan::persist_local_lyrics(conn, &rows);
+                let written = crate::library_scan::persist_local_lyrics(conn, &lyrics);
                 if written > 0 {
                     log::info!("[local] 外部打开：本地歌词入库 {written} 条");
                 }
@@ -3211,11 +3278,15 @@ pub async fn cmd_check_favorite_flags(
 pub async fn cmd_list_history(
     state: State<'_, AppState>,
     limit: u32,
+    offset: Option<u32>,
 ) -> Result<Vec<HistoryItem>, String> {
     let Some(db) = state.db.clone() else {
         return Ok(Vec::new());
     };
-    tauri::async_runtime::spawn_blocking(move || db.play_history(limit))
+    tauri::async_runtime::spawn_blocking(move || match offset {
+        Some(start) => db.with(|conn| crate::db::store::play_history_page(conn, limit, start)),
+        None => db.play_history(limit),
+    })
         .await
         .map_err(|e| format!("读取播放历史失败: {e}"))?
 }

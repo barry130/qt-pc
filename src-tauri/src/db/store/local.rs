@@ -34,6 +34,7 @@ pub struct LocalTrackRow {
     pub album: String,
     pub duration_ms: i64,
     pub file_size: i64,
+    pub content_hash: Option<String>,
     /// epoch 秒
     pub mtime: i64,
     /// 小写扩展名，如 "mp3"
@@ -75,13 +76,13 @@ pub fn upsert_local_tracks(
                 params![now, format!("local:{}", r.path)],
             )?;
         }
-        tx.execute(
+        tx.prepare_cached(
             "INSERT INTO tracks (id, platform, title, singer, album, pic_url, duration_ms,
                                  music_id, local_path, file_size, format, mtime, missing,
                                  created_at, updated_at, start_ms, end_ms, cue_path,
-                                 track_gain_db, track_peak, album_gain_db, genre, year, bpm)
+                                 track_gain_db, track_peak, album_gain_db, genre, year, bpm, content_hash)
              VALUES (?1, 'local', ?2, ?3, ?4, NULL, ?5, NULL, ?6, ?7, ?8, ?9, 0, ?10, ?10, ?11, ?12, ?13,
-                     ?14, ?15, ?16, ?17, ?18, ?19)
+                     ?14, ?15, ?16, ?17, ?18, ?19, ?20)
              ON CONFLICT(id) DO UPDATE SET
                title       = excluded.title,
                singer      = excluded.singer,
@@ -89,6 +90,7 @@ pub fn upsert_local_tracks(
                duration_ms = excluded.duration_ms,
                local_path  = excluded.local_path,
                file_size   = excluded.file_size,
+               content_hash = COALESCE(excluded.content_hash, CASE WHEN tracks.mtime = excluded.mtime AND tracks.file_size = excluded.file_size THEN tracks.content_hash END),
                format      = excluded.format,
                mtime       = excluded.mtime,
                start_ms    = excluded.start_ms,
@@ -105,6 +107,7 @@ pub fn upsert_local_tracks(
                bpm         = excluded.bpm,
                missing     = 0,
                updated_at  = excluded.updated_at",
+        )?.execute(
             params![
                 format!("local:{}", r.id),
                 r.title,
@@ -126,6 +129,7 @@ pub fn upsert_local_tracks(
                 r.year,
                 // bpm 列 NOT NULL，未知统一落 0（见 V24 注释）
                 r.bpm.unwrap_or(0),
+                r.content_hash,
             ],
         )?;
     }
@@ -198,6 +202,7 @@ pub fn mark_missing_local_tracks(
     conn: &Connection,
     dirs: &[String],
     present: &HashSet<String>,
+    skipped: &[String],
 ) -> Result<usize, rusqlite::Error> {
     let now = now_ms();
     let mut stmt = conn.prepare(
@@ -216,6 +221,10 @@ pub fn mark_missing_local_tracks(
         .into_iter()
         .filter(|(id, path, cue)| {
             !present.contains(&strip_local_prefix(id))
+                && !under_any_dir(path, skipped)
+                && !cue
+                    .as_ref()
+                    .is_some_and(|sheet| under_any_dir(sheet, skipped))
                 && (under_any_dir(path, dirs)
                     || cue.as_ref().is_some_and(|p| under_any_dir(p, dirs)))
         })
@@ -235,12 +244,23 @@ pub fn mark_missing_local_tracks(
 
 /// 读库内本地曲目（不扫磁盘）；`missing = 1` 的记录不返回。
 pub fn query_local_tracks(conn: &Connection) -> Result<Vec<Track>, rusqlite::Error> {
-    let mut stmt = conn.prepare(
+    ordered_local_tracks(conn, "title COLLATE NOCASE, singer COLLATE NOCASE")
+}
+
+pub fn recent_local_tracks(conn: &Connection) -> Result<Vec<Track>, rusqlite::Error> {
+    ordered_local_tracks(conn, "created_at DESC, rowid DESC LIMIT 8")
+}
+
+fn ordered_local_tracks(
+    conn: &Connection,
+    order: &'static str,
+) -> Result<Vec<Track>, rusqlite::Error> {
+    let mut stmt = conn.prepare(&format!(
         "SELECT id, title, singer, album, duration_ms, music_id, start_ms, end_ms, recording_version, isrc, duration_reliable
          FROM tracks
          WHERE platform = 'local' AND missing = 0
-         ORDER BY title COLLATE NOCASE, singer COLLATE NOCASE",
-    )?;
+         ORDER BY {order}"
+    ))?;
     let mut rows = stmt.query([])?;
     let mut out = Vec::new();
     while let Some(row) = rows.next()? {
@@ -253,7 +273,8 @@ pub fn query_local_tracks(conn: &Connection) -> Result<Vec<Track>, rusqlite::Err
             album: row.get(3)?,
             pic_url: String::new(),
             duration: row.get::<_, Option<i64>>(4)?.unwrap_or(0) as f64 / 1000.0,
-            recording: recording_from_row(row)?, music_id: row.get(5)?,
+            recording: recording_from_row(row)?,
+            music_id: row.get(5)?,
             start_ms: row
                 .get::<_, Option<i64>>(6)?
                 .and_then(|v| u64::try_from(v).ok()),
@@ -324,7 +345,8 @@ pub fn query_missing_local_tracks(conn: &Connection) -> Result<Vec<Track>, rusql
             album: row.get(3)?,
             pic_url: String::new(),
             duration: row.get::<_, Option<i64>>(4)?.unwrap_or(0) as f64 / 1000.0,
-            recording: recording_from_row(row)?, music_id: row.get(5)?,
+            recording: recording_from_row(row)?,
+            music_id: row.get(5)?,
             start_ms: row
                 .get::<_, Option<i64>>(6)?
                 .and_then(|v| u64::try_from(v).ok()),
@@ -430,28 +452,125 @@ pub fn relocate_local_track(
     from: &str,
     to: &str,
 ) -> Result<usize, rusqlite::Error> {
-    let old_id = format!("local:{from}");
-    let new_id = format!("local:{to}");
-    if old_id == new_id {
+    if from == to {
         return Ok(0);
     }
     let tx = conn.unchecked_transaction()?;
     tx.execute_batch("PRAGMA defer_foreign_keys = ON;")?;
+    let moved = move_local_row(&tx, &format!("local:{from}"), &format!("local:{to}"), to)?;
+    if moved > 0 {
+        tx.commit()?;
+    }
+    Ok(moved)
+}
+
+fn move_local_row(
+    tx: &Connection,
+    old_id: &str,
+    new_id: &str,
+    path: &str,
+) -> rusqlite::Result<usize> {
     for table in TRACK_ID_CHILDREN {
         tx.execute(
             &format!("UPDATE {table} SET track_id = ?1 WHERE track_id = ?2"),
             params![new_id, old_id],
         )?;
     }
-    let moved = tx.execute(
+    tx.execute(
         "UPDATE tracks SET id = ?1, local_path = ?2, missing = 0
          WHERE platform = 'local' AND id = ?3",
-        params![new_id, to, old_id],
-    )?;
-    if moved > 0 {
-        tx.commit()?;
+        params![new_id, path, old_id],
+    )
+}
+
+pub fn relink_missing_file(
+    conn: &Connection,
+    from: &str,
+    candidates: &[LocalTrackRow],
+    allow_legacy: bool,
+) -> rusqlite::Result<Option<bool>> {
+    let old_path = crate::cue::strip_cue_suffix(from);
+    let suffix = &from[old_path.len()..];
+    let Some(target) = candidates
+        .iter()
+        .find(|row| row.id.strip_prefix(&row.path) == Some(suffix))
+    else {
+        return Ok(None);
+    };
+    if target.file_size <= 0 || target.content_hash.is_none() || target.path == old_path {
+        return Ok(None);
     }
-    Ok(moved)
+    let tx = conn.unchecked_transaction()?;
+    tx.execute_batch("PRAGMA defer_foreign_keys = ON;")?;
+    let occupied: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM tracks WHERE platform='local' AND local_path=?1)",
+        [&target.path],
+        |row| row.get(0),
+    )?;
+    if occupied {
+        return Ok(None);
+    }
+    let mut statement = tx.prepare(
+        "SELECT id, missing, file_size, content_hash, start_ms, end_ms FROM tracks
+         WHERE platform='local' AND local_path=?1 AND (cue_path IS NULL)=?2",
+    )?;
+    let mut rows = statement.query(params![old_path, suffix.is_empty()])?;
+    let mut changes = Vec::new();
+    let mut legacy = false;
+    while let Some(row) = rows.next()? {
+        let old_id: String = row.get(0)?;
+        let Some(segment) = old_id
+            .strip_prefix("local:")
+            .and_then(|id| id.strip_prefix(old_path))
+        else {
+            return Ok(None);
+        };
+        let Some(next) = candidates.iter().find(|item| {
+            item.path == target.path && item.id.strip_prefix(&item.path) == Some(segment)
+        }) else {
+            return Ok(None);
+        };
+        let hash: Option<String> = row.get(3)?;
+        if !row.get::<_, bool>(1)?
+            || row.get::<_, Option<i64>>(2)? != Some(next.file_size)
+            || hash.is_some() && hash != next.content_hash
+            || row.get::<_, Option<i64>>(4)? != next.start_ms.map(|time| time as i64)
+            || row.get::<_, Option<i64>>(5)? != next.end_ms.map(|time| time as i64)
+        {
+            return Ok(None);
+        }
+        legacy |= hash.is_none();
+        changes.push((old_id, next));
+    }
+    drop(rows);
+    drop(statement);
+    if !changes
+        .iter()
+        .any(|(old_id, _)| old_id.strip_prefix("local:") == Some(from))
+    {
+        return Ok(None);
+    }
+    if legacy && !allow_legacy {
+        return Ok(Some(false));
+    }
+    for (old_id, next) in changes {
+        let new_id = format!("local:{}", next.id);
+        if move_local_row(&tx, &old_id, &new_id, &next.path)? != 1 {
+            return Ok(None);
+        }
+        tx.execute(
+            "UPDATE tracks SET cue_path=?1, content_hash=?2, mtime=?3, updated_at=?4 WHERE id=?5",
+            params![
+                next.cue_path,
+                next.content_hash,
+                next.mtime,
+                now_ms(),
+                new_id
+            ],
+        )?;
+    }
+    tx.commit()?;
+    Ok(Some(true))
 }
 
 /// 扫描目录清单（scan_dirs 表，§13.1「读取启用目录」）。
@@ -560,7 +679,8 @@ pub fn local_candidates_by_meta(
             album: row.get(3)?,
             pic_url: String::new(),
             duration: row.get::<_, Option<i64>>(4)?.unwrap_or(0) as f64 / 1000.0,
-            recording: recording_from_row(row)?, music_id: row.get(5)?,
+            recording: recording_from_row(row)?,
+            music_id: row.get(5)?,
             start_ms: row
                 .get::<_, Option<i64>>(6)?
                 .and_then(|v| u64::try_from(v).ok()),
@@ -589,6 +709,7 @@ mod tests {
             album: "专辑".to_string(),
             duration_ms: 200_000,
             file_size: 1024,
+            content_hash: None,
             mtime: 1,
             format: "flac".to_string(),
             embedded_lyric: None,
@@ -682,7 +803,11 @@ mod tests {
         );
         // local_path 列存的是纯路径，不带 local: 前缀
         assert_eq!(
-            count(&conn, "SELECT COUNT(*) FROM tracks WHERE local_path = ?1", new),
+            count(
+                &conn,
+                "SELECT COUNT(*) FROM tracks WHERE local_path = ?1",
+                new
+            ),
             1
         );
         assert_eq!(
@@ -712,6 +837,51 @@ mod tests {
 
         // 幂等：已经从老路径挪走的记录不会再把子表拽回去
         assert_eq!(relocate_local_track(&conn, old, new).unwrap(), 0);
+    }
+
+    #[test]
+    fn missing_scan_preserves_only_unreadable_subtrees() {
+        let conn = new_conn();
+        let offline = "D:/music/album/song.flac";
+        let removed = "D:/music/album2/song.flac";
+        upsert_local_tracks(&conn, &[row(offline, "offline"), row(removed, "removed")]).unwrap();
+        let count = mark_missing_local_tracks(
+            &conn,
+            &["D:/music".into()],
+            &HashSet::new(),
+            &[r"D:\Music\Album".into()],
+        )
+        .unwrap();
+        assert_eq!(count, 1);
+        assert_eq!(query_local_tracks(&conn).unwrap()[0].id, offline);
+        assert_eq!(query_missing_local_tracks(&conn).unwrap()[0].id, removed);
+    }
+
+    #[test]
+    fn recent_and_relink_respect_missing_tracks_and_existing_destinations() {
+        let conn = new_conn();
+        let old = "D:/music/one.flac";
+        let next = "D:/music/two.flac";
+        let moved = "E:/music/one.flac";
+        let mut first = row(old, "one");
+        first.file_size = 1234;
+        upsert_local_tracks(&conn, &[first, row(next, "two")]).unwrap();
+        assert_eq!(recent_local_tracks(&conn).unwrap()[0].id, next);
+        let relink = |path, size, confirmed| {
+            let mut target = row(path, "one");
+            target.file_size = size;
+            target.content_hash = Some("fingerprint".into());
+            relink_missing_file(&conn, old, &[target], confirmed).unwrap()
+        };
+        assert_eq!(relink(moved, 1234, true), None);
+        conn.execute("UPDATE tracks SET missing = 1 WHERE title = 'one'", [])
+            .unwrap();
+        assert_eq!(recent_local_tracks(&conn).unwrap().len(), 1);
+        assert_eq!(relink(next, 1234, true), None);
+        assert_eq!(relink(moved, 123, true), None);
+        assert_eq!(relink(moved, 1234, false), Some(false));
+        assert_eq!(relink(moved, 1234, true), Some(true));
+        assert_eq!(recent_local_tracks(&conn).unwrap()[1].id, moved);
     }
 
     #[test]

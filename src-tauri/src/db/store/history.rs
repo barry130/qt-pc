@@ -92,6 +92,14 @@ pub(crate) fn list_play_history(
     conn: &Connection,
     limit: u32,
 ) -> Result<Vec<HistoryItem>, rusqlite::Error> {
+    play_history_page(conn, limit, 0)
+}
+
+pub(crate) fn play_history_page(
+    conn: &Connection,
+    limit: u32,
+    offset: u32,
+) -> Result<Vec<HistoryItem>, rusqlite::Error> {
     let limit = if limit == 0 { 100 } else { limit };
     let mut stmt = conn.prepare(
         "SELECT h.played_at, t.id, t.platform, t.title, t.singer, t.album,
@@ -100,9 +108,9 @@ pub(crate) fn list_play_history(
            JOIN tracks t ON t.id = h.track_id
           WHERE t.missing = 0
           ORDER BY h.played_at DESC, h.rowid DESC
-          LIMIT ?1",
+          LIMIT ?1 OFFSET ?2",
     )?;
-    let mut rows = stmt.query(params![limit])?;
+    let mut rows = stmt.query(params![limit, offset])?;
     let mut out = Vec::new();
     while let Some(row) = rows.next()? {
         let db_id: String = row.get(1)?;

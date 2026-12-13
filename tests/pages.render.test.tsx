@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from "vitest";
-import { render } from "@testing-library/react";
+import { fireEvent, render } from "@testing-library/react";
 
 // jsdom 下无 Tauri internals，mock 掉 IPC 与事件入口。
 // 列表类命令返回空数组，模拟「库里还没数据」的首次启动状态。
@@ -73,6 +73,38 @@ describe("页面渲染冒烟", () => {
     // 统计格与常用入口是登录与否都在的
     expect(container.textContent).toContain("本地歌曲");
     expect(container.textContent).toContain("我的收藏");
+  });
+
+  it("最近播放翻页越过两百首，忽略重复的边界歌曲", async () => {
+    const { HistoryPage } = await import("@/components/mine/HistoryPage");
+    const ipc = await import("@/services/ipc");
+    const rows = Array.from({ length: 201 }, (_, index) => ({
+      track: { platform: "qq", id: String(index), title: `历史曲目${index}`, singer: "歌手", album: "", picUrl: "", duration: 200 },
+      playedAt: Date.now() - index,
+    }));
+    const history = vi.spyOn(ipc, "listHistory").mockResolvedValueOnce(rows).mockResolvedValueOnce(rows.slice(199));
+    try {
+      const view = render(<HistoryPage />);
+      fireEvent.click(await view.findByText("加载更早记录"));
+      const playButton = await view.findByLabelText("替换队列并播放 201 首");
+      expect(playButton.getAttribute("title")).toBe("替换队列并播放 201 首");
+      expect(history).toHaveBeenLastCalledWith(201, 200);
+      expect(view.queryByText("加载更早记录")).toBeNull();
+
+      const daySelect = view.getByLabelText("播放日期");
+      fireEvent.mouseDown(daySelect, { button: 0 });
+      const menu = document.querySelector("[data-qt-select-menu]");
+      expect(menu).toBeTruthy();
+      expect(menu?.classList.contains("qt-dropdown-scroll")).toBe(true);
+      fireEvent.keyDown(daySelect, { key: "Escape" });
+
+      const periodSelect = view.getByLabelText("播放时段");
+      fireEvent.change(periodSelect, { target: { value: "0" } });
+      const resetButton = await view.findByLabelText("重置筛选条件");
+      fireEvent.click(resetButton);
+      expect((periodSelect as HTMLSelectElement).value).toBe("");
+      expect(view.queryByLabelText("重置筛选条件")).toBeNull();
+    } finally { history.mockRestore(); }
   });
 
   it("最近播放页：空态提示", async () => {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Track } from "@/types";
-import { normText, songKey } from "@/lib/song-key";
+import { normText, songKey, prioritizeExactSongs, searchSongKey } from "@/lib/song-key";
 
 /**
  * 跨源判重键（`songKey`）与归一化口径。
@@ -24,6 +24,18 @@ function track(id: string, title: string, singer: string, extra: Partial<Track> 
     ...extra,
   };
 }
+
+it("聚合搜索区分版本，歌手名放在前后都优先完整匹配", () => {
+  const studio = track("studio", "晴天", "周杰伦");
+  const live = track("live", "晴天 (Live)", "周杰伦");
+  const backing = track("backing", "晴天（伴奏）", "周杰伦");
+  const items = [track("other", "晴天", "其他歌手"), backing, live, studio];
+  expect(new Set(items.map(searchSongKey)).size).toBe(4);
+  expect(prioritizeExactSongs(items, "周杰伦 晴天")[0]).toBe(studio);
+  expect(prioritizeExactSongs(items, "晴天 周杰伦")[0]).toBe(studio);
+  expect(prioritizeExactSongs(items, "晴天 live 周杰伦")[0]).toBe(live);
+  expect(prioritizeExactSongs(items, "周杰伦 晴天伴奏")[0]).toBe(backing);
+});
 
 // ---------- normText ----------
 

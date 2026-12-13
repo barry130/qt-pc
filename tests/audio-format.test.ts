@@ -8,7 +8,14 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { LOSSLESS_FORMATS, isLosslessAudioFormat } from "@/lib/audio-format";
+import { LOSSLESS_FORMATS, isLosslessAudioFormat, playbackFormat } from "@/lib/audio-format";
+
+it("播放详情和播放条共用本地格式，在线 ID 不当成扩展名", () => {
+  const track = { id: "F:/Music/live.flac#cue:12", platform: "local" };
+  expect(playbackFormat(track)).toBe("FLAC");
+  expect(playbackFormat({ ...track, format: " wav " })).toBe("WAV");
+  expect(playbackFormat({ ...track, platform: "qq" })).toBeUndefined();
+});
 
 describe("isLosslessAudioFormat", () => {
   it("识别按无损口径展示的格式", () => {

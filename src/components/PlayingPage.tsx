@@ -27,6 +27,7 @@ import {
   ZoomOut,
 } from "lucide-react";
 import type { Lyric, Track } from "@/types";
+import { playbackFormat } from "@/lib/audio-format";
 import { usePlayerStore } from "@/stores/player";
 import { usePlayingStyleStore, type PlayingStyle } from "@/stores/playingStyle";
 import { isAdmin, useAuthStore } from "@/stores/auth";
@@ -76,6 +77,8 @@ import { useRadioStore } from "@/stores/radio";
 import { FmControls } from "@/components/player/FmControls";
 import { useT } from "@/lib/i18n";
 import * as ipc from "@/services/ipc";
+import { useMusicSourceStore } from "@/stores/musicSource";
+import { useSourceLabelFn } from "@/stores/sourceRegistry";
 
 /**
  * 播放页：经典唱片 / 歌词律动 / 专辑画廊 / 纯净歌词，背景独立选择。
@@ -680,6 +683,7 @@ export function PlayingPage(props: { fm?: boolean } = {}): React.JSX.Element {
               {fm && track ? <FmControls track={track} /> : null}
               <LyricSearchButton
                 track={track}
+                currentLines={lines}
                 cross={cross}
                 open={searchOpen}
                 onOpenChange={setSearchOpen}
@@ -978,16 +982,49 @@ function FmHeaderActions(): React.JSX.Element {
   );
 }
 
+function AudioDetails({ track, source }: { track: Track; source: string }) {
+  const device = usePlayerStore((store) => store.state?.outputDevice);
+  const browsing = useMusicSourceStore((store) => store.activeSourceId);
+  const label = useSourceLabelFn();
+  const [info, setInfo] = useState<ipc.LocalAudioInfo | null>(null);
+  const [effects, setEffects] = useState<Awaited<ReturnType<typeof ipc.getFxState>> | null>(null);
+  const [error, setError] = useState(false);
+  useEffect(() => {
+    let current = true;
+    void ipc.getFxState().then((result) => { if (current) setEffects(result); }).catch(() => undefined);
+    if (track.platform === "local") void ipc.currentLocalAudioInfo(track.id).then((result) => {
+      if (current) setInfo(result);
+    }).catch(() => { if (current) setError(true); });
+    return () => { current = false; };
+  }, [track.platform, track.id]);
+  const parameters = [playbackFormat(track), info?.sampleRate && `${info.sampleRate / 1000} kHz`, info?.bitDepth && `${info.bitDepth} bit`, info?.channels && `${info.channels} 声道`, info?.bitrate && `${info.bitrate} kbps`].filter(Boolean);
+  const sourceName = (platform: string) => platform === "local" ? "本地" : label(platform);
+  return <div className="mt-2 space-y-1 break-words rounded-lg bg-foreground/5 p-2 text-xs text-muted-foreground">
+    <p>浏览音源 {sourceName(browsing)} · 播放音源 {sourceName(source)} · 输出 {device || "系统默认设备"}</p>
+    {parameters.length > 0 && <p>{parameters.join(" · ")}</p>}
+    {error && <p>未能读取文件音频参数</p>}
+    {effects && <p>响度归一化{effects.loudnorm ? "已开启" : "已关闭"} · 回放增益{effects.replayGain === "track" ? "按曲目" : effects.replayGain === "album" ? "按专辑" : "已关闭"}</p>}
+    {track.platform === "local" && <p className="break-all select-text">{track.id}</p>}
+  </div>;
+}
+
 function TrackInfo(props: { track: Track | null; cross?: CrossSourceHit | null; compact?: boolean; eyebrow?: string }): React.JSX.Element {
   const { track } = props;
+  const navigate = useNavigate();
+  const [details, setDetails] = useState(false);
+  const open = (name: string, kind: "artist" | "album") => {
+    if (!track || !name) return;
+    if (track.platform === "local") void navigate({ to: "/library", search: { q: name } });
+    else void navigate({ to: kind === "artist" ? "/artist/$platform/$id" : "/album/$platform/$id", params: { platform: track.platform, id: encodeURIComponent(name) } });
+  };
   // 本次实际播出来的码率（不是「请求了什么」）。测不出来就是 null，此时不渲染这段，
   // 与播放条保持同一口径：宁可空着，也不写 0 kbps 冒充「码率极低」。
   const bitrateKbps = usePlayerStore((s) => s.state?.bitrateKbps ?? null);
   return (
     <div className="min-w-0 flex-1 basis-56">
       {props.eyebrow ? <p className="mb-1 truncate text-2xs font-medium tracking-wider text-muted-foreground/80">{props.eyebrow}</p> : null}
-      <div className="flex min-w-0 items-center gap-x-2">
-        <span className={cn("min-w-0 truncate tracking-tight", props.compact ? "text-base font-semibold" : "text-2xl font-semibold")}>
+      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+        <span title={track?.title} className={cn("min-w-0 basis-full truncate tracking-tight", props.compact ? "text-base font-semibold" : "text-2xl font-semibold")}>
           {track ? track.title : "未在播放"}
         </span>
         {track && <SourceTag platform={props.cross?.target ?? track.platform} />}
@@ -997,16 +1034,18 @@ function TrackInfo(props: { track: Track | null; cross?: CrossSourceHit | null; 
           </span>
         )}
         {track && <SongStyleBadge track={track} interactive />}
+        {track && <button type="button" className="text-xs text-muted-foreground hover:text-foreground" aria-expanded={details} onClick={() => setDetails(!details)}>音频详情</button>}
       </div>
+      {track && details && <AudioDetails key={`${track.platform}:${track.id}`} track={track} source={props.cross?.target ?? track.platform} />}
       {track ? (
         // 歌手在前（音乐 App 惯例），专辑可选展示，用「·」分隔替代全角空格；
         // 两段都可收缩截断，长专辑名不再把歌手名挤出视野
         <div className={cn("mt-1.5 flex min-w-0 items-center gap-x-2 text-muted-foreground/90", props.compact ? "text-xs" : "text-sm")}>
-          <span className="min-w-0 truncate">{track.singer}</span>
+          {track.singer && <button className="min-w-0 truncate hover:underline" title={track.singer} onClick={() => open(track.singer, "artist")}>{track.singer}</button>}
           {track.album && (
             <>
               <span className="shrink-0 text-muted-foreground/50">·</span>
-              <span className="min-w-0 truncate">{track.album}</span>
+              <button className="min-w-0 truncate hover:underline" title={track.album} onClick={() => open(track.album, "album")}>{track.album}</button>
             </>
           )}
         </div>

@@ -441,6 +441,10 @@ fn history_limit_and_untracked_local_track() {
     }
     assert_eq!(list_play_history(&conn, 2).expect("limit 2").len(), 2);
     assert_eq!(list_play_history(&conn, 0).expect("default limit").len(), 5);
+    let older = play_history_page(&conn, 3, 2).unwrap();
+    assert_eq!(older.len(), 3);
+    assert_eq!(older[0].track.id, "3002");
+    assert!(play_history_page(&conn, 3, 5).unwrap().is_empty());
 
     // 本地曲目若未被扫描入库（tracks 无行、外键指向不存在），记历史应静默跳过
     let local = Track {

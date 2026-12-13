@@ -48,8 +48,25 @@ pub struct ScanProgress {
 /// 写库后才向用户报告另一个目录不存在。
 pub fn validate_dirs(dirs: &[String]) -> Result<(), String> {
     for dir in dirs {
-        if !Path::new(dir).exists() {
-            return Err(format!("目录不存在: {dir}"));
+        let path = Path::new(dir);
+        if let Err(error) = std::fs::read_dir(path) {
+            let reason = if error.kind() == std::io::ErrorKind::PermissionDenied {
+                "没有读取权限"
+            } else if dir.starts_with(r"\\") || dir.starts_with("//") {
+                "网络目录不可达"
+            } else if cfg!(windows)
+                && path
+                    .ancestors()
+                    .find(|parent| parent.parent().is_none())
+                    .is_some_and(|root| root.has_root() && !root.exists())
+            {
+                "磁盘离线，请重新连接"
+            } else if error.kind() == std::io::ErrorKind::NotFound {
+                "目录不存在"
+            } else {
+                "无法读取目录"
+            };
+            return Err(format!("{reason}: {dir} ({error})"));
         }
     }
     Ok(())
@@ -68,7 +85,7 @@ pub fn scan_and_persist(
     validate_dirs(&request.dirs)?;
 
     let mut last_emit: Option<Instant> = None;
-    let rows = local::scan_dirs_with_progress(
+    let (rows, skipped) = local::scan_with_coverage(
         &request.dirs,
         request.filter(),
         |visited, found, current| {
@@ -84,26 +101,47 @@ pub fn scan_and_persist(
     );
     let present = rows.iter().map(|row| row.id.clone()).collect();
 
+    let mut index = local::ScanLyrics::default();
+    let mut written = 0;
     for chunk in rows.chunks(UPSERT_CHUNK) {
-        if let Err(err) = db.with(|conn| crate::db::store::upsert_local_tracks(conn, chunk)) {
+        let lyrics = collect_local_lyrics(chunk, &mut index);
+        if let Err(err) = db.with(|conn| {
+            crate::db::store::upsert_local_tracks(conn, chunk)?;
+            written += persist_local_lyrics(conn, &lyrics);
+            Ok::<(), rusqlite::Error>(())
+        }) {
             log::error!("[local] 分段入库失败（段含 {} 条）: {err}", chunk.len());
             return Err(err);
         }
     }
 
+    validate_dirs(&request.dirs)?;
     db.with(|conn| {
         crate::db::store::reconcile_local_cue_tracks(conn, &rows)?;
         crate::db::store::touch_scan_dirs(conn, &request.dirs)?;
-        let missing = crate::db::store::mark_missing_local_tracks(conn, &request.dirs, &present)?;
+        let missing =
+            crate::db::store::mark_missing_local_tracks(conn, &request.dirs, &present, &skipped)?;
         if missing > 0 {
             log::info!("[local] 标记缺失曲目 {missing} 条");
         }
-        let lyrics = persist_local_lyrics(conn, &rows);
-        if lyrics > 0 {
-            log::info!("[local] 本地歌词入库 {lyrics} 条");
+        if written > 0 {
+            log::info!("[local] 本地歌词入库 {written} 条");
         }
         crate::db::store::query_local_tracks(conn)
     })
+}
+
+pub(crate) fn collect_local_lyrics<'rows>(
+    rows: &'rows [crate::db::store::LocalTrackRow],
+    index: &mut local::ScanLyrics,
+) -> Vec<(&'rows str, local::LocalLyric)> {
+    rows.iter()
+        .filter(|row| row.start_ms.is_none() && row.cue_path.is_none())
+        .filter_map(|row| {
+            let lyric = index.resolve(Path::new(&row.path), row.embedded_lyric.as_deref())?;
+            Some((row.id.as_str(), lyric))
+        })
+        .collect()
 }
 
 /// 把扫描时读到的本地歌词写进 `lyrics` 表（2026-10-18），返回写入条数。
@@ -118,20 +156,11 @@ pub fn scan_and_persist(
 /// 否则「拖进来那首」会没有歌词，而它在库里明明有词。
 pub(crate) fn persist_local_lyrics(
     conn: &rusqlite::Connection,
-    rows: &[crate::db::store::LocalTrackRow],
+    lyrics: &[(&str, local::LocalLyric)],
 ) -> usize {
     let mut written = 0usize;
-    for row in rows {
-        // CUE children must never inherit an album's unshifted LRC or USLT.
-        if row.start_ms.is_some() || row.cue_path.is_some() {
-            continue;
-        }
-        let Some(found) =
-            local::resolve_local_lyric(Path::new(&row.path), row.embedded_lyric.as_deref())
-        else {
-            continue;
-        };
-        let track_id = format!("local:{}", row.id);
+    for (id, found) in lyrics {
+        let track_id = format!("local:{id}");
         match crate::db::store::upsert_local_lyric(
             conn,
             &track_id,
@@ -141,7 +170,7 @@ pub(crate) fn persist_local_lyrics(
         ) {
             Ok(true) => written += 1,
             Ok(false) => {}
-            Err(err) => log::warn!("[local] 歌词入库失败 {}: {err}", row.path),
+            Err(err) => log::warn!("[local] 歌词入库失败 {id}: {err}"),
         }
     }
     written

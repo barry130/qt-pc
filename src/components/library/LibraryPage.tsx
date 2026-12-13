@@ -12,18 +12,20 @@ import {
 import { isLosslessAudioFormat } from "@/lib/audio-format";
 import { errMsg } from "@/lib/utils";
 import { legacyTrackSelectionKey, retainTrackSelection } from "@/lib/track-selection";
+import { useLibrarySearch, type SearchScope } from "@/hooks/useLibrarySearch";
 import type { Track } from "@/types";
 import * as ipc from "@/services/ipc";
 import { useTauriEvent } from "@/hooks/useTauriEvent";
 import { usePlayerStore } from "@/stores/player";
 import { TrackList } from "../discovery/TrackList";
+import { AddAllToQueueButton } from "../player/AddAllToQueueButton";
 import { AddDirButtons } from "./AddDirButtons";
 import { TagEditDialog } from "./TagEditDialog";
 import { BatchDeleteButton } from "../common/RowActions";
 import { IconButton } from "../common/IconButton";
 import { useKeepAliveActive } from "@/components/layout/keepAliveActive";
 
-import { Button, EmptyState, Input, PageHeader, RowsSkeleton, Segmented, Select } from "@/components/ui";
+import { Button, ConfirmDialog, EmptyState, Input, PageHeader, RowsSkeleton, Segmented, Select } from "@/components/ui";
 /**
  * 本地音乐（路由 /library，DESIGN §5.2 / §13）。
  *
@@ -56,15 +58,7 @@ const SORT_OPTIONS: { value: SortKey; label: string }[] = [
   { value: "mtime", label: "按修改时间" },
 ];
 
-function filterLocalTracks(tracks: Track[], query: string): Track[] {
-  const q = query.trim().toLowerCase();
-  if (!q) return tracks;
-  return tracks.filter((t) =>
-    t.title.toLowerCase().includes(q) ||
-    t.singer.toLowerCase().includes(q) ||
-    t.album.toLowerCase().includes(q),
-  );
-}
+const localCollator = new Intl.Collator("zh-Hans-CN");
 
 function dirOf(path: string): string {
   const idx = Math.max(path.lastIndexOf("\\"), path.lastIndexOf("/"));
@@ -90,7 +84,7 @@ function mergeFileMetas(tracks: Track[], metas: ipc.LocalTrackFileMeta[]): Track
   });
 }
 
-export function LibraryPage(): React.JSX.Element {
+export function LibraryPage({ searchQuery, searchKey, personal, onSearchOnline }: { searchQuery?: string; searchKey?: string; personal?: boolean; onSearchOnline?: (query: string) => void } = {}): React.JSX.Element {
   const [tracks, setTracks] = useState<Track[]>([]);
   const [dirs, setDirs] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
@@ -105,7 +99,14 @@ export function LibraryPage(): React.JSX.Element {
   /** 文件夹监听（DESIGN R62）：扫描目录里增删文件后由 Rust 侧增量入库 */
   const [watchOn, setWatchOn] = useState(true);
 
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useState(searchQuery ?? "");
+  const [scope, setScope] = useState<SearchScope>(personal ? "all" : "local");
+  const [group, setGroup] = useState("");
+  const searchRef = useRef<HTMLInputElement>(null);
+  const viewport = useRef<HTMLDivElement>(null);
+  const handledSearch = useRef<string | null>(null);
+  const loadId = useRef(0);
+  const [loadError, setLoadError] = useState(false);
   const [view, setView] = useState<ViewMode>("songs");
   const [sortKey, setSortKey] = useState<SortKey>("title");
   /** 正序（默认） / 倒序 */
@@ -121,14 +122,17 @@ export function LibraryPage(): React.JSX.Element {
   const [maintenanceOpen, setMaintenanceOpen] = useState(false);
 
   const load = useCallback(async (): Promise<void> => {
+    const request = ++loadId.current;
     setLoading(true);
+    setLoadError(false);
     try {
       const [t, d, m, metas] = await Promise.all([
-        ipc.getLocalTracks().catch(() => [] as Track[]),
+        ipc.getLocalTracks(),
         ipc.getScanDirs().catch(() => [] as string[]),
         ipc.getMissingLocalTracks().catch(() => [] as Track[]),
         ipc.getLocalTrackFiles().catch(() => [] as ipc.LocalTrackFileMeta[]),
       ]);
+      if (request !== loadId.current) return;
       // 合并本地曲目的文件大小 / 修改时间 / 格式，供排序与无损计数用
       setTracks(
         mergeFileMetas(Array.isArray(t) ? t : [], Array.isArray(metas) ? metas : []),
@@ -137,8 +141,10 @@ export function LibraryPage(): React.JSX.Element {
       setMissing(Array.isArray(m) ? m : []);
       // 列表换了，旧的勾选不再有意义（被删掉的曲目尤其要清掉）
       setSelected(new Set());
+    } catch {
+      if (request === loadId.current) setLoadError(true);
     } finally {
-      setLoading(false);
+      if (request === loadId.current) setLoading(false);
     }
   }, []);
 
@@ -159,7 +165,7 @@ export function LibraryPage(): React.JSX.Element {
   // 文件夹监听：Rust 侧增量入库后广播，整页重拉一次（用户看到的就是"新歌自己出现了"）
   useTauriEvent<ipc.LibraryChangedPayload>(ipc.LIBRARY_CHANGED_EVENT, (e) => {
     const { added, removed } = e.payload;
-    if (added === 0 && removed === 0) return;
+    if (!active || scanning || (added === 0 && removed === 0)) return;
     void load();
   });
 
@@ -221,6 +227,9 @@ export function LibraryPage(): React.JSX.Element {
   const runScan = useCallback(
     async (list: string[]): Promise<void> => {
       if (list.length === 0) return;
+      loadId.current += 1;
+      setLoading(false);
+      setLoadError(false);
       setScanning(true);
       setError(null);
       setProgress(null);
@@ -261,7 +270,7 @@ export function LibraryPage(): React.JSX.Element {
         const list = await ipc.getScanDirs();
         const next = Array.isArray(list) ? list : [];
         setDirs(next);
-        await runScan(next);
+        await runScan([path]);
       } catch (err) {
         setError(errMsg(err));
       }
@@ -301,8 +310,8 @@ export function LibraryPage(): React.JSX.Element {
   }, []);
 
   // 搜索 + 排序（本地曲库通常几千首，前端处理足够且无往返延迟）
-  const visible = useMemo(() => {
-    const sorted = [...filterLocalTracks(tracks, query)];
+  const sortedTracks = useMemo(() => {
+    const sorted = [...tracks];
     const dir = sortDesc ? -1 : 1;
     sorted.sort((a, b) => {
       // switch 每个 case（含 default）都先赋值再 break，声明处初值是死赋值
@@ -310,13 +319,11 @@ export function LibraryPage(): React.JSX.Element {
       switch (sortKey) {
         case "singer":
           c =
-            a.singer.localeCompare(b.singer, "zh-Hans-CN") ||
-            a.title.localeCompare(b.title, "zh-Hans-CN");
+            localCollator.compare(a.singer, b.singer) || localCollator.compare(a.title, b.title);
           break;
         case "album":
           c =
-            a.album.localeCompare(b.album, "zh-Hans-CN") ||
-            a.title.localeCompare(b.title, "zh-Hans-CN");
+            localCollator.compare(a.album, b.album) || localCollator.compare(a.title, b.title);
           break;
         case "duration":
           c = a.duration - b.duration;
@@ -328,18 +335,74 @@ export function LibraryPage(): React.JSX.Element {
           c = (a.mtime ?? 0) - (b.mtime ?? 0);
           break;
         default:
-          c = a.title.localeCompare(b.title, "zh-Hans-CN");
+          c = localCollator.compare(a.title, b.title);
       }
       return dir * c;
     });
     return sorted;
-  }, [tracks, query, sortKey, sortDesc]);
+  }, [tracks, sortKey, sortDesc]);
+  const search = useLibrarySearch(sortedTracks, query, scope, active);
+  const groups = useMemo(() => {
+    if (scope !== "local" || view === "songs") return [];
+    const map = new Map<string, Track[]>();
+    for (const track of search.matches) {
+      const name = view === "artists" ? track.singer || "未知歌手" : view === "albums" ? track.album || "未知专辑" : dirOf(track.id);
+      const items = map.get(name) ?? [];
+      items.push(track);
+      map.set(name, items);
+    }
+    return [...map.entries()].sort(([first], [next]) => localCollator.compare(first, next));
+  }, [scope, view, search.matches]);
+  const groupIndex = Math.max(0, groups.findIndex(([name]) => name === group));
+  const groupStart = Math.floor(groupIndex / 100) * 100;
+  const currentGroup = groups[groupIndex];
+  const visible = currentGroup?.[1] ?? search.matches;
+  useEffect(() => {
+    if (viewport.current) viewport.current.scrollTop = 0;
+  }, [view, group, scope]);
+  const importAudio = async () => {
+    try {
+      const paths = await ipc.pickLocalAudio();
+      if (!paths.length) return;
+      const result = await ipc.openLocalPaths(paths);
+      await load();
+      setError(result.skipped.length ? `${result.skipped.length} 个文件无法读取或格式不支持` : null);
+    } catch (err) { setError(errMsg(err)); }
+  };
+  const [legacy, setLegacy] = useState<{ track: Track; path: string } | null>(null);
+  const [relinking, setRelinking] = useState(false);
+  const relink = async (track: Track, confirmedPath?: string) => {
+    setRelinking(true);
+    try {
+      const path = confirmedPath ?? (await ipc.pickLocalAudio(false, /#cue:\d+$/.test(track.id)))[0];
+      if (!path) return;
+      setLegacy(null);
+      if (await ipc.relinkMissingFile(track.id, path, !!confirmedPath) === false) {
+        setLegacy({ track, path });
+        return;
+      }
+      setError(null);
+      await load();
+    } catch (err) { setError(errMsg(err)); }
+    finally { setRelinking(false); }
+  };
 
   // 搜索收窄后立即丢弃隐藏选择；清空检索也不会恢复这些裸文件路径。
-  const changeQuery = (value: string): void => {
+  const changeQuery = useCallback((value: string): void => {
+    if (viewport.current) viewport.current.scrollTop = 0;
     setQuery(value);
-    setSelected((prev) => retainTrackSelection(filterLocalTracks(tracks, value), prev, legacyTrackSelectionKey));
-  };
+  }, []);
+  useEffect(() => {
+    if (!active || searchQuery === undefined || !searchRef.current) return;
+    const key = searchKey ?? searchQuery;
+    if (handledSearch.current === key) return;
+    handledSearch.current = key;
+    setScope(personal ? "all" : "local");
+    setView("songs");
+    changeQuery(searchQuery);
+    searchRef.current.focus();
+    searchRef.current.select();
+  }, [active, searchQuery, searchKey, changeQuery, tracks.length, personal]);
   const visibleSelected = useMemo(
     () => retainTrackSelection(visible, selected, legacyTrackSelectionKey),
     [visible, selected],
@@ -369,27 +432,9 @@ export function LibraryPage(): React.JSX.Element {
     if (allRef.current) allRef.current.indeterminate = partiallySelected;
   }, [partiallySelected]);
 
-  // 分组视图：歌手 / 专辑 / 文件夹
-  const groups = useMemo(() => {
-    if (view === "songs") return null;
-    const keyOf = (t: Track): string => {
-      if (view === "artists") return t.singer || "未知歌手";
-      if (view === "albums") return t.album || "未知专辑";
-      return dirOf(t.id);
-    };
-    const map = new Map<string, Track[]>();
-    for (const t of visible) {
-      const k = keyOf(t);
-      const arr = map.get(k);
-      if (arr) arr.push(t);
-      else map.set(k, [t]);
-    }
-    return [...map.entries()].sort((a, b) => a[0].localeCompare(b[0], "zh-Hans-CN"));
-  }, [view, visible]);
-
   const losslessCount = useMemo(
-    () => tracks.filter((t) => isLosslessAudioFormat(t.format)).length,
-    [tracks],
+    () => visible.reduce((count, track) => count + Number(isLosslessAudioFormat(track.format)), 0),
+    [visible],
   );
 
   /** 扫描目录里是否有整盘根（如 `D:\`），用于提示耗时 */
@@ -404,9 +449,9 @@ export function LibraryPage(): React.JSX.Element {
         className="border-b border-border/70"
         title={<>
             本地音乐
-            {tracks.length > 0 && (
+            {scope === "local" && tracks.length > 0 && (
               <span className="ml-2 text-xs font-normal text-muted-foreground">
-                {tracks.length} 首{losslessCount > 0 ? ` · 无损 ${losslessCount}` : ""}
+                {query.trim() || currentGroup ? `${visible.length} / ` : ""}{tracks.length} 首{losslessCount > 0 ? ` · 无损 ${losslessCount}` : ""}
               </span>
             )}
         </>}
@@ -442,6 +487,7 @@ export function LibraryPage(): React.JSX.Element {
         <>
         <div>
           <AddDirButtons onPick={(p) => void addAndScan(p)} disabled={scanning} />
+          <Button size="sm" variant="outline" disabled={scanning} onClick={() => void importAudio()}>添加文件</Button>
         </div>
 
         {/* 扫描配置：滤掉提示音 / 测试样本这类短音频（默认开启） */}
@@ -569,12 +615,16 @@ export function LibraryPage(): React.JSX.Element {
         )}
 
         {/* 搜索 / 视图 / 排序 / 批量选择 */}
-        {tracks.length > 0 && (
           <div className={`flex flex-wrap items-center gap-2 ${scanOpen ? "mt-3" : ""}`}>
+            <Select aria-label="搜索范围" wrapperClassName="w-28" value={scope} onChange={(event) => { setSelected(new Set()); setScope(event.target.value as SearchScope); }}>
+              <option value="local">本地曲库</option><option value="all">全部个人音乐</option>
+              <option value="downloads">下载</option><option value="favorites">收藏</option>
+            </Select>
             <Input
+              ref={searchRef}
               value={query}
               onChange={(e) => changeQuery(e.target.value)}
-              placeholder="搜索标题 / 歌手 / 专辑"
+              placeholder="标题 / 歌手 / 专辑 / 文件名 / 拼音"
               aria-label="搜索本地歌曲"
               type="search"
               className="min-w-40 flex-1 basis-40"
@@ -583,17 +633,26 @@ export function LibraryPage(): React.JSX.Element {
               label="播放当前列表全部歌曲"
               variant="primary"
               size="md"
-              disabled={visible.length === 0}
+              disabled={visible.length === 0 || search.pending || search.indexing}
               onClick={() => void usePlayerStore.getState().playQueue(visible, 0)}
             >
               <Play />
             </IconButton>
+            <AddAllToQueueButton tracks={visible} filtered={!!query.trim() || !!currentGroup} disabled={search.pending || search.indexing} />
+            {onSearchOnline && query.trim() && <Button variant="ghost" size="sm" onClick={() => onSearchOnline(query)}>在线查找</Button>}
+            {search.indexing && <span className="text-xs text-muted-foreground">匹配拼音…</span>}
+            {scope === "local" && tracks.length > 0 && <>
             <Segmented
               label="曲库视图"
               value={view}
               options={VIEW_OPTIONS}
-              onChange={setView}
+              onChange={(value) => { setGroup(""); setView(value); }}
             />
+            {groups.length > 100 && <Button size="xs" variant="outline" disabled={!groupStart} onClick={() => setGroup(groups[groupStart - 100][0])}>上一页</Button>}
+            {currentGroup && <Select aria-label="选择分组" wrapperClassName="max-w-60" value={currentGroup[0]} onChange={(event) => setGroup(event.target.value)}>
+              {groups.slice(groupStart, groupStart + 100).map(([name, list]) => <option key={name} value={name}>{name} · {list.length} 首</option>)}
+            </Select>}
+            {groups.length > 100 && <Button size="xs" variant="outline" disabled={groupStart + 100 >= groups.length} onClick={() => setGroup(groups[groupStart + 100][0])}>下一页</Button>}
             <Select
               value={sortKey}
               onChange={(e) => setSortKey(e.target.value as SortKey)}
@@ -625,7 +684,7 @@ export function LibraryPage(): React.JSX.Element {
                 ref={allRef}
                 type="checkbox"
                 checked={allSelected}
-                disabled={visible.length === 0}
+                disabled={visible.length === 0 || search.pending || search.indexing}
                 aria-checked={partiallySelected ? "mixed" : allSelected}
                 aria-label={allSelected ? "取消全选" : "全选"}
                 onChange={() =>
@@ -664,8 +723,8 @@ export function LibraryPage(): React.JSX.Element {
                 </IconButton>
               </>
             )}
+            </>}
           </div>
-        )}
 
         {/* 缺失文件体检：扫描后文件被删 / 被移动的记录 */}
         {missing.length > 0 && (
@@ -700,6 +759,7 @@ export function LibraryPage(): React.JSX.Element {
                     className="truncate text-2xs text-muted-foreground"
                     title={t.id}
                   >
+                    <Button size="xs" variant="outline" className="mr-2" disabled={scanning || relinking} onClick={() => void relink(t)}>{/#cue:\d+$/.test(t.id) ? "重新定位 CUE" : "重新定位"}</Button>
                     {t.title}
                     {t.singer ? ` · ${t.singer}` : ""}
                   </li>
@@ -710,35 +770,34 @@ export function LibraryPage(): React.JSX.Element {
         )}
       </PageHeader>
 
-      <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-4 pt-1.5">
+      <div ref={viewport} data-track-viewport className="min-h-0 flex-1 overflow-y-auto px-2 pb-4 pt-1.5">
         {maintenanceOpen && <Suspense fallback={<p className="p-4 text-xs text-muted-foreground">加载维护工具…</p>}><LibraryMaintenance /></Suspense>}
         {error && (
           <div className="p-6 text-center text-sm text-destructive">
             操作失败：{error}
+            {dirs.length > 0 && <Button size="sm" disabled={scanning} onClick={() => void runScan(dirs)}>重新连接并扫描</Button>}
+            <Button size="sm" variant="outline" onClick={() => setScanOpen(true)}>重新选择目录</Button>
           </div>
         )}
-        {loading ? (
+        {loadError && <EmptyState role="alert" title="本地曲库读取失败" action={<Button onClick={() => void load()}>重新读取</Button>} />}
+        {search.error && <Button size="sm" onClick={search.reload}>{search.error}读取失败，重试</Button>}
+        {search.pending || (search.indexing && !visible.length) || (loading && !tracks.length) ? (
           <RowsSkeleton rows={10} />
-        ) : !error && tracks.length === 0 ? (
-          <EmptyState title="暂无本地歌曲" />
-        ) : visible.length === 0 ? (
-          <EmptyState title="没有匹配的歌曲" />
-        ) : view === "songs" ? (
-          <TrackList tracks={visible} local={local} />
+        ) : scope === "local" && tracks.length === 0 ? (
+          !error && !loadError && !scanOpen && <EmptyState
+            title="暂无本地歌曲"
+            description={dirs.length ? "请检查目录是否可用，或调整扫描设置中的时长和文件大小限制。" : "添加文件夹或文件，也可以将 MP3、FLAC、WAV 等音频拖入窗口播放。"}
+            action={<div className="flex flex-wrap gap-2"><AddDirButtons onPick={(path) => void addAndScan(path)} disabled={scanning} /><Button variant="outline" disabled={scanning} onClick={() => void importAudio()}>添加文件</Button></div>}
+          />
+        ) : visible.length === 0 && search.error ? null : visible.length === 0 ? (
+          <EmptyState title="没有匹配的歌曲" action={<Button variant="outline" onClick={() => changeQuery("")}>清空搜索</Button>} />
         ) : (
-          <div>
-            {groups?.map(([name, list]) => (
-              <section key={name}>
-                <h2 className="sticky top-0 z-10 border-b border-border/60 bg-background/75 px-4 py-1.5 text-xs font-medium text-muted-foreground backdrop-blur-md codex:border-border codex:bg-background/95 codex:backdrop-blur-sm">
-                  {name}
-                  <span className="ml-2 font-normal">{list.length} 首</span>
-                </h2>
-                <TrackList tracks={list} local={local} />
-              </section>
-            ))}
-          </div>
+          <TrackList tracks={visible} local={scope === "local" ? local : undefined} showCollect={scope !== "local"} viewport={maintenanceOpen || loadError || error ? undefined : viewport} />
         )}
       </div>
+      {legacy && <ConfirmDialog open title={`确认重新定位《${legacy.track.title}》？`}
+        description={`旧记录没有音频指纹，请确认选中的是原文件。若为 CUE，会同时更新同一音频的所有分轨。所选文件为 ${legacy.path}`}
+        confirmText="确认定位" onConfirm={() => void relink(legacy.track, legacy.path)} onCancel={() => setLegacy(null)} />}
       {tagEdit ? (
         <TagEditDialog
           tracks={tagEdit}

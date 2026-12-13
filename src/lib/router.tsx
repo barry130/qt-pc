@@ -5,6 +5,7 @@ import {
   createRouter,
   redirect,
   useParams,
+  useRouterState,
 } from "@tanstack/react-router";
 import { AppShell } from "@/components/layout/AppShell";
 import { PlaceholderPage } from "@/components/layout/PlaceholderPage";
@@ -23,7 +24,7 @@ import { LOCAL_PLATFORM } from "@/services/ipc";
 
 const SearchPage = lazyPage(() => import("@/components/SearchPage"), "SearchPage");
 const PlayingPage = lazyPage(() => import("@/components/PlayingPage"), "PlayingPage");
-const SettingsPage = lazyPage<{ section: string }>(
+const SettingsPage = lazyPage<{ section: string; focus?: string; locationKey?: string }>(
   () => import("@/components/SettingsPage"),
   "SettingsPage",
 );
@@ -190,6 +191,7 @@ const albumRoute = createRoute({
 const libraryRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/library",
+  validateSearch: (search): { q?: string; personal?: boolean } => typeof search.q === "string" ? { q: search.q, ...(search.personal === true ? { personal: true } : {}) } : {},
   // 一级页面由 AppShell 的 KeepAliveOutlet 常驻渲染（切 tab 不重载），
   // 这里只保留路由用于匹配与导航，组件渲染 null。
   component: () => null,
@@ -363,6 +365,8 @@ const profileEditRoute = createRoute({
 const settingsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/settings/$section",
+  validateSearch: (search): { focus?: string } =>
+    typeof search.focus === "string" ? { focus: search.focus } : {},
   // 旧入口兜底：`/settings/appearance` 曾是设置页的一个页签，现已提为一级页
   // `/appearance`。留着这个跳转，老记法（或命令面板旧缓存）不会落到空分节。
   beforeLoad: ({ params }) => {
@@ -375,7 +379,9 @@ const settingsRoute = createRoute({
   },
   component: function SettingsRoutePage() {
     const { section } = useParams({ strict: false }) as { section: string };
-    return <SettingsPage section={section} />;
+    const { focus } = settingsRoute.useSearch();
+    const locationKey = useRouterState({ select: (state) => state.location.state.__TSR_key });
+    return <SettingsPage section={section} focus={focus} locationKey={locationKey} />;
   },
 });
 

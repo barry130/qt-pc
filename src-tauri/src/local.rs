@@ -170,14 +170,21 @@ fn should_skip_dir(name: &str) -> bool {
 pub fn collect_audio_files(root: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut noop = |_: &Path| {};
-    collect_into(root, &mut out, 0, &mut noop);
+    collect_into(root, &mut out, 0, &mut noop, &mut Vec::new());
     out.retain(|path| is_audio_file(path));
     out
 }
 
 /// 递归实现。`on_entry` 每访问一个目录条目回调一次（整盘扫描的进度用）。
-fn collect_into(dir: &Path, out: &mut Vec<PathBuf>, depth: usize, on_entry: &mut dyn FnMut(&Path)) {
+fn collect_into(
+    dir: &Path,
+    out: &mut Vec<PathBuf>,
+    depth: usize,
+    on_entry: &mut dyn FnMut(&Path),
+    skipped: &mut Vec<String>,
+) {
     if depth > MAX_DEPTH {
+        skipped.push(dir.to_string_lossy().into_owned());
         log::warn!(
             "[local] 目录层级超过 {MAX_DEPTH}，已停止深入: {}",
             dir.display()
@@ -189,14 +196,20 @@ fn collect_into(dir: &Path, out: &mut Vec<PathBuf>, depth: usize, on_entry: &mut
         Ok(entries) => entries,
         Err(e) => {
             log::debug!("[local] 目录读取失败，已跳过 {}: {e}", dir.display());
+            skipped.push(dir.to_string_lossy().into_owned());
             return;
         }
     };
-    for entry in entries.flatten() {
+    for entry in entries {
+        let Ok(entry) = entry else {
+            skipped.push(dir.to_string_lossy().into_owned());
+            continue;
+        };
         let path = entry.path();
         // file_type() 不跟随链接：junction / symlink 一律跳过。整盘扫描时
         // Windows 的「All Users」这类联接会导致重复遍历甚至成环。
         let Ok(file_type) = entry.file_type() else {
+            skipped.push(path.to_string_lossy().into_owned());
             continue;
         };
         if file_type.is_symlink() {
@@ -206,7 +219,7 @@ fn collect_into(dir: &Path, out: &mut Vec<PathBuf>, depth: usize, on_entry: &mut
             if should_skip_dir(&entry.file_name().to_string_lossy()) {
                 continue;
             }
-            collect_into(&path, out, depth + 1, on_entry);
+            collect_into(&path, out, depth + 1, on_entry, skipped);
         } else if file_type.is_file() {
             on_entry(&path);
             if is_audio_file(&path) || crate::cue::is_cue_file(&path) {
@@ -257,14 +270,24 @@ pub fn is_too_small(path: &Path, min_size_bytes: u64) -> bool {
 pub fn scan_dirs_with_progress(
     dirs: &[String],
     filter: ScanFilter,
-    mut on_progress: impl FnMut(usize, usize, &Path),
+    on_progress: impl FnMut(usize, usize, &Path),
 ) -> Vec<LocalTrackRow> {
+    scan_with_coverage(dirs, filter, on_progress).0
+}
+
+pub fn scan_with_coverage(
+    dirs: &[String],
+    filter: ScanFilter,
+    mut on_progress: impl FnMut(usize, usize, &Path),
+) -> (Vec<LocalTrackRow>, Vec<String>) {
     let mut files = Vec::new();
+    let mut skipped = Vec::new();
     let mut visited = 0usize;
     let mut found = 0usize;
     for dir in dirs {
         let root = Path::new(dir);
         if !root.exists() {
+            skipped.push(dir.clone());
             log::warn!("[local] 目录不存在，已跳过: {dir}");
             continue;
         }
@@ -281,7 +304,7 @@ pub fn scan_dirs_with_progress(
                 files.push(root.to_owned());
             }
         } else {
-            collect_into(root, &mut files, 0, &mut tick);
+            collect_into(root, &mut files, 0, &mut tick, &mut skipped);
         }
     }
     files.sort();
@@ -292,7 +315,9 @@ pub fn scan_dirs_with_progress(
             .then(a.start_ms.cmp(&b.start_ms))
             .then(a.id.cmp(&b.id))
     });
-    rows
+    skipped.sort_unstable();
+    skipped.dedup();
+    (rows, skipped)
 }
 
 /// Directory observations are instance inputs, not a replacement selection policy.
@@ -411,6 +436,39 @@ fn parse_bpm(raw: &str) -> Option<u32> {
 }
 
 /// 组装入库行：优先 symphonia 元数据，缺失字段回落到文件名解析。
+fn sample_fingerprint(path: &Path, size: i64) -> Option<String> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use ring::digest::{Context, SHA256};
+    use std::io::{Read, Seek, SeekFrom};
+    let length = u64::try_from(size).ok().filter(|value| *value > 0)?;
+    let mut file = std::fs::File::open(path).ok()?;
+    if file.metadata().ok()?.len() != length {
+        return None;
+    }
+    let mut digest = Context::new(&SHA256);
+    digest.update(&length.to_le_bytes());
+    let mut buffer = [0_u8; 4096];
+    let mut previous = 0;
+    for offset in [
+        0,
+        length.saturating_sub(4096) / 2,
+        length.saturating_sub(4096),
+    ] {
+        let start = offset.max(previous);
+        if start >= length {
+            break;
+        }
+        if start != previous {
+            file.seek(SeekFrom::Start(start)).ok()?;
+        }
+        let count = (length - start).min(4096) as usize;
+        file.read_exact(&mut buffer[..count]).ok()?;
+        digest.update(&buffer[..count]);
+        previous = start + count as u64;
+    }
+    Some(format!("sample-v1:{}", STANDARD.encode(digest.finish())))
+}
+
 fn build_row(path: &Path, path_str: String) -> LocalTrackRow {
     let stem = path
         .file_stem()
@@ -454,6 +512,7 @@ fn build_row(path: &Path, path_str: String) -> LocalTrackRow {
         album,
         duration_ms: (duration_secs * 1000.0) as i64,
         file_size,
+        content_hash: sample_fingerprint(path, file_size),
         mtime,
         format: extension_of(path),
         embedded_lyric,
@@ -655,29 +714,26 @@ pub struct LocalLyric {
 /// 的文件系统本就不区分大小写，音乐库里 `.LRC` 与 `.lrc` 混用很常见。
 /// 目录不可读、没有同名文件都返回 None（不是错误）。
 pub fn find_lrc_sidecar(path: &Path) -> Option<PathBuf> {
-    let stem = path.file_stem().and_then(|s| s.to_str())?;
-    let dir = path.parent()?;
-    let entries = std::fs::read_dir(dir).ok()?;
-    for entry in entries.flatten() {
-        let candidate = entry.path();
-        if !candidate.is_file() {
-            continue;
-        }
-        let Some(ext) = candidate.extension().and_then(|e| e.to_str()) else {
-            continue;
-        };
-        if !ext.eq_ignore_ascii_case("lrc") {
-            continue;
-        }
-        let same_stem = candidate
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .is_some_and(|s| s.eq_ignore_ascii_case(stem));
-        if same_stem {
-            return Some(candidate);
-        }
-    }
-    None
+    let stem = path.file_stem()?.to_str()?;
+    directory_lyrics(path.parent()?)
+        .find_map(|(name, file)| name.eq_ignore_ascii_case(stem).then_some(file))
+}
+
+fn directory_lyrics(dir: &Path) -> impl Iterator<Item = (String, PathBuf)> {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let candidate = entry.path();
+            if !candidate.extension()?.eq_ignore_ascii_case("lrc") || !candidate.is_file() {
+                return None;
+            }
+            Some((
+                candidate.file_stem()?.to_str()?.to_ascii_lowercase(),
+                candidate,
+            ))
+        })
 }
 
 /// 解码歌词文本：UTF-8（含 BOM）优先，失败按 GB18030 兜底。
@@ -753,21 +809,37 @@ pub fn read_local_lyric(path: &Path) -> Option<LocalLyric> {
 
 /// 扫描落库用：内嵌歌词在扫描时已经读出来了（`LocalTrackRow.embedded_lyric`），
 /// 传进来免得为同一个文件再开一次容器；旁挂 `.lrc` 仍按需读盘。
-pub fn resolve_local_lyric(path: &Path, embedded: Option<&str>) -> Option<LocalLyric> {
-    if path
-        .to_str()
-        .is_some_and(|id| crate::cue::strip_cue_suffix(id) != id)
-    {
-        return None;
-    }
-    read_sidecar_lyric(path).or_else(|| {
-        let text = embedded.map(str::trim).filter(|t| !t.is_empty())?;
-        Some(LocalLyric {
-            text: text.to_string(),
-            source: LYRIC_SOURCE_EMBEDDED,
-            path: None,
+#[derive(Default)]
+pub(crate) struct ScanLyrics(HashMap<PathBuf, HashMap<String, PathBuf>>);
+
+impl ScanLyrics {
+    pub(crate) fn resolve(&mut self, path: &Path, embedded: Option<&str>) -> Option<LocalLyric> {
+        if path
+            .to_str()
+            .is_some_and(|id| crate::cue::strip_cue_suffix(id) != id)
+        {
+            return None;
+        }
+        let sidecar = path.parent().and_then(|dir| {
+            let stem = path.file_stem()?.to_str()?.to_ascii_lowercase();
+            let files = self.0.entry(dir.to_owned()).or_insert_with(|| {
+                let mut files = HashMap::new();
+                for (name, file) in directory_lyrics(dir) {
+                    files.entry(name).or_insert(file);
+                }
+                files
+            });
+            files.get(&stem).and_then(|file| read_sidecar_file(file))
+        });
+        sidecar.or_else(|| {
+            let text = embedded.map(str::trim).filter(|t| !t.is_empty())?;
+            Some(LocalLyric {
+                text: text.to_string(),
+                source: LYRIC_SOURCE_EMBEDDED,
+                path: None,
+            })
         })
-    })
+    }
 }
 
 /// 标签值转字符串；二进制等不可展示的类型直接丢弃。
@@ -928,7 +1000,7 @@ pub fn scan_files(paths: &[String]) -> (Vec<LocalTrackRow>, Vec<String>) {
         let path = Path::new(raw);
         let mut group = Vec::new();
         if path.is_dir() {
-            collect_into(path, &mut group, 0, &mut |_| {});
+            collect_into(path, &mut group, 0, &mut |_| {}, &mut Vec::new());
             group.sort();
         } else if path.is_file() && (is_audio_file(path) || crate::cue::is_cue_file(path)) {
             group.push(path.to_owned());
@@ -1166,6 +1238,40 @@ mod tests {
     }
 
     #[test]
+    fn relink_cue_validates_all_segments_and_fingerprint() {
+        let root = temp_dir("cue-relink");
+        let original = wav(&root, "old.wav", 12);
+        let cue = root.join("album.cue");
+        let sheet = "FILE \"old.wav\" WAVE\nTRACK 01 AUDIO\nINDEX 01 00:00:00\nTRACK 02 AUDIO\nINDEX 01 00:05:00";
+        write_owned(&cue, sheet).unwrap();
+        let tracks = scan_dirs(&[root.to_string_lossy().into_owned()]);
+        let conn = test_conn();
+        upsert_local_tracks(&conn, &tracks).unwrap();
+        conn.execute("UPDATE tracks SET missing = 1", []).unwrap();
+        let new_path = wav(&root, "new.wav", 12);
+        let new_cue = root.join("new.cue");
+        write_owned(&new_cue, sheet.replace("old.wav", "new.wav")).unwrap();
+        let (mut candidates, _) = scan_files(&[new_cue.to_string_lossy().into_owned()]);
+        let relink = |rows: &[LocalTrackRow]| {
+            crate::db::store::local::relink_missing_file(&conn, &tracks[0].id, rows, false).unwrap()
+        };
+        assert_eq!(relink(&candidates[..1]), None);
+        candidates[1].start_ms = Some(5001);
+        assert_eq!(relink(&candidates), None);
+        candidates[1].start_ms = Some(5000);
+        candidates[1].content_hash = Some("wrong".into());
+        assert_eq!(relink(&candidates), None);
+        assert!(query_local_tracks(&conn).unwrap().is_empty());
+        candidates[1].content_hash = sample_fingerprint(&original, candidates[1].file_size);
+        assert_eq!(relink(&candidates), Some(true));
+        let restored = query_local_tracks(&conn).unwrap();
+        assert_eq!(restored.len(), 2);
+        assert!(restored
+            .iter()
+            .all(|track| Path::new(crate::cue::strip_cue_suffix(&track.id)) == new_path));
+    }
+
+    #[test]
     fn cue_scan_splits_real_audio_and_final_track_uses_metadata() {
         let root = temp_dir("cue-split");
         let audio = wav(&root, "album.wav", 12);
@@ -1179,9 +1285,9 @@ mod tests {
         assert_eq!(rows[1].id, format!("{}#cue:2", audio.display()));
         assert!(rows.iter().all(|r| Path::new(&r.path) == audio));
         assert!(read_local_lyric(Path::new(&rows[0].id)).is_none());
-        assert!(
-            resolve_local_lyric(Path::new(&rows[1].id), Some("[00:08.00]album lyric")).is_none()
-        );
+        assert!(ScanLyrics::default()
+            .resolve(Path::new(&rows[1].id), Some("[00:08.00]album lyric"))
+            .is_none());
         assert_eq!(rows[0].title, "First");
         assert_eq!(rows[0].singer, "Artist");
         assert_eq!(rows[0].album, "Album");
@@ -1195,7 +1301,8 @@ mod tests {
         );
         let conn = test_conn();
         upsert_local_tracks(&conn, &rows).unwrap();
-        assert_eq!(crate::library_scan::persist_local_lyrics(&conn, &rows), 0);
+        let lyrics = crate::library_scan::collect_local_lyrics(&rows, &mut ScanLyrics::default());
+        assert_eq!(crate::library_scan::persist_local_lyrics(&conn, &lyrics), 0);
         let lyric_count: i64 = conn
             .query_row("SELECT COUNT(*) FROM lyrics", [], |r| r.get(0))
             .unwrap();
@@ -1252,7 +1359,7 @@ mod tests {
             let rows = scan_dirs(&dirs);
             let present = rows.iter().map(|r| r.id.clone()).collect();
             upsert_local_tracks(&conn, &rows).unwrap();
-            mark_missing_local_tracks(&conn, &dirs, &present).unwrap();
+            mark_missing_local_tracks(&conn, &dirs, &present, &[]).unwrap();
             let tracks = query_local_tracks(&conn).unwrap();
             assert_eq!(tracks.len(), 2);
             assert!(tracks.iter().all(|t| t.start_ms.is_some()));
@@ -1274,7 +1381,7 @@ mod tests {
         let present = rows.iter().map(|r| r.id.clone()).collect();
         upsert_local_tracks(&conn, &rows).unwrap();
         assert_eq!(
-            mark_missing_local_tracks(&conn, &dirs, &present).unwrap(),
+            mark_missing_local_tracks(&conn, &dirs, &present, &[]).unwrap(),
             1
         );
         let tracks = query_local_tracks(&conn).unwrap();
@@ -1287,7 +1394,7 @@ mod tests {
         let rows = scan_dirs(&dirs);
         let present = rows.iter().map(|r| r.id.clone()).collect();
         upsert_local_tracks(&conn, &rows).unwrap();
-        mark_missing_local_tracks(&conn, &dirs, &present).unwrap();
+        mark_missing_local_tracks(&conn, &dirs, &present, &[]).unwrap();
         let tracks = query_local_tracks(&conn).unwrap();
         assert_eq!(tracks.len(), 1);
         assert_eq!(tracks[0].id, audio.to_string_lossy());
@@ -1393,6 +1500,15 @@ mod tests {
         assert!(!should_skip_dir("我的音乐"));
         assert!(!should_skip_dir("target"));
         assert!(!should_skip_dir("build"));
+    }
+
+    #[test]
+    fn unreadable_subtree_is_excluded_from_scan_coverage() {
+        let root = temp_dir("scan-coverage");
+        let unreadable = root.join("unavailable");
+        let mut skipped = Vec::new();
+        collect_into(&unreadable, &mut Vec::new(), 1, &mut |_| {}, &mut skipped);
+        assert_eq!(skipped, vec![unreadable.to_string_lossy().into_owned()]);
     }
 
     #[test]
@@ -1508,6 +1624,7 @@ mod tests {
             album: String::new(),
             duration_ms,
             file_size: 0,
+            content_hash: None,
             mtime: 0,
             format: "mp3".to_string(),
             embedded_lyric: None,
@@ -1853,7 +1970,7 @@ mod tests {
         let rows2 = scan_dirs(&dirs);
         assert_eq!(rows2.len(), 1);
         let present: HashSet<String> = rows2.iter().map(|r| r.path.clone()).collect();
-        let marked = mark_missing_local_tracks(&conn, &dirs, &present).expect("mark");
+        let marked = mark_missing_local_tracks(&conn, &dirs, &present, &[]).expect("mark");
         assert_eq!(marked, 1, "应标记 1 条缺失");
 
         let left = query_local_tracks(&conn).expect("query");
@@ -1880,9 +1997,13 @@ mod tests {
         // 只扫描 in_scope，且文件已删 → 只标记 in_scope 的记录
         in_scope.remove_file(&a);
         let present: HashSet<String> = HashSet::new();
-        let marked =
-            mark_missing_local_tracks(&conn, &[in_scope.to_string_lossy().to_string()], &present)
-                .expect("mark");
+        let marked = mark_missing_local_tracks(
+            &conn,
+            &[in_scope.to_string_lossy().to_string()],
+            &present,
+            &[],
+        )
+        .expect("mark");
         assert_eq!(marked, 1);
 
         let left = query_local_tracks(&conn).expect("query");
@@ -2020,14 +2141,18 @@ mod tests {
         );
 
         // 同名 .lrc 优先于内嵌标签：扫描时带出来的内嵌词此时被忽略
-        let resolved = resolve_local_lyric(&audio, Some("[00:09.00]内嵌")).expect("仍应取到 .lrc");
+        let mut index = ScanLyrics::default();
+        let resolved = index
+            .resolve(&audio, Some("[00:09.00]内嵌"))
+            .expect("仍应取到 .lrc");
         assert_eq!(resolved.source, LYRIC_SOURCE_SIDECAR);
         assert_eq!(resolved.text, "[00:01.00]晴天 - 周杰伦");
 
         // 没有 .lrc 时退回内嵌标签（正文两头空白会先被削掉）
         let other = touch(&root, "无旁挂.flac");
-        let embedded =
-            resolve_local_lyric(&other, Some("  [00:02.00]内嵌词  ")).expect("应取到内嵌词");
+        let embedded = index
+            .resolve(&other, Some("  [00:02.00]内嵌词  "))
+            .expect("应取到内嵌词");
         assert_eq!(embedded.source, LYRIC_SOURCE_EMBEDDED);
         assert_eq!(embedded.text, "[00:02.00]内嵌词");
         assert!(embedded.path.is_none(), "内嵌歌词没有旁挂文件路径");
@@ -2035,7 +2160,14 @@ mod tests {
         // 没有 .lrc、也没有内嵌词（文件本身还不是有效音频）→ None，不 panic
         assert!(read_local_lyric(&other).is_none());
         // 空白内嵌词等同于没有
-        assert!(resolve_local_lyric(&other, Some("   ")).is_none());
+        assert!(index.resolve(&other, Some("   ")).is_none());
+        assert_eq!(index.0.len(), 1);
+        write_owned(root.join("无旁挂.LRC"), "[00:01.00]新歌词").unwrap();
+        assert!(index.resolve(&other, None).is_none());
+        assert_eq!(
+            ScanLyrics::default().resolve(&other, None).unwrap().text,
+            "[00:01.00]新歌词"
+        );
 
         root.remove();
     }

@@ -8,6 +8,11 @@
  */
 export const LOSSLESS_FORMATS: ReadonlySet<string> = new Set(["flac", "wav"]);
 
+export function playbackFormat(track: { format?: string | null; platform: string; id: string }): string | undefined {
+  const extension = track.platform === "local" ? track.id.match(/\.([a-z0-9]{2,5})(?:#cue:\d+)?$/i)?.[1] : undefined;
+  return (track.format?.trim() || extension)?.toUpperCase();
+}
+
 /** 是否为当前播放器按无损口径展示的本地文件。 */
 export function isLosslessAudioFormat(format: string | null | undefined): boolean {
   return (
