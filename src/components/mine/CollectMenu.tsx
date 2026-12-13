@@ -6,6 +6,8 @@ import { applyCollectChoice } from "@/lib/apply-collect-choice";
 import { syncServerRecommendPreference } from "@/lib/server-recommend";
 import { CollectChoice } from "./CollectChoice";
 import { useFavoritesStore } from "@/stores/favorites";
+import { usePlaylistPins } from "@/hooks/useQuickPlaylist";
+import { useAuthStore } from "@/stores/auth";
 import { toastSuccess, toastUndo } from "@/stores/toast";
 import type { MyPlaylistSummary, Track } from "@/types";
 import * as ipc from "@/services/ipc";
@@ -30,6 +32,7 @@ import { Button } from "@/components/ui";
  */
 export function CollectMenu(props: {
   track: Track;
+  quickPid?: string;
   /** 收藏动作完成后收起面板（取消收藏不收，方便连续调整归属） */
   onClose: () => void;
   /** 收藏态变化时通知宿主（播放条要更新自己那份红心高亮） */
@@ -38,6 +41,13 @@ export function CollectMenu(props: {
   className?: string;
 }): React.JSX.Element {
   const { track, onClose, onLikedChange } = props;
+  const pins = usePlaylistPins();
+  const currentSession = useAuthStore((store) => store.session);
+  const session = useRef(currentSession);
+  useLayoutEffect(() => {
+    if (currentSession !== session.current) onClose();
+  }, [currentSession, onClose]);
+  const quickAction = useRef(props.quickPid);
   const [items, setItems] = useState<MyPlaylistSummary[]>([]);
   const [selected, setSelected] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
@@ -57,7 +67,7 @@ export function CollectMenu(props: {
   const trackRef = useRef(track);
   trackRef.current = track;
   const trackKey = `${track.platform}:${track.id}`;
-  const active = (token: number): boolean => scope.current === token && `${trackRef.current.platform}:${trackRef.current.id}` === trackKey;
+  const active = (token: number): boolean => session.current === useAuthStore.getState().session && scope.current === token && `${trackRef.current.platform}:${trackRef.current.id}` === trackKey;
 
   const reload = async (token: number): Promise<void> => {
     const [all, inLists] = await Promise.all([
@@ -67,7 +77,7 @@ export function CollectMenu(props: {
     // 可作为收藏目标：本地自建歌单 + 云端 local 卡片（「我喜欢的歌曲」等，
     // 曲目落本地 liked_songs）；在线音源歌单的曲目归音源管，加不进去
     if (!active(token)) return;
-    setItems(all.filter((p) => p.platform === ipc.LOCAL_PLATFORM));
+    setItems(all.filter((playlist) => playlist.platform === ipc.LOCAL_PLATFORM && !playlist.isSmart));
     setSelected(inLists);
   };
 
@@ -100,6 +110,7 @@ export function CollectMenu(props: {
   /** 归属变了，以库里的为准通知宿主 + 让所有列表重新批量判定 */
   const syncLiked = async (token: number): Promise<void> => {
     const liked = await ipc.isFavorite(track).catch(() => false);
+    if (session.current !== useAuthStore.getState().session) return;
     bump();
     if (active(token)) onLikedChange?.(liked);
     void syncServerRecommendPreference(track, liked ? "like" : "neutral");
@@ -148,6 +159,7 @@ export function CollectMenu(props: {
           await reload(token);
           await syncLiked(token);
         });
+        if (props.quickPid && active(token)) onClose();
       } catch (err) {
         if (active(token)) setError(errMsg(err));
       } finally {
@@ -201,6 +213,13 @@ export function CollectMenu(props: {
     finally { if (active(token)) setBusy(false); }
   };
 
+  useEffect(() => {
+    if (!quickAction.current || !items.length || busy || error || pending) return;
+    const target = items.find((item) => item.pid === quickAction.current && item.pid === pins.quick);
+    quickAction.current = undefined;
+    if (target && active(scope.current)) void toggle(target);
+  });
+
   const createAndCollect = async (): Promise<void> => {
     const n = newName.trim();
     if (!n || busy || pending) return;
@@ -237,7 +256,7 @@ export function CollectMenu(props: {
             还没有本地歌单，下面新建一个
           </div>
         ) : (
-          items.map((p) => {
+          [...items].sort((first, next) => Number(next.pid === pins.quick) - Number(first.pid === pins.quick) || Number(pins.pinned.includes(next.pid)) - Number(pins.pinned.includes(first.pid))).map((p) => {
             // 打勾按 pid 对（selected 里存的是歌单的永久 pid）
             const on = selected.includes(p.pid);
             return (
@@ -264,6 +283,10 @@ export function CollectMenu(props: {
                 <span className="min-w-0 flex-1 truncate">{p.name}</span>
                 <span className="shrink-0 text-muted-foreground">{p.trackCount}</span>
               </button>
+              <Button variant="ghost" size="xs" disabled={busy || !pins.account} aria-pressed={pins.quick === p.pid} aria-label={`${pins.quick === p.pid ? '取消' : '设为'}快捷歌单「${p.name}」`} title="指定后单击红心快捷收藏，Shift + 点击管理" onClick={(event) => {
+                event.stopPropagation();
+                pins.save({ pinned: pins.pinned, quick: pins.quick === p.pid ? "" : p.pid });
+              }}>{pins.quick === p.pid ? "已快捷" : "快捷"}</Button>
               {on ? <Button variant="ghost" size="xs" disabled={busy} onClick={(e) => { e.stopPropagation(); void chooseVersions(p, true); }} aria-label={`整理「${p.name}」的重复版本`} title="选择保留哪些重复版本">版本</Button> : null}
               </div>
             );

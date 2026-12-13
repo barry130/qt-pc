@@ -1,6 +1,8 @@
 import { useT } from "@/lib/i18n";
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { Trash2, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useSourceLabelFn } from "@/stores/sourceRegistry";
+import { usePlayerStore } from "@/stores/player";
+import { History, Play, RotateCcw, Trash2, X } from "lucide-react";
 import { errMsg } from "@/lib/utils";
 import { retainTrackSelection, trackSelectionKey } from "@/lib/track-selection";
 import type { HistoryItem, Track } from "@/types";
@@ -9,8 +11,11 @@ import { TrackList } from "../discovery/TrackList";
 import { IconButton } from "../common/IconButton";
 import { useKeepAliveActive } from "@/components/layout/keepAliveActive";
 
-import { EmptyState, Input, PageHeader, RowsSkeleton } from "@/components/ui";
+import { Button, EmptyState, Input, PageHeader, RowsSkeleton, Select } from "@/components/ui";
 import { matchesListeningQuery } from "@/lib/listening-tools";
+import { AddAllToQueueButton } from "../player/AddAllToQueueButton";
+
+const HISTORY_PAGE = 200;
 /**
  * 最近播放（路由 /history，DESIGN §5.3）。
  *
@@ -25,29 +30,66 @@ export function HistoryPage(): React.JSX.Element {
   const tr = useT();
   const [items, setItems] = useState<HistoryItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [more, setMore] = useState(false);
+  const [appending, setAppending] = useState(false);
+  const offset = useRef(0);
   const [error, setError] = useState<string | null>(null);
   /** 多选删除：与 TrackList 的选择态同口径（key 用 `platform:id`）。 */
   const [selected, setSelected] = useState<Set<string>>(new Set());
   /** 指向已丢失文件的历史条数（列表里看不到这部分） */
   const [missing, setMissing] = useState(0);
   const [query, setQuery] = useState("");
+  const [source, setSource] = useState("");
+  const [day, setDay] = useState("");
+  const [period, setPeriod] = useState("");
+  const sourceName = useSourceLabelFn();
+  const viewport = useRef<HTMLDivElement>(null);
+  const generation = useRef(0);
+  const cancelLoad = useCallback(() => { generation.current++; }, []);
 
   const load = useCallback(async (): Promise<void> => {
+    const request = ++generation.current;
     setLoading(true);
+    setAppending(false);
+    setMore(false);
     setError(null);
     try {
       const [list, gone] = await Promise.all([
-        ipc.listHistory(200),
+        ipc.listHistory(HISTORY_PAGE + 1),
         ipc.countMissingHistory().catch(() => 0),
       ]);
-      setItems(Array.isArray(list) ? list : []);
+      if (request !== generation.current) return;
+      const page = Array.isArray(list) ? list : [];
+      setItems(page.slice(0, HISTORY_PAGE));
+      setMore(page.length > HISTORY_PAGE);
+      offset.current = HISTORY_PAGE;
       setMissing(typeof gone === "number" ? gone : 0);
     } catch (err) {
-      setError(errMsg(err));
+      if (request === generation.current) setError(errMsg(err));
     } finally {
-      setLoading(false);
+      if (request === generation.current) setLoading(false);
     }
   }, []);
+
+  const loadMore = async () => {
+    if (appending || loading || !more) return;
+    const request = ++generation.current;
+    setAppending(true);
+    setError(null);
+    try {
+      const page = await ipc.listHistory(HISTORY_PAGE + 1, offset.current);
+      if (request !== generation.current) return;
+      const seen = new Set(items.map(({ track }) => trackSelectionKey(track)));
+      const extra = page.slice(0, HISTORY_PAGE).filter(({ track }) => !seen.has(trackSelectionKey(track)));
+      setItems([...items, ...extra]);
+      offset.current += HISTORY_PAGE;
+      setMore(page.length > HISTORY_PAGE && extra.length > 0);
+    } catch (err) {
+      if (request === generation.current) setError(errMsg(err));
+    } finally {
+      if (request === generation.current) setAppending(false);
+    }
+  };
 
   // 本页常驻缓存（挂载后不再卸载）：历史由播放自动写入，只在首次挂载拉一次的话
 // 刚听过的歌不会出现。改为每次切回本页时重拉。
@@ -56,7 +98,8 @@ export function HistoryPage(): React.JSX.Element {
   useEffect(() => {
     if (!active) return;
     void load();
-  }, [active, load]);
+    return cancelLoad;
+  }, [active, load, cancelLoad]);
 
   const toggleSelect = useCallback((trackId: string): void => {
     setSelected((prev) => {
@@ -86,9 +129,7 @@ export function HistoryPage(): React.JSX.Element {
   };
 
   const removeSelected = async (): Promise<void> => {
-    const picked = items
-      .filter((it) => selected.has(trackSelectionKey(it.track)))
-      .map((it) => it.track);
+    const picked = tracks.filter((track) => selected.has(trackSelectionKey(track)));
     if (picked.length === 0) return;
     setError(null);
     try {
@@ -121,8 +162,35 @@ export function HistoryPage(): React.JSX.Element {
     }
   };
 
-  const tracks = useMemo(() => items.map((it) => it.track).filter((t) =>
-    matchesListeningQuery(query, [t.title, t.singer, t.album])), [items, query]);
+  const sources = useMemo(() => [...new Set(items.map(({ track }) => track.platform))], [items]);
+  const groups = useMemo(() => {
+    const byDate = new Map<string, Track[]>();
+    for (const { track, playedAt } of items) {
+      if (source && source !== track.platform) continue;
+      if (!matchesListeningQuery(query, [track.title, track.singer, track.album])) continue;
+      const timestamp = new Date(playedAt);
+      if (period && Math.floor(timestamp.getHours() / 6) !== Number(period)) continue;
+      const date = timestamp.toLocaleDateString();
+      const group = byDate.get(date) ?? [];
+      group.push(track);
+      byDate.set(date, group);
+    }
+    return byDate;
+  }, [items, source, query, period]);
+  const tracks = useMemo(() => day ? groups.get(day) ?? [] : [...groups.values()].flat(), [groups, day]);
+  const filtered = !!(query.trim() || day || source || period);
+  const hasFilterFacets = Boolean(source || day || period);
+  const picked = useMemo(() => selected.size ? tracks.filter((track) => selected.has(trackSelectionKey(track))) : tracks, [selected, tracks]);
+  const activeFilterClass =
+    "border-primary/45 bg-primary/[0.05] text-primary codex:border-foreground/35 codex:bg-secondary codex:text-foreground";
+  const resetFilters = (): void => {
+    setSource("");
+    setDay("");
+    setPeriod("");
+  };
+  useEffect(() => {
+    if (viewport.current) viewport.current.scrollTop = 0;
+  }, [day, source, query, period]);
   useEffect(() => {
     setSelected((prev) => retainTrackSelection(tracks, prev));
   }, [tracks]);
@@ -133,7 +201,7 @@ export function HistoryPage(): React.JSX.Element {
         title="最近播放"
         className="border-b border-border/70"
         description={<>
-            {query.trim() ? tr("tools.history.found", { found: tracks.length, total: items.length }) : tr("tools.history.total", { count: tracks.length })}
+            {filtered ? tr("tools.history.found", { found: tracks.length, total: items.length }) : tr("tools.history.total", { count: tracks.length })}
             {missing > 0 && (
               <>
                 <span className="mx-2 text-border">|</span>
@@ -169,7 +237,7 @@ export function HistoryPage(): React.JSX.Element {
               </IconButton>
             </>
           )}
-          {tracks.length > 0 && (
+          {!filtered && tracks.length > 0 && (
             <IconButton
               label="清空播放记录"
               variant="outline"
@@ -182,19 +250,108 @@ export function HistoryPage(): React.JSX.Element {
             </IconButton>
           )}
         </>}
-      />
-      <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-6 pt-2">
+      >
+        {(items.length > 0 || filtered) && (
+          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+            <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+              <Select
+                controlSize="sm"
+                wrapperClassName="w-[6.75rem]"
+                className={source ? activeFilterClass : undefined}
+                aria-label="播放来源"
+                value={source}
+                onChange={(event) => setSource(event.target.value)}
+              >
+                <option value="">全部来源</option>
+                {sources.map((platform) => <option key={platform} value={platform}>{platform === "local" ? "本地" : sourceName(platform)}</option>)}
+                {source && !sources.includes(source) && <option value={source}>{source}</option>}
+              </Select>
+              <Select
+                controlSize="sm"
+                wrapperClassName="w-[9.25rem]"
+                className={day ? activeFilterClass : undefined}
+                aria-label="播放日期"
+                value={day}
+                onChange={(event) => setDay(event.target.value)}
+              >
+                <option value="">全部日期</option>
+                {[...groups].map(([date, group]) => <option key={date} value={date}>{date} · {group.length} 首</option>)}
+                {day && !groups.has(day) && <option value={day}>{day} · 0 首</option>}
+              </Select>
+              <Select
+                controlSize="sm"
+                wrapperClassName="w-[7.25rem]"
+                className={period ? activeFilterClass : undefined}
+                aria-label="播放时段"
+                value={period}
+                onChange={(event) => setPeriod(event.target.value)}
+              >
+                <option value="">全部时段</option>
+                <option value="0">凌晨 0–6 点</option><option value="1">上午 6–12 点</option>
+                <option value="2">下午 12–18 点</option><option value="3">晚上 18–24 点</option>
+              </Select>
+              {hasFilterFacets && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  icon={<RotateCcw className="h-3.5 w-3.5" />}
+                  className="px-2"
+                  aria-label="重置筛选条件"
+                  onClick={resetFilters}
+                >
+                  重置
+                </Button>
+              )}
+            </div>
+            <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+              <IconButton
+                label={`替换队列并播放 ${picked.length} 首`}
+                variant="primary"
+                size="lg"
+                disabled={loading || !picked.length}
+                onClick={() => {
+                  void usePlayerStore.getState().playQueue(picked, 0).catch((err) => setError(errMsg(err)));
+                }}
+              >
+                <Play className="fill-current" />
+              </IconButton>
+              <AddAllToQueueButton
+                tracks={picked}
+                disabled={loading}
+                filtered={filtered || selected.size > 0}
+                className="h-8 w-8 rounded-lg"
+              />
+              {more && (
+                <>
+                  <span className="mx-0.5 h-4 w-px bg-border/80" aria-hidden="true" />
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    loading={appending}
+                    icon={<History className="h-3.5 w-3.5" />}
+                    onClick={() => void loadMore()}
+                  >
+                    {appending ? "加载中…" : "加载更早记录"}
+                  </Button>
+                </>
+              )}
+            </div>
+          </div>
+        )}
+      </PageHeader>
+      <div ref={viewport} data-track-viewport className="min-h-0 flex-1 overflow-y-auto px-2 pb-6 pt-2">
         {error && (
           <div className="p-6 text-center text-sm text-destructive">
-            操作失败：{error}
+            操作失败：{error} <Button size="sm" onClick={() => void load()}>重新加载</Button>
           </div>
         )}
         {loading ? (
           <RowsSkeleton rows={10} />
         ) : !error && tracks.length === 0 ? (
-          <EmptyState title={query.trim() ? tr("tools.history.noMatch") : tr("tools.history.empty")} />
+          <EmptyState title={filtered ? tr("tools.history.noMatch") : tr("tools.history.empty")} />
         ) : (
           <TrackList
+            viewport={viewport}
             tracks={tracks}
             showCollect
             showDownload

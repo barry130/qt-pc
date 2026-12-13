@@ -11,14 +11,14 @@ const DEFAULT_COVERS = [
   "/static/qt-media/default-playlist-cover.png",
 ];
 
-export function useFavoritePlaylistCover(): string | null {
+export function useFavoritePlaylistCover(enabled = true): string | null {
   const active = useKeepAliveActive();
   const version = useFavoritesStore(state => state.version);
   const selected = useRef<MyPlaylistSummary | null>(null);
   const [cover, setCover] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!active) return;
+    if (!active || !enabled) return;
     let cancelled = false;
     async function load(): Promise<void> {
       try {
@@ -60,7 +60,7 @@ export function useFavoritePlaylistCover(): string | null {
     }
     void load();
     return () => { cancelled = true; };
-  }, [active, version]);
+  }, [active, enabled, version]);
 
-  return cover;
+  return enabled ? cover : null;
 }

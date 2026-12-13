@@ -128,6 +128,27 @@ afterEach(() => {
 });
 
 describe("下载管理的播放入口", () => {
+  it("千首已下载只挂载附近任务，滚至末尾仍可播放整个列表", async () => {
+    state.tasks = Array.from({ length: 1000 }, (_, index) => task({ id: String(index), filePath: `D:/Music/${index}.mp3`, track: { ...onlineTrack, id: String(index), title: `歌曲${index}` } }));
+    render(<DownloadsPage />);
+    const viewport = screen.getByRole("list").parentElement!;
+    expect(screen.getAllByRole("listitem").length).toBeLessThan(60);
+    fireEvent.scroll(viewport, { target: { scrollTop: 56000 } });
+    expect(screen.getByText("歌曲999")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "播放全部已完成（1000）" }));
+    await waitFor(() => expect(mocks.playQueue.mock.calls[0]?.[0]).toHaveLength(1000));
+  });
+
+  it("筛选与文件名组合检索，隐藏的失败任务不会被重试", async () => {
+    state.tasks = [done, downloading, task({ id: "failed", status: "failed", filePath: null })];
+    render(<DownloadsPage />);
+    fireEvent.change(screen.getByRole("searchbox", { name: "搜索下载任务" }), { target: { value: "夜曲.mp3" } });
+    expect(screen.queryByRole("button", { name: /重试全部失败/ })).toBeNull();
+    expect(screen.getAllByRole("listitem")).toHaveLength(1);
+    fireEvent.change(screen.getByLabelText("下载状态"), { target: { value: "failed" } });
+    expect(await screen.findByText("没有匹配的下载任务")).toBeTruthy();
+  });
+
   it("重试全部失败只传失败任务，排除暂停、取消、已完成和正在下载", async () => {
     state.tasks = [done, downloading, task({ id: "failed-a", status: "failed" }),
       task({ id: "paused", status: "paused" }), task({ id: "canceled", status: "canceled" }),

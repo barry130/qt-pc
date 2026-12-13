@@ -23,6 +23,8 @@ const ACTIVE_STATUSES: DownloadTask["status"][] = [
 
 interface DownloadsStore {
   tasks: DownloadTask[];
+  completed: DownloadTask[];
+  loadFailed: boolean;
   /** 已下载完成的 db 主键集合 */
   downloaded: Set<string>;
   /** 正在下载 / 等待 / 暂停中的曲目 db 主键 */
@@ -33,32 +35,64 @@ interface DownloadsStore {
   isActive: (t: Pick<Track, "platform" | "id">) => boolean;
 }
 
+let refreshing: Promise<void> | undefined;
+let queued: Promise<void> | undefined;
+
+function completedTasks(previous: DownloadTask[], tasks: DownloadTask[]) {
+  const completed = tasks.filter((task) => task.status === "done" && task.filePath);
+  return previous.length === completed.length && completed.every((task, index) => {
+    const old = previous[index];
+    return old.id === task.id && old.updatedAt === task.updatedAt && old.filePath === task.filePath &&
+      old.track.id === task.track.id && old.track.platform === task.track.platform &&
+      old.track.title === task.track.title && old.track.singer === task.track.singer && old.track.album === task.track.album;
+  }) ? previous : completed;
+}
+
+function reuseSet(previous: Set<string>, next: Set<string>): Set<string> {
+  return previous.size === next.size && [...next].every((key) => previous.has(key)) ? previous : next;
+}
+
 export const useDownloadsStore = create<DownloadsStore>((set, get) => ({
   tasks: [],
+  completed: [],
+  loadFailed: false,
   downloaded: new Set<string>(),
   active: new Set<string>(),
   loaded: false,
 
-  refresh: async () => {
-    try {
-      const [tasks, ids] = await Promise.all([
-        ipc.listDownloads().catch(() => [] as DownloadTask[]),
-        ipc.listDownloadedTrackIds().catch(() => [] as string[]),
-      ]);
-      const list = Array.isArray(tasks) ? tasks : [];
-      const active = new Set<string>();
-      for (const t of list) {
-        if (ACTIVE_STATUSES.includes(t.status)) active.add(trackDbId(t.track));
-      }
-      set({
-        tasks: list,
-        downloaded: new Set(Array.isArray(ids) ? ids : []),
-        active,
-        loaded: true,
+  refresh: () => {
+    if (refreshing) {
+      queued ??= refreshing.then(() => {
+        queued = undefined;
+        return get().refresh();
       });
-    } catch {
-      set({ loaded: true });
+      return queued;
     }
+    const load = async () => {
+      try {
+        const [tasks, ids] = await Promise.all([
+          ipc.listDownloads(),
+          ipc.listDownloadedTrackIds().catch(() => null),
+        ]);
+        if (!Array.isArray(tasks)) throw new Error("下载列表读取失败");
+        const active = new Set<string>();
+        for (const task of tasks) {
+          if (ACTIVE_STATUSES.includes(task.status)) active.add(trackDbId(task.track));
+        }
+        set({
+          tasks,
+          completed: completedTasks(get().completed, tasks),
+          downloaded: Array.isArray(ids) ? reuseSet(get().downloaded, new Set(ids)) : get().downloaded,
+          active: reuseSet(get().active, active),
+          loaded: true,
+          loadFailed: false,
+        });
+      } catch {
+        set({ loaded: true, loadFailed: true });
+      }
+    };
+    refreshing = load().finally(() => { refreshing = undefined; });
+    return refreshing;
   },
 
   isDownloaded: (t) => get().downloaded.has(trackDbId(t)),

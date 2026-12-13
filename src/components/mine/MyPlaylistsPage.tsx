@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
+import { usePlaylistPins } from "@/hooks/useQuickPlaylist";
+import { Pin } from "lucide-react";
 import { ClipboardPaste, Heart, ImagePlus, Pencil, Plus, SlidersHorizontal } from "lucide-react";
 import { errMsg } from "@/lib/utils";
 import { useNavigate } from "@tanstack/react-router";
@@ -393,6 +395,7 @@ function Group(props: {
 }): React.JSX.Element {
   // 在线歌单的源展示名走数据包注册表（stores/sourceRegistry）
   const sourceLabel = useSourceLabelFn();
+  const pins = usePlaylistPins();
   return (
     <div className="px-6 pb-5">
       <h2 className="flex items-center gap-2 pb-3 pt-3 text-sm font-semibold">
@@ -404,7 +407,7 @@ function Group(props: {
         <p className="py-2 text-xs text-muted-foreground">{props.emptyHint}</p>
       ) : (
         <ul>
-        {props.items.map((p) => {
+        {[...props.items].sort((first, next) => Number(pins.pinned.includes(next.pid)) - Number(pins.pinned.includes(first.pid))).map((p) => {
           return (
             <li
               key={`${p.platform}:${p.pid}`}
@@ -448,6 +451,10 @@ function Group(props: {
                 </button>
               )}
 
+              <IconButton label={pins.pinned.includes(p.pid) ? "取消置顶" : "置顶歌单"} disabled={!pins.account} onClick={() => {
+                const pinned = pins.pinned.includes(p.pid) ? pins.pinned.filter((pid) => pid !== p.pid) : [p.pid, ...pins.pinned];
+                pins.save({ pinned, quick: pins.quick });
+              }}><Pin className={pins.pinned.includes(p.pid) ? "fill-current text-primary" : undefined} /></IconButton>
               {p.isSmart === true && props.onEditRules !== undefined && (
                 <IconButton
                   label="改规则"

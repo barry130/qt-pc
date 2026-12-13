@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Heart } from "lucide-react";
 import type { Track } from "@/types";
 import { CollectMenu } from "./CollectMenu";
+import { useQuickPlaylist } from "@/hooks/useQuickPlaylist";
 import { Popover } from "@/components/common/Popover";
 
 /**
@@ -25,6 +26,8 @@ export function CollectButton(props: {
   const { track, favorited } = props;
   const [open, setOpen] = useState(false);
   const [liked, setLiked] = useState(favorited);
+  const { quick, member, label } = useQuickPlaylist(track, liked);
+  const [quickPid, setQuickPid] = useState("");
 
   // 批量判定回来 / 别处收藏后，以列表层的结果为准
   useEffect(() => setLiked(favorited), [favorited]);
@@ -40,22 +43,24 @@ export function CollectButton(props: {
       trigger={(t) => (
         <button
           type="button"
-          title={liked ? "已收藏，点击管理收藏" : "收藏"}
-          aria-label={liked ? "已收藏，点击管理收藏" : "收藏"}
+          title={label ?? (liked ? "已收藏，点击管理收藏" : "收藏")}
+          aria-label={label ?? (liked ? "已收藏，点击管理收藏" : "收藏")}
           aria-expanded={t.open}
           aria-haspopup="menu"
           onClick={(e) => {
             e.stopPropagation();
+            setQuickPid(e.shiftKey ? "" : quick);
             t.toggle();
           }}
           className="flex shrink-0 items-center justify-center rounded p-1 text-muted-foreground transition-colors hover:bg-background hover:text-foreground"
         >
-          <Heart className={liked ? "h-3.5 w-3.5 fill-current text-primary" : "h-3.5 w-3.5"} />
+          <Heart className={liked ? member === false ? "h-3.5 w-3.5 text-primary" : "h-3.5 w-3.5 fill-current text-primary" : "h-3.5 w-3.5"} />
         </button>
       )}
     >
       {() => (
         <CollectMenu
+          quickPid={quickPid}
           track={track}
           onLikedChange={setLiked}
           onClose={() => setOpen(false)}

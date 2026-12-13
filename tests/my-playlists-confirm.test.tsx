@@ -27,6 +27,7 @@ vi.mock("@/services/ipc", () => ({
   pullLikes: vi.fn(async () => undefined),
 }));
 vi.mock("@/stores/auth", () => ({
+  useAuthStore: (selector: (state: { session: null }) => unknown) => selector({ session: null }),
   pullLikes: vi.fn(async () => undefined),
 }));
 vi.mock("@/stores/favorites", () => ({

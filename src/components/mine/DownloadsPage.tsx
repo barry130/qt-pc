@@ -6,6 +6,8 @@ import { errMsg } from "@/lib/utils";
 import type { DownloadTask, Track } from "@/types";
 import * as ipc from "@/services/ipc";
 import { useDownloadsStore } from "@/stores/downloads";
+import { matchesListeningQuery } from "@/lib/listening-tools";
+import { playOnClick, useListPreferences } from "@/stores/listPreferences";
 import { usePlayerStore } from "@/stores/player";
 import { toastError, toastSuccess } from "@/stores/toast";
 import { BatchDeleteButton, RowActions } from "@/components/common/RowActions";
@@ -13,6 +15,7 @@ import { IconButton } from "@/components/common/IconButton";
 import { PlayNextIcon } from "@/components/common/PlayNextIcon";
 import { CollectButton } from "@/components/mine/CollectButton";
 import { useFavoriteFlags } from "@/hooks/useFavoriteFlags";
+import { useRowWindow } from "@/hooks/useRowWindow";
 import { useFavoritesStore } from "@/stores/favorites";
 import { useKeepAliveActive } from "@/components/layout/keepAliveActive";
 
@@ -64,8 +67,21 @@ function playableLocalTrack(t: DownloadTask): Track | null {
  */
 export function DownloadsPage(): React.JSX.Element {
   const tr = useT();
-  const tasks = useDownloadsStore((s) => s.tasks);
+  const allTasks = useDownloadsStore((state) => state.tasks);
+  const density = useListPreferences((prefs) => prefs.density);
+  const [query, setQuery] = useState("");
+  const [status, setStatus] = useState("");
+  const [rate, setRate] = useState<{ speed: number; partial: boolean } | null>(null);
+  const sample = useRef<{ time: number; progress: Map<string, number> } | null>(null);
+  const tasks = useMemo(() => allTasks.filter((task) => (!status || task.status === status) &&
+    matchesListeningQuery(query, [task.track.title, task.track.singer, task.track.album, task.filePath ?? ""])), [allTasks, query, status]);
   const loaded = useDownloadsStore((s) => s.loaded);
+  const failed = useDownloadsStore((store) => store.loadFailed);
+  const viewport = useRef<HTMLDivElement>(null);
+  const windowed = useRowWindow<HTMLUListElement>(tasks.length, viewport);
+  useEffect(() => {
+    if (viewport.current) viewport.current.scrollTop = 0;
+  }, [query, status]);
   const refresh = useDownloadsStore((s) => s.refresh);
   const [dir, setDir] = useState("");
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -83,11 +99,7 @@ export function DownloadsPage(): React.JSX.Element {
     }
   }, [refresh]);
 
-  useEffect(() => {
-    void load();
-  }, [load]);
-
-  const hasActive = tasks.some(
+  const hasActive = allTasks.some(
     (t) => t.status === "downloading" || t.status === "pending",
   );
   // 本页常驻缓存（挂载后不再卸载）：轮询必须跟「可见性」绑定，否则用户切到
@@ -95,12 +107,41 @@ export function DownloadsPage(): React.JSX.Element {
   const active = useKeepAliveActive();
   useEffect(() => {
     if (!active) return;
-    void refresh();
-  }, [active, refresh]);
+    void load();
+    return () => { sample.current = null; };
+  }, [active, load]);
+  useEffect(() => {
+    if (!active) return;
+    const now = performance.now();
+    const previous = sample.current;
+    if (previous && now - previous.time < 800 && hasActive) return;
+    let bytes = 0;
+    let measured = 0;
+    let running = 0;
+    const progress = new Map<string, number>();
+    for (const task of allTasks) {
+      if (task.status !== "downloading") continue;
+      running++;
+      if (!task.totalBytes) continue;
+      const before = previous?.progress.get(task.id);
+      if (before !== undefined && before <= task.progress) {
+        bytes += (task.progress - before) * task.totalBytes;
+        measured++;
+      }
+      progress.set(task.id, task.progress);
+    }
+    setRate(previous && measured && now > previous.time ? { speed: bytes * 1000 / (now - previous.time), partial: measured < running } : null);
+    sample.current = { time: now, progress };
+  }, [active, allTasks, hasActive]);
   useEffect(() => {
     if (!active || !hasActive) return;
-    const timer = window.setInterval(() => void refresh(), 1000);
-    return () => window.clearInterval(timer);
+    let stopped = false;
+    const poll = async () => {
+      await refresh();
+      if (!stopped) timer = window.setTimeout(poll, 1000);
+    };
+    let timer = window.setTimeout(poll, 1000);
+    return () => { stopped = true; window.clearTimeout(timer); };
   }, [active, hasActive, refresh]);
 
   // 任务被删除 / 清空后，选择集里不能留下已不存在的 id（否则批量删除计数对不上）
@@ -331,6 +372,14 @@ export function DownloadsPage(): React.JSX.Element {
         </>}
       >
         {/* 多选 / 批量删除：与本地曲库同一套交互 */}
+        {allTasks.length > 0 && <div className="flex flex-wrap items-center gap-3 px-6 py-2 text-sm">
+          <input type="search" className="w-52 rounded border bg-background px-2 py-1" placeholder="歌曲、歌手、专辑或路径" aria-label="搜索下载任务" value={query} onChange={(event) => setQuery(event.target.value)} />
+          <select className="bg-background" aria-label="下载状态" value={status} onChange={(event) => setStatus(event.target.value)}>
+            <option value="">全部状态</option>
+            {Object.entries(STATUS_LABEL).map(([value, label]) => <option key={value} value={value}>{label}任务</option>)}
+          </select>
+          <span className="text-muted-foreground">{tasks.length} / {allTasks.length} 项{rate && ` · ${rate.partial ? "部分任务速率" : "总速率"}约 ${rate.speed >= 1048576 ? `${(rate.speed / 1048576).toFixed(1)} MiB/s` : `${Math.round(rate.speed / 1024)} KiB/s`}`}</span>
+        </div>}
         {tasks.length > 0 && (
           <div className="flex flex-wrap items-center gap-2">
             <label
@@ -351,9 +400,9 @@ export function DownloadsPage(): React.JSX.Element {
               />
             </label>
             <BatchDeleteButton
-              count={selected.size}
+              count={selTasks.length}
               onDelete={async (deleteFile) => {
-                await ipc.deleteDownloads([...selected], deleteFile);
+                await ipc.deleteDownloads(selTasks.map((task) => task.id), deleteFile);
                 await load();
               }}
               onDeleted={() => setSelected(new Set())}
@@ -410,14 +459,15 @@ export function DownloadsPage(): React.JSX.Element {
         )}
       </PageHeader>
 
-      <div className="min-h-0 flex-1 overflow-y-auto pb-6 pt-2">
+      {failed && <button className="py-2 text-sm text-destructive" onClick={() => void load()}>下载列表读取失败，点击重试</button>}
+      <div ref={viewport} className="min-h-0 flex-1 overflow-y-auto pb-6 pt-2">
         {!loaded ? (
           <RowsSkeleton rows={6} className="px-2" />
-        ) : tasks.length === 0 ? (
-          <EmptyState title="还没有下载任务" />
+        ) : failed && !tasks.length ? null : tasks.length === 0 ? (
+          <EmptyState title={allTasks.length ? "没有匹配的下载任务" : "还没有下载任务"} />
         ) : (
-          <ul>
-            {tasks.map((t) => (
+          <ul ref={windowed.group} style={windowed.style} className={density === "compact" ? "[&>li]:py-1" : density === "comfortable" ? "[&>li]:py-5" : undefined}>
+            {tasks.slice(windowed.start, windowed.end).map((t) => (
               <TaskRow
                 key={t.id}
                 task={t}
@@ -494,9 +544,9 @@ function TaskRow(props: {
       onClick={(e) => {
         if (!props.onPlay) return;
         if ((e.target as HTMLElement).closest("button, input, [role='menu']")) return;
-        props.onPlay();
+        if (playOnClick(e.detail)) props.onPlay();
       }}
-      className={`border-b border-border/40 px-6 py-3.5 transition-colors duration-fast ${
+      className={`relative border-b border-border/40 px-6 py-3.5 transition-colors duration-fast ${
         props.selected ? "bg-secondary/80" : "hover:bg-secondary/40"
       } ${
         props.onPlay ? "cursor-pointer" : ""
@@ -601,7 +651,7 @@ function TaskRow(props: {
       </div>
 
       {inFlight && (
-        <div className="mt-2 h-1 w-full overflow-hidden rounded bg-secondary">
+        <div className="absolute inset-x-6 bottom-0 h-1 overflow-hidden rounded bg-secondary">
           <div
             className="h-full bg-primary transition-[width] duration-slow ease-soft"
             style={{ width: `${pct}%` }}
