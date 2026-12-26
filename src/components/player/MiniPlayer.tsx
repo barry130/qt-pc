@@ -22,7 +22,7 @@ import { useNowPlayingCover } from "@/hooks/useNowPlayingLocalMedia";
 import { toggleMiniPlayer } from "@/services/ipc";
 import { cn } from "@/lib/utils";
 import { log } from "@/lib/logger";
-import { Spinner } from "@/components/ui";
+import { Spinner } from "@/components/ui/spinner";
 
 /**
  * 迷你播放器窗口（REQUIREMENTS §3.21.7.2 / DESIGN §4.3）。

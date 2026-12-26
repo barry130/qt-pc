@@ -204,20 +204,13 @@ node scripts/sync-config.mjs      # 或 pnpm config:sync
 
 > Linux 的 deb/AppImage 与 macOS 的 app/dmg 没有安装器脚本，行为见 `docs/PACKAGING.md`。
 
-`tauri.conf.json` 的 `bundle.windows.nsis.template` 指向 `src-tauri/nsis/installer.nsi`
-（Tauri 2.5.0 官方模板 + 18 行补丁）：
+`tauri.conf.json` 的 `bundle.windows.nsis.template` 指向 `src-tauri/nsis/installer.nsi`，基于 Tauri CLI 2.13.1 的官方模板，保留三处标有 `QuietMusic custom patch` 的定制。
 
-- **升级 / 同版本重装 → 不再弹「系统中已存在…是否卸载」页**，直接原地覆盖安装；
-  用户数据（`%APPDATA%\QuietMusic`）不受影响。
-- 仍会弹的两种情况：从 WiX/MSI 安装迁移（旧 MSI 必须先卸）、降级（需用户确认回退）。
-- 原理：`PageReinstall` 的 create 回调里 `Abort` 会跳过整页，leave 回调不执行
-  （模板自身的「无既有安装」分支就依赖这个语义），因此不会触发卸载；
-  安装目录在 `.onInit` 的 `RestorePreviousInstallLocation` 里从注册表恢复，
-  与这个页面无关，自定义安装目录照旧沿用。
-- ⚠️ **升级 Tauri CLI 后必须重新提取模板并重打补丁**：模板正文藏在
-  `node_modules/@tauri-apps/cli/cli.win32-x64-msvc.node` 里（搜
-  `Custom page to ask user if he wants to reinstall`，向前找到 `Unicode true`），
-  重新提取后把那段 `Abort` 补丁再插到 `${If} $R0 = -1 … ${EndIf}` 之后。
+- `QuietMusicPageReinstall` 比较已安装的 NSIS 版本。同版重装和升级时调用 `Abort` 跳过选择页，直接沿用安装目录覆盖安装。WiX/MSI 迁移和降级交给官方 `PageReinstall` 处理。
+- 安装时将轻听注册到 `OpenWithProgids` 和 `RegisteredApplications`，通过 `--play` 打开文件。用户原有的默认播放器继续生效。
+- 卸载时只移除轻听自己的候选项、ProgID 和应用能力注册。
+
+升级 CLI 时按对应版本标签取出官方模板，核对 `pages/reinstall.nsh` 和快捷方式宏，再移植这三处定制。运行 `pnpm exec tauri build --runner cargo --bundles nsis --ci` 后，检查生成的安装脚本中五种扩展名、中文快捷方式、覆盖升级与降级分支。[官方模板](https://github.com/tauri-apps/tauri/blob/tauri-cli-v2.13.1/crates/tauri-bundler/src/bundle/windows/nsis/installer.nsi)
 
 ## 7. 常见坑（本项目实测）
 

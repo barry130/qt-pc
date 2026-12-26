@@ -25,6 +25,8 @@ export default defineConfig({
   test: {
     // 保留原 worker threads 池；进程级 NODE_OPTIONS 在 setup 之前禁用宿主 Storage。
     pool: "threads",
+    // Windows 切换 Node 版本时分别保留转换缓存，避免在 node_modules 中互相清理。
+    fsModuleCachePath: path.join(root, "_tmp", "vitest-cache", "modules", process.versions.node),
     environment: "node",
     include: ["tests/**/*.test.ts", "tests/**/*.test.tsx"],
     // 每个用例结束后卸载 React 树并排空更新队列，避免 jsdom 拆除后

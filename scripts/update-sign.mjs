@@ -4,7 +4,7 @@
 // 用法：
 //   node scripts/update-sign.mjs keygen [目录]          生成密钥对（默认 .signing/）
 //   node scripts/update-sign.mjs sign <安装包文件>      生成 <文件>.sig（base64 单行）
-//   node scripts/update-sign.mjs verify <文件> [sig]    用本地私钥自验（发版前 sanity check）
+//   node scripts/update-sign.mjs verify <文件> [sig]    按客户端内嵌公钥验签
 //
 // 私钥约定：默认读 .signing/ed25519.key（已在 .gitignore），或环境变量 QT_UPDATE_KEY。
 // 公钥以 base64（raw 32 字节）硬编码在 src-tauri/src/astral.rs 的
@@ -29,6 +29,11 @@ function b64urlToB64(s) {
 }
 
 function loadPrivateKey() {
+  if (process.env.QT_UPDATE_SIGNING_KEY !== undefined) {
+    const pem = Buffer.from(process.env.QT_UPDATE_SIGNING_KEY, "base64");
+    if (!pem.length) throw new Error("缺少 QT_UPDATE_SIGNING_KEY");
+    return { key: createPrivateKey(pem), path: "GitHub Actions" };
+  }
   const path = process.env.QT_UPDATE_KEY || DEFAULT_KEY_PATH;
   if (!existsSync(path)) {
     console.error(`私钥不存在：${path}`);
@@ -74,6 +79,19 @@ function sign(file) {
   console.log(`（私钥：${path}；发布时与安装包同目录上传）`);
 }
 
+function clientPublicKey() {
+  const source = readFileSync(join(ROOT, "src-tauri/src/astral.rs"), "utf8");
+  const encoded = source.match(/^pub const UPDATE_SIGN_PUBKEY_B64:\s*&str\s*=\s*"([^"]+)";/m)?.[1];
+  const raw = Buffer.from(encoded ?? "", "base64");
+  if (raw.length !== 32 || raw.toString("base64") !== encoded) {
+    throw new Error("无法读取客户端内嵌的 Ed25519 公钥");
+  }
+  return createPublicKey({
+    key: { kty: "OKP", crv: "Ed25519", x: raw.toString("base64url") },
+    format: "jwk",
+  });
+}
+
 function verify(file, sigPath) {
   if (!file || !existsSync(file)) {
     console.error(`用法：node scripts/update-sign.mjs verify <文件> [<文件>.sig]`);
@@ -84,15 +102,10 @@ function verify(file, sigPath) {
     console.error(`签名文件不存在：${sigFile}`);
     process.exit(1);
   }
-  const { key } = loadPrivateKey();
-  // .sig 文件是 base64 文本（与 Rust 侧 verify_installer_signature_with 同口径）
-  const sig = Buffer.from(readFileSync(sigFile, "utf8").trim(), "base64");
-  const ok = cryptoVerify(
-    null,
-    readFileSync(file),
-    createPublicKey(key),
-    sig,
-  );
+  const encoded = readFileSync(sigFile, "utf8").trim();
+  const sig = Buffer.from(encoded, "base64");
+  const ok = sig.length === 64 && sig.toString("base64") === encoded
+    && cryptoVerify(null, readFileSync(file), clientPublicKey(), sig);
   console.log(ok ? "签名验证通过" : "签名验证失败");
   process.exit(ok ? 0 : 1);
 }

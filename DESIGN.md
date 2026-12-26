@@ -4214,7 +4214,7 @@ PC 端规则：
 | 事项 | 做法 |
 |---|---|
 | 安装器 | NSIS，`installMode: currentUser`（免管理员，避免 UAC 拦截自动更新） |
-| 升级体验 | 自定义模板 `src-tauri/nsis/installer.nsi`（Tauri 官方模板 + 18 行补丁）：**升级 / 同版本重装不再询问是否卸载**，直接原地覆盖安装，用户数据不动；仅「从 WiX/MSI 迁移」与「降级」仍提示。原理与 CLI 升级后的重新提取步骤见 `docs/CONFIG.md` §6 |
+| 升级体验 | 自定义模板 `src-tauri/nsis/installer.nsi`（Tauri CLI 2.13.1 模板及覆盖升级、文件关联定制）：**升级 / 同版本重装不再询问是否卸载**，直接原地覆盖安装，用户数据不动；仅「从 WiX/MSI 迁移」与「降级」仍提示。原理与 CLI 升级后的重新提取步骤见 `docs/CONFIG.md` §6 |
 | 静默参数 | 更新时以 `/S`（或 Tauri Updater 默认参数）启动新安装器，安装完成后重启应用 |
 | 退出时机 | 先落盘播放现场与数据库（`PRAGMA wal_checkpoint`），再启动安装器并退出，避免 SQLite 被强杀导致 `-wal` 残留 |
 | 校验 | 下载完成后先比对 `md5` 与 `fileSize`，任一不符即删除临时文件并报错，**不进入安装** |

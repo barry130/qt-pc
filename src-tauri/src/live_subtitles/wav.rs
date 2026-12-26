@@ -99,8 +99,10 @@ fn wav_data_chunk(wav: &[u8]) -> Option<&[u8]> {
 /// 产生幻觉输出，调用方应在进入引擎/模型前短路返回空窗。
 pub fn wav_is_digital_silence(wav: &[u8]) -> bool {
     match wav_data_chunk(wav) {
-        Some(data) => !data.is_empty()
-            && data.chunks_exact(2).all(|b| i16::from_le_bytes([b[0], b[1]]).unsigned_abs() <= 1),
+        Some(data) => {
+            let (samples, _) = data.as_chunks::<2>();
+            !data.is_empty() && samples.iter().all(|b| i16::from_le_bytes(*b).unsigned_abs() <= 1)
+        }
         None => false,
     }
 }

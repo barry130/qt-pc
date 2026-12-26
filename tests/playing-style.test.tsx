@@ -171,7 +171,8 @@ describe("播放页背景独立保存", () => {
 describe("画廊和纯净歌词", () => {
   it.each(["gallery", "focus"] as const)("%s 保留三句布局、逐字染色、译文及上下句跳播", (variant) => {
     // jsdom 不解析包含 CSS 变量的渐变，直接观察交给浏览器的词内填充值。
-    const gradients = vi.spyOn(CSSStyleDeclaration.prototype, "backgroundImage", "set");
+    const stylePrototype = Object.getPrototypeOf(document.body.style) as CSSStyleDeclaration;
+    const gradients = vi.spyOn(stylePrototype, "backgroundImage", "set");
     const lines = [{ timeMs: 1000, text: "开头" }, { timeMs: 3000, text: "" },
       { timeMs: 5000, text: "你好", translation: "Hello", romanization: "nǐ hǎo", words: [{ text: "你好", startMs: 0, durationMs: 2000 }] },
       { timeMs: 9000, text: "世界" }];

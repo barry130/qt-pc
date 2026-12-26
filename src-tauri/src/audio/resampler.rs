@@ -392,7 +392,7 @@ mod tests {
         let dc = [0.25f32, -0.5f32].repeat(4410);
         let out_dc = resample_offline(&dc, 2, 44_100, 48_000);
         assert_eq!(out_dc.len(), 4800 * 2);
-        for pair in out_dc.chunks_exact(2) {
+        for pair in out_dc.as_chunks::<2>().0 {
             assert_eq!(pair[0], 0.25);
             assert_eq!(pair[1], -0.5);
         }

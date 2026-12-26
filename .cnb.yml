@@ -84,7 +84,7 @@
     lfs: false
     submodules: false
   docker:
-    image: node:22
+    image: node:26.15.1
   ifNewBranch: true
   ifModify:
     - "src/**"
@@ -92,6 +92,7 @@
     - "index.html"
     - "package.json"
     - "pnpm-lock.yaml"
+    - "pnpm-workspace.yaml"
     - "vite.config.ts"
     - "tsconfig.json"
     - "app.config.json"
@@ -100,7 +101,7 @@
     - name: 安装依赖
       script: |
         set -e
-        npm install -g pnpm@11.7.0
+        npm install -g pnpm@12.31.0
         pnpm install --frozen-lockfile
     - name: 类型检查与单测
       script: |
@@ -133,7 +134,7 @@ v*:
         lfs: false
         submodules: false
       docker:
-        image: node:22
+        image: node:26.15.1
       # 墙钟上限 2 小时：绝大部分时间花在等 GitHub 三平台矩阵构建上。
       # 不用额外调小「无输出超时」—— 轮询每 60 秒打一行日志，本来就不会触发
       # 默认的 10 分钟无输出超时；下载阶段静默也远不到 10 分钟。
@@ -186,12 +187,12 @@ v*:
         - name: 等 GitHub Release 出包并下载
           env:
             GITHUB_REPO: barry130/qt-pc
-            # 45 分钟：GitHub 上 gate + 三平台矩阵 + 发布，实测 25~40 分钟。
+            # 预留 90 分钟等待测试与构建，余下时间用于下载和镜像。
             # 轮询间隔 60s：查资产列表走 github.com 网页端（不占 REST 配额），
             # 但也别把人家当 API 压，60s 一次足够（Release 是原子发布的，
             # 最多也就多等一分钟）。
-            # node:22 镜像自带 node，用它做 HTML 解析、流式下载与 sha256 校验。
-            WAIT_SECONDS: "2700"
+            # node:26.15.1 镜像自带 node，用它做 HTML 解析、流式下载与 sha256 校验。
+            WAIT_SECONDS: "5400"
             POLL_SECONDS: "60"
           script: |
             mkdir -p artifacts
@@ -217,43 +218,8 @@ v*:
           script: |
             set +e
             (
-            fail=0
-            n_exe=$(ls artifacts/*-setup.exe 2>/dev/null | wc -l)
-            n_sig=$(ls artifacts/*-setup.exe.sig 2>/dev/null | wc -l)
-            n_deb=$(ls artifacts/*.deb 2>/dev/null | wc -l)
-            n_app=$(ls artifacts/*.AppImage 2>/dev/null | wc -l)
-            n_dmg=$(ls artifacts/*.dmg 2>/dev/null | wc -l)
-            echo "exe=$n_exe sig=$n_sig deb=$n_deb AppImage=$n_app dmg=$n_dmg"
-            [ "$n_exe" -eq 3 ] || { echo "::error::Windows 安装包应为 3 个，实际 $n_exe"; fail=1; }
-            [ "$n_sig" -eq 3 ] || { echo "::error::签名文件应为 3 个，实际 $n_sig"; fail=1; }
-            [ "$n_deb" -ge 1 ] || { echo "::error::缺少 .deb"; fail=1; }
-            [ "$n_app" -ge 1 ] || { echo "::error::缺少 .AppImage"; fail=1; }
-            [ "$n_dmg" -ge 1 ] || { echo "::error::缺少 .dmg"; fail=1; }
-            [ "$fail" -eq 0 ] || exit 1
-            # 每个 .exe 必须有同名 .sig：应用内更新装之前会强制验签（ed25519）。
-            for f in artifacts/*-setup.exe; do
-              [ -s "$f.sig" ] || { echo "::error::缺少或为空的签名文件 $f.sig"; exit 1; }
-            done
-            # 不做密码学验签：私钥只存在于 GitHub 侧（签名与验签都在 build 阶段
-              # 跑过 update-sign.mjs sign/verify，这里拿不到私钥）。这里只能做结构
-              # 校验 —— ed25519 签名恒为 64 字节，而 64 = 3×21 + 1，所以 base64 之后
-              # 恒为 88 个字符、且结尾一定是两个 '='（不是一个！写成 {88}= 会误判）。
-            for f in artifacts/*-setup.exe.sig; do
-              len=$(tr -d '\r\n' < "$f" | wc -c)
-              if [ "$len" -ne 88 ]; then
-                echo "::error::$f 长度 $len 字节，不是合法的 base64 ed25519 签名（应为 88）"
-                exit 1
-              fi
-              if ! tr -d '\r\n' < "$f" | grep -Eq '^[A-Za-z0-9+/]{86}==$'; then
-                echo "::error::$f 不是合法的 base64 单行 ed25519 签名（应为 86 个 base64 字符 + 两个 '='）"
-                exit 1
-              fi
-            done
-            # 任何产物都不得为 0 字节：下载中断最典型的表现是 GitHub 的 HTML
-            # 错误页 / 302 中间页被落到了目标文件名上。
-            for f in artifacts/*; do
-              [ -s "$f" ] || { echo "::error::空文件 $f"; exit 1; }
-            done
+            # 与 GitHub 发布端共用文件名、架构、版本、数量和客户端内嵌公钥校验。
+            node scripts/check-release.mjs artifacts || exit 1
             # 每个产物的内容都要和 GitHub 上公布的摘要/字节数对得上
             #（截断的下载、被劫持塞进来的 HTML 错误页都会在这里暴露；
             #  fetch 脚本里已经边下边算过一遍，这里是换个进程再复核一次）。

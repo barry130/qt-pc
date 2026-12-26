@@ -1010,7 +1010,7 @@ mod tests {
         });
         // 剩余 1,976 帧（3,952 样本）一帧不丢、左右声道不翻转（左正右负）。
         assert_eq!(rest.len(), (total_frames - 1_024) * 2);
-        for pair in rest[256..].chunks_exact(2) {
+        for pair in rest[256..].as_chunks::<2>().0 {
             assert!(pair[0] > 0.3, "left channel corrupted: {}", pair[0]);
             assert!(pair[1] < -0.5, "right channel corrupted: {}", pair[1]);
         }

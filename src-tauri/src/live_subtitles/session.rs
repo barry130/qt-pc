@@ -428,8 +428,8 @@ mod tests {
                     self.entered.send(()).unwrap();
                     self.release.lock().unwrap().recv_timeout(Duration::from_secs(10)).unwrap();
                 }
-                let samples: Vec<i16> = wav[44..].chunks_exact(2)
-                    .map(|bytes| i16::from_le_bytes([bytes[0], bytes[1]])).collect();
+                let (pcm, _) = wav[44..].as_chunks::<2>();
+                let samples: Vec<i16> = pcm.iter().copied().map(i16::from_le_bytes).collect();
                 let mean = samples.iter().map(|x| i64::from(*x)).sum::<i64>() / samples.len() as i64;
                 Ok(vec![LiveCue { start_ms: 0, end_ms: 50, text: mean.to_string() }])
             }

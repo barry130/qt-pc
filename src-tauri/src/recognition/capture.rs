@@ -49,7 +49,7 @@ where T: SizedSample + Sample, f32: FromSample<T> {
     let channels = config.channels as usize;
     let mut buffer = MicrophoneBuffer::new(cap);
     let capture_failed = Arc::clone(&failed);
-    device.build_input_stream(config, move |data: &[T], _| {
+    device.build_input_stream(*config, move |data: &[T], _| {
         for frame in data.chunks_exact(channels) {
             if buffer.completed >= WINDOW_COUNT { break; }
             let value = frame.iter().map(|sample| sample.to_sample::<f32>()).sum::<f32>() / channels as f32;

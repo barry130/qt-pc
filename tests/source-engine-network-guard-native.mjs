@@ -1,5 +1,5 @@
 // Run the actual Rust module with a fake Tauri IPC boundary, without Cargo/target writes.
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { globSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
@@ -29,16 +29,18 @@ try {
     env[name === 'SOURCE_ENGINE_LABEL' ? 'SOURCE_WINDOW_LABEL_FILE' : 'LYRIC_WINDOW_LABEL_FILE'] = labelFile;
   }
   const target = process.env.CARGO_TARGET_DIR || join(nativeRoot, 'target', 'native-check');
-  const deps = join(target, 'debug', 'deps');
-  const logging = readdirSync(deps)
-    .filter(name => /^liblog-.*\.rlib$/.test(name))
-    .map(name => join(deps, name))
+  const debug = join(target, 'debug');
+  // Cargo 1.100 puts each crate's artifacts in its own build directory.
+  const current = globSync('build/log/*/out/liblog-*.rlib', { cwd: debug });
+  const candidates = current.length ? current : globSync('deps/liblog-*.rlib', { cwd: debug });
+  const logging = candidates
+    .map(name => join(debug, name))
     .sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)[0];
   if (!logging) throw new Error('No existing native log rlib; build native crate dependencies first');
   const executable = join(output, process.platform === 'win32' ? 'ipc-guard-tests.exe' : 'ipc-guard-tests');
   const compilation = spawnSync('rustc', [
     '--edition=2021', '--test', join(testDir, 'source-engine-network-guard-native.rs'),
-    '--extern', `log=${logging}`, '-L', `dependency=${deps}`, '-o', executable,
+    '--extern', `log=${logging}`, '-L', `dependency=${dirname(logging)}`, '-o', executable,
   ], { env, stdio: 'inherit' });
   if (compilation.error) throw compilation.error;
   if (compilation.status !== 0) {

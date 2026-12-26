@@ -80,10 +80,11 @@ pub(crate) fn recommended_whisper_model_path(raw: &str) -> Result<PathBuf, Strin
     }
     let mut header = [0u8; RECOMMENDED_MODEL_HEADER.len() * 4];
     file.read_exact(&mut header).map_err(|_| "模型文件不完整")?;
-    if !header
-        .chunks_exact(4)
+    let (fields, _) = header.as_chunks::<4>();
+    if !fields
+        .iter()
         .zip(RECOMMENDED_MODEL_HEADER)
-        .all(|(field, expected)| field == expected.to_le_bytes())
+        .all(|(field, expected)| *field == expected.to_le_bytes())
     {
         return Err("Whisper 模型不是推荐的 GGML base 模型".into());
     }

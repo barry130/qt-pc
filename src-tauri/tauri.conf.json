@@ -35,6 +35,7 @@
   "bundle": {
     "active": true,
     "targets": ["nsis"],
+    "useLocalToolsDir": true,
     "fileAssociations": [
       {
         "ext": ["mp3", "flac", "wav", "ogg", "m4a"],

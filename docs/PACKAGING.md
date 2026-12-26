@@ -75,8 +75,9 @@
 | `publish` | `ubuntu-latest` | **唯一发布点**：汇总三个 job 的产物 → 校验齐全（3 exe / 3 sig / deb / AppImage / dmg）→ 生成说明 → 建 GitHub Release |
 
 三个 Windows 架构用**原生 MSVC 目标**并行构建（`x86_64-pc-windows-msvc` /
-`i686-pc-windows-msvc` / `aarch64-pc-windows-msvc`），不是交叉编译，因此不再需要
-cargo-xwin、`mt.exe` 垫片和自定义构建镜像。
+`i686-pc-windows-msvc` / `aarch64-pc-windows-msvc`）。本地从 x64 构建其他架构时，
+需安装对应的 Rust target 和 MSVC 工具。x86 还需要 NASM（发布任务下载并校验 3.02），
+ARM64 需要 LLVM 的 `clang` 和 `clang-cl`。确保这些工具在 PATH 中。
 
 **单一发布点**：只有 `publish` job 会创建 Release，三个构建 job 只上传中间产物。
 任何一个平台构建失败都不会留下「半个 Release」，`.sig` 缺一个也会在发版前被拦下。

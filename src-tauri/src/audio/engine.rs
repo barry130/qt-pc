@@ -3459,7 +3459,7 @@ struct EngineDeps {
 /// rodio 的默认回调只 `eprintln!`（`stream.rs::default_error_callback`），应用侧
 /// 对「输出流坏死」一无所知 —— 这正是播放静默卡死能瞒过所有监控的原因。
 /// 回调里**不写日志**（可能跑在音频实时线程上），只投一条 channel 消息。
-fn stream_error_callback(tx: Sender<AudioCmd>) -> impl FnMut(cpal::StreamError) + Send + 'static {
+fn stream_error_callback(tx: Sender<AudioCmd>) -> impl FnMut(cpal::Error) + Send + 'static {
     move |e| {
         let _ = tx.send(AudioCmd::StreamError {
             message: e.to_string(),

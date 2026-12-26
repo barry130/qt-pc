@@ -8,7 +8,7 @@ import {
   type LyricFontSize,
 } from "@/hooks/useLyricFontSize";
 import { Popover } from "@/components/common/Popover";
-import { Button } from "@/components/ui";
+import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
 /**

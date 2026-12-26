@@ -8,7 +8,7 @@
 //
 // 退出码 0 = 一切齐全；1 = 缺 Release、缺附件或有多余附件。
 //
-// 为什么用 node 而不是 curl：附件列表是 JSON，本地 node:22 镜像自带运行时，
+// 为什么用 node 而不是 curl：附件列表是 JSON，本地 Node 镜像自带运行时，
 // 而 curl 未必在 /bin/sh 的 PATH 里（镜像里 PATH 只有 /usr/local/bin:/usr/bin 等）。
 
 import { readdirSync, statSync } from "node:fs";

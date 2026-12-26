@@ -15,10 +15,10 @@ if (!existsSync(entry)) {
   const require = createRequire(import.meta.url);
   const vitest = path.join(path.dirname(require.resolve("vitest/package.json")), "vitest.mjs");
   console.log(`Account integration uses real registered source handlers: ${entry}`);
-  const result = spawnSync(process.execPath, [vitest, "run", "tests/account-auth-session.test.ts"], {
+  const result = spawnSync(process.execPath, [vitest, "run", "--configLoader", "native", "tests/account-auth-session.test.ts"], {
     cwd: root,
     stdio: "inherit",
-    env: { ...process.env, QT_ACCOUNT_META_ENTRY: path.relative(path.join(root, "tests"), entry).split(path.sep).join("/") },
+    env: { ...process.env, QT_ACCOUNT_META_ENTRY: entry.split(path.sep).join("/") },
   });
   if (result.error) throw result.error;
   process.exitCode = result.status ?? 1;

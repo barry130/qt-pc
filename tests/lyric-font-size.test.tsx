@@ -144,8 +144,8 @@ describe("LyricScroller 字号契约", () => {
 
   it("默认高亮 20px、非高亮 16px，都是 rem（跟随全局字体缩放）", () => {
     renderScroller();
-    expect(row(0).style.fontSize).toBe("1.250rem");
-    expect(row(1).style.fontSize).toBe("1.000rem");
+    expect(row(0).style.fontSize).toBe("1.25rem");
+    expect(row(1).style.fontSize).toBe("1rem");
   });
 
   it.each([LYRIC_FONT_SIZE_MIN, 20, 24, LYRIC_FONT_SIZE_MAX])("字号 %i 时逐字和普通行的副歌词都明显小于本行原文", (size) => {

@@ -466,7 +466,7 @@ fn labels_from_predictions(
 
     let classes = genre_classes()?;
     let mut average = vec![0.0f64; CLASS_COUNT];
-    for row in predictions.chunks_exact(CLASS_COUNT) {
+    for row in predictions.as_chunks::<CLASS_COUNT>().0 {
         let mut probabilities = row.to_vec();
         normalize_prediction_row(&mut probabilities)?;
         for (score, probability) in average.iter_mut().zip(probabilities) {

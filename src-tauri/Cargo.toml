@@ -4,15 +4,15 @@ version = "3.1.2"
 description = "轻听 PC 版 - 轻量级桌面聚合音乐播放器"
 authors = ["QuietMusic"]
 edition = "2021"
-# rodio 0.22.2 的 MSRV 为 1.87；MSRV 感知解析器会据此挑选依赖版本，必须同步抬高
-rust-version = "1.87"
+# 与 CI / rust-toolchain.toml 对齐，供 Cargo 解析兼容依赖。
+rust-version = "1.101.0"
 
 [lib]
 name = "quietmusic_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
-tauri-build = { version = "2", features = [] }
+tauri-build = { version = "2.8.1", features = [] }
 # 显式给 indexmap 开 std：schemars 0.8.22（tauri-build 传递依赖）声明
 # `indexmap = { version = "1.2", features = ["serde-1"] }`，不含 std。indexmap 1.9.3
 # 的 `IndexMap<K, V, S = RandomState>` 默认值由 build.rs 的 `autocfg::emit("has_std")`
@@ -26,38 +26,38 @@ tauri-build = { version = "2", features = [] }
 indexmap = { version = "1.9", features = ["std"] }
 
 [dependencies]
-# 钉 2.12.1：tao 0.37 / windows 0.62 链条。taskbar.rs / lyric_window.rs 的
+# 钉 2.13.1：tao 0.38 / windows 0.62 链条。taskbar.rs / lyric_window.rs 的
 # Win32 调用已按 windows 0.62 适配；再升 tauri 时同样要连带评估 windows 依赖。
 # macos-private-api：桌面歌词窗口 transparent(true) 在 macOS 需要
 # NSWindowPrivateApi（与 tauri.conf.json 的 app.macOSPrivateApi 配对，
 # 只影响 macOS 构建，Windows/Linux 忽略该特性）。
-tauri = { version = "=2.12.1", features = ["tray-icon", "macos-private-api"] }
+tauri = { version = "=2.13.1", features = ["tray-icon", "macos-private-api"] }
 # 系统通知（Windows toast 等）：自动切歌熔断发生在后台，应用内错误条看不到
-tauri-plugin-notification = "2"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+tauri-plugin-notification = "2.8.1"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
 # 实时字幕：libloading 直载官方 sherpa-onnx C 共享库（无 bindgen/libclang）
-libloading = "0.8"
-quick-xml = "0.42"
+libloading = "0.9.1"
+quick-xml = "0.43.0"
 m3u8-rs = "6.0.1"
-mpeg2ts = "=0.4.0"
+mpeg2ts = "=0.6.1"
 tempfile = "3"
-if-addrs = "0.14"
-thiserror = "2.0.21"
+if-addrs = "0.16.0"
+thiserror = "2.0.24"
 async-trait = "0.1"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "io-util"] }
+tokio = { version = "1.55.0", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "io-util"] }
 # socks = SOCKS5 代理（设置页「网络」分区的代理模式之一）；system-proxy =
 # 「跟随系统」模式读取 Windows 的 WinHTTP/WinINET 代理设置。两者都不引新依赖，
 # reqwest 的同一份源码按特性裁剪。
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "stream", "blocking", "multipart", "query", "socks", "system-proxy"] }
 # 0.22 起 Decoder::builder().with_byte_len() 会把总字节数透传给 symphonia 的
 # MediaSource，FLAC 的二分定位不再因 byte_len 缺失而报 Unseekable（进度条拖拽修复）
-rodio = { version = "0.22.2", features = ["symphonia-all"] }
+rodio = { version = "0.23.0", features = ["symphonia-all"] }
 # 固定纯 Rust/MIT 相位声码器：128 帧 hop，保持采样率和播放时长不变。
 pitch_shift = "=2.1.0"
-# 音频输出设备枚举 / 默认设备变化检测（与 rodio 0.22.2 内置的 cpal 0.17 对齐，不引入新副本）
-cpal = "0.17"
-# 本地音乐库元数据读取（DESIGN §13）：与 rodio 0.22.2 内置的 symphonia 0.5.5 同版本，不引入新副本
+# 音频输出设备枚举 / 默认设备变化检测（与 rodio 0.23 内置的 cpal 0.18 对齐，不引入新副本）
+cpal = "0.18.2"
+# 本地音乐库元数据读取（DESIGN §13）：与 rodio 0.23 内置的 symphonia 0.5.5 同版本，不引入新副本
 # 这里列的不是「实际能解码的全部格式」：rodio 那边开了 `symphonia-all`
 # （= symphonia/all-formats + all-codecs），Cargo 的特性合并让同一个 symphonia 实例
 # 拿到全部编解码器（含 alac / aiff / caf / mkv / pcm / adpcm / mp1 / mp2）。
@@ -69,25 +69,25 @@ md-5 = "0.11"
 # 复用同一份源码不引入新副本
 ring = "0.17"
 # 离线语音引擎的官方 ZIP，只启用解压所需的 deflate。
-zip = { version = "=9.4.2", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+zip = { version = "=9.10.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 chfft = "=0.3.4"
-crc32fast = "1.5"
+crc32fast = "1.5.6"
 base64 = "0.23"
 # 同名 .lrc 的文本解码（UTF-8 失败按 GB18030 兜底，中文曲库里大量 GBK 歌词）：
 # reqwest 已把同一版本带进依赖树，不引入新副本
-encoding_rs = "0.8"
+encoding_rs = "0.8.44"
 fastrand = "2"
 # std/alloc：set_boxed_logger（file_logger 自定义 Logger 用）默认特性集下被裁掉
-log = { version = "0.4", features = ["std", "alloc"] }
-rusqlite = { version = "0.40.2", features = ["bundled"] }
+log = { version = "0.4.35", features = ["std", "alloc"] }
+rusqlite = { version = "0.44.0", features = ["bundled"] }
 # 本地库文件夹监听（A3）：Windows 走 ReadDirectoryChangesW、macOS 走 FSEvents、
 # Linux 走 inotify（notify 自己按平台挑后端）。只监听扫描目录，事件在
 # library_watch.rs 里合并去抖后再增量入库。
-notify = { version = "8.2.0", default-features = false, features = ["macos_fsevent"] }
-tauri-plugin-global-shortcut = "2.3.2"
-tauri-plugin-dialog = "2.7"
+notify = { version = "9.0.1", default-features = false, features = ["macos_fsevent"] }
+tauri-plugin-global-shortcut = "2.4.1"
+tauri-plugin-dialog = "2.9.0"
 # 单实例：第二个实例拉起时把已有主窗口带到前台（必须最先注册，见 lib.rs）
-tauri-plugin-single-instance = "2"
+tauri-plugin-single-instance = "2.5.5"
 # 开机自启（Windows 注册表 Run 键）
 tauri-plugin-autostart = "2"
 # 系统媒体控制（Windows SMTC / Linux MPRIS / macOS 正在播放）：系统媒体面板 +
@@ -95,15 +95,14 @@ tauri-plugin-autostart = "2"
 # Linux 的 MPRIS 后端必须显式开 dbus 或 zbus 之一（souvlaki 源码
 # platform/mpris/mod.rs 对两者皆缺时 compile_error!），这里选 use_zbus：
 # 纯 Rust，不引入 libdbus-1 系统库依赖，容器/发行版适配面最广。
-souvlaki = { version = "0.8.3", default-features = false }
+souvlaki = { version = "0.9.3", default-features = false }
 
 # 下载成品内嵌封面 / 歌词（embed.rs，「下载存储方式 = 音乐内嵌」，用户 2026-10）：
 # MP3 / FLAC / M4A / WAV / OGG 等标签读写（APIC/USLT、VORBIS_COMMENT、ilst covr/©lyr）。
-# 0.25.x 需要 rustc 1.89，超出本项目 MSRV 1.87，钉 0.24。
-lofty = "0.24"
+lofty = "0.26.0"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-souvlaki = { version = "0.8.3", default-features = false, features = ["use_zbus"] }
+souvlaki = { version = "0.9.3", default-features = false, features = ["use_zbus"] }
 # Astral 身份凭据走 Secret Service；复用现有依赖树，不引入明文回落（S03）
 zbus = { version = "=5.19.0", default-features = false, features = ["async-io", "blocking-api"] }
 
@@ -113,10 +112,10 @@ security-framework = { version = "=3.7.0", default-features = false, features = 
 
 # Windows 任务栏缩略图工具栏（taskbar.rs）：ITaskbarList3::ThumbBarAddButtons +
 # GDI 现场生成图标 + 窗口过程替换接收按钮点击。
-# 版本与 tauri 2.12 链条锁定的 windows 0.62 对齐，避免引入第二份副本。
+# 版本与 tauri 2.13 链条锁定的 windows 0.62 对齐，避免引入第二份副本。
 [target.'cfg(windows)'.dependencies]
 # WebView2 的 ICoreWebView2_19::SetMemoryUsageTargetLevel（webview_mem.rs）。
-# 版本必须与 tauri 2.12.1 锁定的那份对齐（Cargo.lock 里已是 0.39.1），
+# 版本必须与 tauri 2.13.1 锁定的那份对齐（Cargo.lock 里已是 0.39.1），
 # 否则 PlatformWebview::controller() 返回的接口类型对不上、cast 失败。
 webview2-com = "0.39"
 windows = { version = "0.62", features = [
@@ -125,7 +124,7 @@ windows = { version = "0.62", features = [
     # Astral 身份凭据只进 Windows Credential Manager（S03）
     "Win32_Security_Credentials",
     "Win32_Graphics_Gdi",
-    # WASAPI 独占渲染（wasapi_exclusive.rs，与 cpal 0.17.3 复用同一份 windows 0.62 特性集）
+    # WASAPI 独占渲染（wasapi_exclusive.rs，与 cpal 0.18 复用同一份 windows 0.62 特性集）
     "Win32_Media_Audio",
     "Win32_Media_KernelStreaming",
     "Win32_Media_Multimedia",

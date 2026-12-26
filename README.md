@@ -55,20 +55,20 @@ Windows / Linux / macOS 桌面端轻量级**本地音乐播放器**。基于 **T
 
 | 层 | 选型 |
 |---|---|
-| 应用框架 | Tauri 2 |
-| 前端 | React 19 + TypeScript 5.8 + Vite 6 + Tailwind CSS v4 + Zustand |
+| 应用框架 | Tauri 2.13 |
+| 前端 | React 19.3 + TypeScript 6 + Vite 8 + Tailwind CSS 4.3 + Zustand 5 |
 | 路由 | TanStack Router |
-| 音频 | rodio 0.22（解码 symphonia 0.5）+ cpal 0.17 |
-| 后端 | Rust 2021（MSRV 1.87）· rusqlite（SQLite）· reqwest |
+| 音频 | rodio 0.23（解码 symphonia 0.5）+ cpal 0.18 |
+| 后端 | Rust 2021（MSRV 1.101.0）· rusqlite（SQLite）· reqwest |
 | 测试 | Vitest + Testing Library（前端）· cargo test（Rust） |
 
 ## 环境要求
 
 同一份代码三平台编译，按 `target_os` 分平台打包：
 
-- 通用：[Node.js](https://nodejs.org/) ≥ 20 + [pnpm](https://pnpm.io/)、Rust ≥ 1.87（rodio 0.22.2 的 MSRV）
+- 通用：[Node.js](https://nodejs.org/) 26.15.1（与 CI 一致）+ [pnpm](https://pnpm.io/) 12.31.0 + Rust 1.101.0（由 rust-toolchain.toml 指定）
 - Windows 10 / 11：WebView2（Win11 自带）+ MSVC 工具链
-- Linux（Ubuntu 22.04+，`webkit2gtk-4.1` 自 22.04 起提供）：
+- Linux（Ubuntu 22.04+，WebKitGTK ≥ 2.40）：
   `libwebkit2gtk-4.1-dev`、`libgtk-3-dev`、`libayatana-appindicator3-dev`、`librsvg2-dev`、`libasound2-dev`
 - macOS 10.15+：Xcode Command Line Tools（`xcode-select --install`）
 
@@ -76,6 +76,8 @@ Windows / Linux / macOS 桌面端轻量级**本地音乐播放器**。基于 **T
 [`docs/PACKAGING.md`](docs/PACKAGING.md)。
 
 ## 快速开始
+
+Windows 下如遇到 `ERR_PNPM_SYMLINK_FAILED` 或 Vite 无法解析 `rolldown`，在当前 PowerShell 会话中执行 `$env:pnpm_config_node_linker = "hoisted"`，再运行 `pnpm install --frozen-lockfile`。Windows 发布工作流也使用这一安装方式。
 
 ```bash
 # 依赖
@@ -160,8 +162,8 @@ cd src-tauri && cargo test --test live_astral -- --ignored --nocapture
 常规原生测试必须通过 `scripts/check-native.mjs` 运行：脚本为子进程设置公开配置及独占的
 `_tmp/native-tests` 临时目录，结束后清理；不会修改开发用私有配置、用户数据库或系统登录凭据。
 构建缓存默认放在 `src-tauri/target/native-check`，与正在运行的 `tauri dev` 可执行文件隔离；可通过 `CARGO_TARGET_DIR` 指定其他独立缓存目录。
-CI 在 Windows、Linux 和 macOS 上使用同一入口。需对齐 CI 工具链时使用 Rust 1.99.1。
-Node 25 开发环境可设置 `NODE_OPTIONS=--no-experimental-webstorage`，避免 Node 实验性全局存储干扰浏览器测试。
+CI 在 Windows、Linux 和 macOS 上使用同一入口。需对齐 CI 工具链时使用 Rust 1.101.0。
+若本机 Node 的全局 Web Storage 干扰测试，可设置 `NODE_OPTIONS=--no-experimental-webstorage`。
 
 ## 构建与打包
 

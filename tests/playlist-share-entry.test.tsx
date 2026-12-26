@@ -98,6 +98,7 @@ function installCanvasStubs(): void {
 }
 
 installCanvasStubs();
+const { PlaylistDetailPage } = await import("@/components/discovery/PlaylistDetailPage");
 
 const SONG: Track = {
   id: "1",
@@ -126,7 +127,6 @@ describe("歌单详情页的分享卡入口", () => {
       playCount: "",
       tracks: [SONG],
     });
-    const { PlaylistDetailPage } = await import("@/components/discovery/PlaylistDetailPage");
     render(<PlaylistDetailPage platform="qq" id="p1" />);
 
     await waitFor(() => expect(screen.getByText("越")).toBeTruthy());
@@ -144,7 +144,6 @@ describe("歌单详情页的分享卡入口", () => {
       playCount: "",
       tracks: [],
     });
-    const { PlaylistDetailPage } = await import("@/components/discovery/PlaylistDetailPage");
     render(<PlaylistDetailPage platform="qq" id="p1" />);
 
     await waitFor(() => expect(screen.getByText(/歌单里还没有歌曲|还没有歌曲/)).toBeTruthy());

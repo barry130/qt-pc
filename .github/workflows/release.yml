@@ -1,362 +1,230 @@
 name: Release
 
-# 打 tag（v*）才发版。全部安装包**只在 GitHub 上构建**（Windows / Linux / macOS
-# 三平台都是 GitHub 原生 runner，不需要交叉编译），CNB 只做镜像发布：
-# .cnb.yml 的 v* 流水线改成「等 GitHub Release 出完 → 下载产物 → 建 CNB Release
-#   → 上传附件」。理由：CNB 托管节点只有 Linux，dmg 在那边根本出不来。
-#
-# 产物分工：
-#   - Windows：x64 / x86 / ARM64 三个 NSIS 安装包（应用内自装更新链路，ed25519 签名 + .sig）
-#   - Linux：deb + AppImage（无应用内自装，浏览器下载手动安装）
-#   - macOS：dmg（无签名无公证：首次打开右键 → 打开，或
-#     xattr -dr com.apple.quarantine QuietMusic.app）
-#
-# 单一发布点：只有 publish job 建 Release，三个构建 job 各自 upload。
-# 这样任何一个平台构建失败都不会留下「半个 Release」。
-#
-# 前置一次性配置（见 docs/PACKAGING.md「自动发版」）：
-#   仓库 secret QT_UPDATE_SIGNING_KEY = .signing/ed25519.key 的 base64
 on:
   push:
     tags: ["v*"]
+    branches: ["ci/package-*"]
+  workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: package-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type == 'branch' }}
 
 jobs:
-  # ---------- 测试门：不过不发版 ----------
-  # 独立成 job 是为了让三个构建平台并行跑，不用等某一方排队；
-  # 任一平台的 cargo test 挂了，publish 就不会执行。
   gate:
-    name: 测试门（前端 + 三平台 Rust）
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
+    if: github.event.deleted != true
+    uses: ./.github/workflows/ci.yml
 
-      - name: 校验 tag 与 app.config.json 的版本一致
-        shell: bash
-        env:
-          TAG: ${{ github.ref_name }}
-        run: |
-          set -euo pipefail
-          tag="${TAG#v}"
-          ver=$(node -e 'process.stdout.write(require("./app.config.json").version.name)')
-          echo "tag=$TAG  app.config.json version=$ver"
-          if [ "$tag" != "$ver" ]; then
-            echo "::error::tag($TAG) 与 app.config.json version.name($ver) 不一致，先改版本号再打 tag"
-            exit 1
-          fi
-
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 10
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm test
-
-  # ---------- Windows：三架构 NSIS 安装包 ----------
-  # 三个架构并行（各自 runner 独立 target 目录，不共享缓存，无争抢）。
-  # windows-latest 自带 MSVC SDK + NSIS，无需 cargo-xwin / nasm / mt.exe 垫片。
-  windows:
-    name: Windows NSIS ${{ matrix.arch }}
-    runs-on: windows-latest
-    needs: gate
+  build:
+    if: github.event.deleted != true
+    name: Package ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - arch: x64
+          - name: windows-x64
+            os: windows-2025
             target: x86_64-pc-windows-msvc
-          - arch: x86
+            machine: "0x8664"
+          - name: windows-x86
+            os: windows-2025
             target: i686-pc-windows-msvc
-          - arch: arm64
+            machine: "0x014c"
+          - name: windows-arm64
+            os: windows-2025
             target: aarch64-pc-windows-msvc
+            machine: "0xaa64"
+          - name: linux-amd64
+            os: ubuntu-22.04
+            bundles: deb,appimage
+          - name: macos-arm64
+            os: macos-15
+            bundles: app,dmg
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          version: 10
-      - uses: actions/setup-node@v4
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 22
+          node-version: 26.15.1
           cache: pnpm
-      - run: pnpm install --frozen-lockfile
-
-      - uses: dtolnay/rust-toolchain@stable
+      - name: 校验公开配置与版本
+        shell: bash
+        run: |
+          node scripts/sync-config.mjs --check
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "v$(node -p 'require("./app.config.json").version.name')" ]]; then
+            echo "::error::标签与 app.config.json 的版本不一致"
+            exit 1
+          fi
+      - name: 冻结安装依赖
+        env:
+          pnpm_config_node_linker: ${{ runner.os == 'Windows' && 'hoisted' || 'isolated' }}
+        run: pnpm install --frozen-lockfile
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
-          # 与 ci.yml 钉同一个版本：发布产物应该用 CI 已验证过的工具链打，
-          # 而不是每次 tag 都跟着 stable 漂移。理由与升级流程见 ci.yml。
-          toolchain: 1.99.1
+          toolchain: 1.101.0
           targets: ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@v2
+      - name: Install Linux system deps
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libasound2-dev libdbus-1-dev libfuse2 patchelf
+      - name: 为 x86 构建准备 NASM
+        if: matrix.name == 'windows-x86'
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'nasm-3.02-win64.zip'
+          Invoke-WebRequest 'https://www.nasm.us/pub/nasm/releasebuilds/3.02/win64/nasm-3.02-win64.zip' -OutFile $archive -MaximumRetryCount 3
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne '161d0bfaff53c2f9e9f3e69fd0672323ebabafd1268976a5cec11be92a19aee7') {
+            throw 'NASM 3.02 SHA256 校验失败'
+          }
+          Expand-Archive -LiteralPath $archive -DestinationPath $env:RUNNER_TEMP
+          Join-Path $env:RUNNER_TEMP 'nasm-3.02' | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: 准备 Windows ARM64 SDK 和 LLVM
+        if: matrix.name == 'windows-arm64'
+        shell: pwsh
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.ARM64 -property installationPath
+          if (!$vs) { throw '缺少 MSVC ARM64 工具' }
+          $dev = Join-Path $vs 'Common7\Tools\VsDevCmd.bat'
+          $vars = cmd.exe /d /s /c "`"`"$dev`" -no_logo -host_arch=x64 -arch=arm64 && set INCLUDE`""
+          if ($LASTEXITCODE -ne 0) { throw '加载 Windows SDK 失败' }
+          $include = $vars | Where-Object { $_ -match '^INCLUDE=' } | Select-Object -First 1
+          if (!$include) { throw '缺少 Windows SDK 头文件目录' }
+          $env:INCLUDE = $include.Substring(8)
+          $include >> $env:GITHUB_ENV
+          'CC_aarch64_pc_windows_msvc=clang-cl' >> $env:GITHUB_ENV
+          '#include <assert.h>', '#include <windows.h>' | Set-Content -Encoding ascii "$env:RUNNER_TEMP\sdk.c"
+          clang-cl --target=aarch64-pc-windows-msvc /Zs "$env:RUNNER_TEMP\sdk.c"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: src-tauri
-          key: ${{ matrix.target }}
-
-      # 私有配置注入：自有域名 / 生产后端地址 / 官网地址**不进仓库**，
-      # 发布包里的真值只能在打包前由 Secret 写成本地配置文件，
-      # 再由 `pnpm build`（beforeBuildCommand → scripts/sync-config.mjs）编译进
-      # src-tauri/src/private_config.rs。缺任何一个都直接失败 —— 静默发一个
-      # "连不上后端"的包，比构建失败难查得多（用户侧只表现为登录/试听全挂）。
-      #
-      # 这一步放在 `pnpm install` 之后、打包之前：`pnpm exec tauri build` 会跑
-      # beforeBuildCommand=pnpm build，而 build 的第一件事就是 sync-config.mjs，
-      # 所以文件必须在那之前就位。
-      - name: 注入私有配置
-        shell: pwsh
+          key: ${{ matrix.name }}
+      - name: 注入并复核正式发布配置
+        if: github.event_name == 'push' && github.ref_type == 'tag'
         env:
           QT_BACKEND_BASE_URL: ${{ secrets.QT_BACKEND_BASE_URL }}
           QT_OFFICIAL_SITE_URL: ${{ secrets.QT_OFFICIAL_SITE_URL }}
           QT_OWN_DOMAINS: ${{ secrets.QT_OWN_DOMAINS }}
-        run: |
-          $missing = @()
-          if ([string]::IsNullOrEmpty($env:QT_BACKEND_BASE_URL)) { $missing += "QT_BACKEND_BASE_URL" }
-          if ([string]::IsNullOrEmpty($env:QT_OFFICIAL_SITE_URL)) { $missing += "QT_OFFICIAL_SITE_URL" }
-          if ([string]::IsNullOrEmpty($env:QT_OWN_DOMAINS)) { $missing += "QT_OWN_DOMAINS" }
-          if ($missing.Count -gt 0) {
-            Write-Error "缺少 secret：$($missing -join ', ')。配置方法见 docs/CONFIG.md「发布构建如何注入私有配置」"
-            exit 1
-          }
-          $domains = $env:QT_OWN_DOMAINS.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ }
-          if ($domains.Count -eq 0) {
-            Write-Error "secret QT_OWN_DOMAINS 里没有有效域名（逗号分隔）。自有 CDN 的明文 http 下载会因此被拒，安装包可能装不上"
-            exit 1
-          }
-          $cfg = [ordered]@{
-            backendBaseUrl  = $env:QT_BACKEND_BASE_URL.Trim()
-            officialSiteUrl = $env:QT_OFFICIAL_SITE_URL.Trim()
-            ownDomains      = @($domains)
-          }
-          $json = $cfg | ConvertTo-Json -Depth 5
-          # 不写 BOM：sync-config.mjs 用 JSON.parse 读，BOM 会让它当成非法 JSON
-          [IO.File]::WriteAllText("$PWD/app.config.local.json", $json, (New-Object Text.UTF8Encoding $false))
-          Write-Host "已写入 app.config.local.json（后端 / 官网 / 自有域名 $($domains.Count) 条）"
-
-      # 注入完立刻验一次：`pnpm build` 会把私有值编译进 private_config.rs，
-      # 而后端地址为空串的包是"看起来装好了但登录/试听全挂"，必须在发版前拦住。
-      - name: 校验私有配置已进入编译产物
-        shell: pwsh
-        run: |
-          pnpm config:sync
-          $rs = Get-Content "src-tauri/src/private_config.rs" -Raw
-          if ($rs -notmatch 'BACKEND_BASE_URL: &str = "https?://') {
-            Write-Error "private_config.rs 里没有生产后端地址，说明私有配置没进来（检查 secret 与 app.config.local.json）"
-            exit 1
-          }
-          if ($rs -notmatch 'OWN_DOMAINS: &\[&str\] = &\[\s*"') {
-            Write-Error "private_config.rs 里没有自有域名，明文 http 下载会被拒"
-            exit 1
-          }
-          Write-Host "私有配置已编译进 private_config.rs"
-
-      - name: 构建 NSIS 安装包
-        run: |
-          pnpm exec tauri build --runner cargo --target ${{ matrix.target }} --bundles nsis
-
-      - name: 恢复签名私钥
+        run: node scripts/sync-config.mjs --release
+      - name: 构建并检查 Windows NSIS
+        if: runner.os == 'Windows'
         shell: pwsh
         env:
-          QT_UPDATE_SIGNING_KEY: ${{ secrets.QT_UPDATE_SIGNING_KEY }}
+          pnpm_config_node_linker: hoisted
+          TARGET: ${{ matrix.target }}
         run: |
-          if ([string]::IsNullOrEmpty($env:QT_UPDATE_SIGNING_KEY)) {
-            Write-Error "缺少 secret QT_UPDATE_SIGNING_KEY（.signing/ed25519.key 的 base64），配置方法见 docs/PACKAGING.md「自动发版」"
-            exit 1
-          }
-          New-Item -ItemType Directory -Force -Path .signing | Out-Null
-          [IO.File]::WriteAllBytes("$PWD/.signing/ed25519.key", [Convert]::FromBase64String($env:QT_UPDATE_SIGNING_KEY))
-
-      - name: ed25519 签名并自验
-        shell: pwsh
+          pnpm exec -- tauri build --runner cargo --ci --target $env:TARGET --bundles nsis -- --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $release = "src-tauri/target/$env:TARGET/release"
+          # NSIS 引导器的位宽不能代表应用本身，检查主程序的 PE Machine。
+          $exe = [IO.File]::ReadAllBytes("$PWD/$release/quietmusic.exe")
+          $pe = [BitConverter]::ToInt32($exe, 0x3c)
+          if ([BitConverter]::ToUInt16($exe, $pe + 4) -ne ${{ matrix.machine }}) { throw '主程序架构不符' }
+          New-Item -ItemType Directory -Path dist-release | Out-Null
+          Copy-Item "$release/bundle/nsis/*-setup.exe" dist-release/
+      - name: 构建并检查 Linux / macOS 安装包
+        if: runner.os != 'Windows'
+        shell: bash
         run: |
-          $exe = (Get-ChildItem "src-tauri/target/${{ matrix.target }}/release/bundle/nsis/*-setup.exe" | Select-Object -First 1).FullName
-          if (-not $exe) { Write-Error "没找到 NSIS 安装包产物"; exit 1 }
-          node scripts/update-sign.mjs sign $exe
-          node scripts/update-sign.mjs verify $exe
-
-      - name: 汇总产物到扁平目录
-        shell: pwsh
-        run: |
-          $dir = "src-tauri/target/${{ matrix.target }}/release/bundle/nsis"
-          New-Item -ItemType Directory -Force -Path dist-release | Out-Null
-          Copy-Item "$dir/*-setup.exe" dist-release/
-          Copy-Item "$dir/*-setup.exe.sig" dist-release/
-          Get-ChildItem dist-release | Format-Table Name, Length
-
-      - name: 上传到 Release 暂存区（upload-artifact）
-        uses: actions/upload-artifact@v4
+          pnpm exec -- tauri build --runner cargo --ci --bundles ${{ matrix.bundles }} -- --locked
+          mkdir dist-release
+          bundle=src-tauri/target/release/bundle
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            test "$(dpkg-deb -f "$bundle"/deb/*.deb Architecture)" = amd64
+            test "$(dpkg-deb -f "$bundle"/deb/*.deb Version)" = "$(node -p 'require("./app.config.json").version.name')"
+            file "$bundle"/appimage/*.AppImage | grep -q 'x86-64'
+            cp "$bundle"/deb/*.deb "$bundle"/appimage/*.AppImage dist-release/
+          else
+            lipo -verify_arch arm64 src-tauri/target/release/quietmusic
+            hdiutil verify "$bundle"/dmg/*.dmg
+            cp "$bundle"/dmg/*.dmg dist-release/
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: windows-${{ matrix.arch }}
-          # 必须先汇到**扁平目录**再上传：upload-artifact 会按 path 各条目的公共
-          # 祖先目录保存结构，直接传 src-tauri/target/<target>/.../nsis/* 会带出
-          # 多余层级，publish 那边用 artifacts/*-setup.exe 就一个也匹配不到。
+          name: ${{ matrix.name }}
           path: dist-release/*
           if-no-files-found: error
           retention-days: 7
+          overwrite: true
 
-  # ---------- Linux：deb + AppImage ----------
-  linux:
-    name: Linux deb + AppImage
-    runs-on: ubuntu-22.04
-    needs: gate
-    steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 10
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-
-      - name: Install system deps
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libasound2-dev
-
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: 1.99.1
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri
-          key: x86_64-unknown-linux-gnu
-
-      - name: Build (deb + appimage)
-        run: pnpm exec tauri build --runner cargo --bundles deb,appimage
-
-      - name: 汇总产物到扁平目录
-        run: |
-          mkdir -p dist-release
-          cp src-tauri/target/release/bundle/deb/*.deb dist-release/
-          cp src-tauri/target/release/bundle/appimage/*.AppImage dist-release/
-          ls -l dist-release/
-
-      - name: 上传到 Release 暂存区（upload-artifact）
-        uses: actions/upload-artifact@v4
-        with:
-          name: linux-amd64
-          path: dist-release/*
-          if-no-files-found: error
-          retention-days: 7
-
-  # ---------- macOS：dmg（无签名 / 无公证） ----------
-  # 产物是 arm64（macos-15 是 Apple Silicon 运行器）。Intel x64 的 dmg 需在
-  # Intel 机器上本地打包，CI 不产。
-  macos:
-    name: macOS dmg（无公证，arm64）
-    runs-on: macos-15
-    needs: gate
-    steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 10
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: 1.99.1
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri
-          key: aarch64-apple-darwin
-
-      - name: Build (app + dmg)
-        run: pnpm exec tauri build --runner cargo --bundles app,dmg
-
-      # 不做 Developer ID 签名 / 公证（决策：不公签）。
-      # 注意：tauri 在既无 APPLE_CERTIFICATE / APPLE_CERTIFICATE_PASSWORD
-      # 又无 signingIdentity 时会**整段跳过**签名（bundle/macos/sign.rs 的
-      # keychain() 返回 Ok(None)），不会自动 ad-hoc 签名 —— 产物是未签名的。
-      # 用户首次打开按 Release 说明右键「打开」或清 quarantine 属性。
-      - name: 汇总产物到扁平目录
-        run: |
-          mkdir -p dist-release
-          cp src-tauri/target/release/bundle/dmg/*.dmg dist-release/
-          ls -l dist-release/
-
-      - name: 上传到 Release 暂存区（upload-artifact）
-        uses: actions/upload-artifact@v4
-        with:
-          name: macos-arm64
-          path: dist-release/*
-          if-no-files-found: error
-          retention-days: 7
-
-  # ---------- 唯一发布点 ----------
-  publish:
-    name: 发布 GitHub Release
+  verify:
+    name: 核对六个安装包
+    needs: [gate, build]
     runs-on: ubuntu-latest
-    # 三个平台全绿才发；任何一个失败都不留半个 Release。
-    needs: [windows, linux, macos]
     steps:
-      - uses: actions/checkout@v4
-
-      - name: 下载全部产物
-        uses: actions/download-artifact@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26.15.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: artifacts
           merge-multiple: true
-
-      - name: 校验产物齐全并生成 Release 说明
-        shell: bash
-        env:
-          TAG: ${{ github.ref_name }}
+      - run: node scripts/check-release.mjs artifacts preview
+      - name: 预演签名和发布说明
+        if: github.event_name != 'push' || github.ref_type != 'tag'
         run: |
-          set -euo pipefail
-          ls -l artifacts/
-          # 产物必须全部平铺在 artifacts/ 下。upload-artifact 会保留 path 的目录
-          # 结构，一旦某个构建 job 直接传 bundle 路径而不是扁平目录，这里就会出现
-          # artifacts/deb/xxx.deb 这种层级，下面的 artifacts/*.deb 全部匹配不到。
-          # 显式拦一道，别等发布完才发现少文件。
-          if [ -n "$(find artifacts -mindepth 1 -type d -print -quit)" ]; then
-            echo "::error::artifacts/ 下出现了子目录（产物没有扁平化）："
-            find artifacts -mindepth 1 -type d
-            exit 1
-          fi
-          n_exe=$(ls artifacts/*-setup.exe 2>/dev/null | wc -l)
-          n_sig=$(ls artifacts/*-setup.exe.sig 2>/dev/null | wc -l)
-          n_deb=$(ls artifacts/*.deb 2>/dev/null | wc -l)
-          n_app=$(ls artifacts/*.AppImage 2>/dev/null | wc -l)
-          n_dmg=$(ls artifacts/*.dmg 2>/dev/null | wc -l)
-          echo "Windows $n_exe 个安装包 + $n_sig 个签名 / deb $n_deb / AppImage $n_app / dmg $n_dmg"
-          # 每个 .exe 必须有同名 .sig：应用内更新装之前会强制验签
-          for f in artifacts/*-setup.exe; do
-            [ -f "$f.sig" ] || { echo "::error::缺少签名文件 $f.sig"; exit 1; }
+          node scripts/check-release-preview.mjs artifacts
+          GITHUB_REF_NAME="v$(node -p 'require("./app.config.json").version.name')" node .cnb/make-release-notes.mjs artifacts release-notes.md
+          cat release-notes.md >> "$GITHUB_STEP_SUMMARY"
+
+  publish:
+    name: 签名并发布 GitHub Release
+    needs: verify
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26.15.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: 给三个 Windows 安装包签名
+        env:
+          QT_UPDATE_SIGNING_KEY: ${{ secrets.QT_UPDATE_SIGNING_KEY }}
+        run: |
+          node scripts/check-release.mjs artifacts preview
+          for file in artifacts/*-setup.exe; do
+            node scripts/update-sign.mjs sign "$file"
           done
-          [ "$n_exe" -eq 3 ] || { echo "::error::Windows 安装包应为 3 个（x64/x86/arm64），实际 $n_exe"; exit 1; }
-          [ "$n_deb" -ge 1 ] || { echo "::error::缺少 .deb"; exit 1; }
-          [ "$n_app" -ge 1 ] || { echo "::error::缺少 .AppImage"; exit 1; }
-          [ "$n_dmg" -ge 1 ] || { echo "::error::缺少 .dmg"; exit 1; }
-
-          # Release 说明由 .cnb/make-release-notes.mjs 生成 —— 和 CNB 镜像侧共用同一份
-          # 脚本，两边描述才不会走样。这里只是把产物平铺目录喂给它。
+      - name: 用客户端公钥验签并生成发布说明
+        run: |
+          node scripts/check-release.mjs artifacts
           node .cnb/make-release-notes.mjs artifacts release-notes.md
-          cat release-notes.md
-
-      - name: 发布 GitHub Release
-        shell: bash
+      - name: 核对草稿附件后公开
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          # 同一个 tag 重新发布（例如重指 tag 后重跑）时，旧 Release 已存在会让 create
-          # 以 already_exists 失败；先删掉同名 Release 再重建（--cleanup-tag=false 保留 tag 本身）。
-          if gh release view "$TAG" --json id --jq '.id' 2>/dev/null; then
-            echo "Release $TAG 已存在，先删除再重建"
-            gh release delete "$TAG" --yes --cleanup-tag=false
+          tag="$GITHUB_REF_NAME"
+          if gh release view "$tag" --json isDraft,targetCommitish > existing.json; then
+            if [[ "$(jq -r .isDraft existing.json)" != true || "$(jq -r .targetCommitish existing.json)" != "$GITHUB_SHA" ]]; then
+              echo "::error::已有正式版或其他提交的草稿，请检查版本号"
+              exit 1
+            fi
+            gh release upload "$tag" artifacts/* --clobber
+            gh release edit "$tag" --notes-file release-notes.md
+          else
+            gh release create "$tag" artifacts/* --draft --verify-tag --target "$GITHUB_SHA" \
+              --notes-file release-notes.md --title "轻听 ${tag#v}"
           fi
-          gh release create "$TAG" artifacts/* \
-            --notes-file release-notes.md \
-            --generate-notes \
-            --title "轻听 ${TAG#v}"
-          gh release view "$TAG" --json assets --jq '.assets[].name'
+          id=$(gh release view "$tag" --json databaseId --jq .databaseId)
+          gh api "repos/$GITHUB_REPOSITORY/releases/$id" > uploaded.json
+          node scripts/check-release.mjs artifacts release uploaded.json
+          gh release edit "$tag" --draft=false

@@ -4,7 +4,7 @@ import tailwindcss from "@tailwindcss/vite";
 import path from "node:path";
 // 端口单源于仓库根的 app.config.json（改端口只改那里；tauri.conf.json 的 devUrl 由
 // scripts/sync-config.mjs 同步，两边不会漂移）
-import appConfig from "./app.config.json";
+import appConfig from "./app.config.json" with { type: "json" };
 
 // @tauri-apps/cli 固定 host/port，dev server 不得使用 strictPort 之外的随机端口
 const host = process.env.TAURI_DEV_HOST;
@@ -13,7 +13,7 @@ export default defineConfig({
   plugins: [react(), tailwindcss()],
   resolve: {
     alias: {
-      "@": path.resolve(__dirname, "./src"),
+      "@": path.resolve(import.meta.dirname, "./src"),
       // 契约与超时工具已本地化（src/source-scripts/qt-contract/），
       // 无跨仓库依赖 —— 公开仓库可独立构建。
       // 第三方音源的**实现**不进主窗口 bundle——一切数据接口与取链都经引擎窗口
@@ -47,14 +47,14 @@ export default defineConfig({
     // lyric.html、迷你播放器窗 mini.html。后两者原来复用 index.html，
     // 于是各自的渲染进程都要跑一遍主窗的启动代码；拆开后它们只加载
     // 自己那棵子树（App.tsx 里按 label 的分流保留作兜底）。
-    rollupOptions: {
+    rolldownOptions: {
       input: {
-        main: path.resolve(__dirname, "index.html"),
-        lyric: path.resolve(__dirname, "lyric.html"),
-        mini: path.resolve(__dirname, "mini.html"),
+        main: path.resolve(import.meta.dirname, "index.html"),
+        lyric: path.resolve(import.meta.dirname, "lyric.html"),
+        mini: path.resolve(import.meta.dirname, "mini.html"),
       },
     },
-    minify: !process.env.TAURI_ENV_DEBUG ? "esbuild" : false,
+    minify: !process.env.TAURI_ENV_DEBUG ? "oxc" : false,
     sourcemap: !!process.env.TAURI_ENV_DEBUG,
     outDir: "dist",
     // 刻意不设 chunkSizeWarningLimit：默认 500 kB 的警告是**有用的信号**。

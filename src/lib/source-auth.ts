@@ -382,9 +382,10 @@ export function refreshAllSourceAccounts(
     let rotated = 0;
     let checked = 0;
     for (const source of sources) {
-      if (!sourceEnabled(source)) continue;
-      const policyToken = sourcePolicyRevision();
       const account = accounts[source];
+      // 等待上一平台时，用户可能已经退出、更换账号或确认凭据过期。
+      if (account.expired || !sourceEnabled(source) || readSourceAuthAccountsSync()[source] !== account) continue;
+      const policyToken = sourcePolicyRevision();
       try {
         checked++;
         const result = await authCheckUser(source, account.cookie, account.extras);

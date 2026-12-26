@@ -2,7 +2,7 @@ import { Component, type ErrorInfo, type ReactNode } from "react";
 import * as ipc from "@/services/ipc";
 import { log } from "@/lib/logger";
 import { LAST_ERROR_KEY } from "@/lib/storageKeys";
-import { buttonClass } from "@/components/ui";
+import { buttonClass } from "@/components/ui/button";
 
 type AutoResetOptions = {
   /** 出错后等多久自动重试（默认 1000ms） */

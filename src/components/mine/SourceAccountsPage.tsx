@@ -904,7 +904,7 @@ export function SourceAccountsPage(): React.JSX.Element {
                         aria-hidden="true"
                         className={`h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform ${isCollapsed ? "-rotate-90" : ""}`}
                       />
-                      <span className="shrink-0 text-sm font-medium">{item.name}</span>
+                      <span className="shrink-0 text-sm font-medium">{item.name}</span>{" "}
                       {item.orphan ? (
                         <span className="shrink-0 text-2xs text-amber-500 dark:text-amber-400">
                           {registryReady ? "音源包已卸载" : "音源包未就绪"}

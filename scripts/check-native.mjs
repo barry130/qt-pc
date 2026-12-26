@@ -33,7 +33,7 @@ const env = {
   TMPDIR: fixture,
 };
 const commands = mode === "check"
-  ? [["clippy", "--all-targets", "--", "-D", "warnings"], ["test"]]
+  ? [["clippy", "--locked", "--all-targets", "--", "-D", "warnings"], ["test", "--locked"]]
   : [mode === "clippy" && args.length === 0
     ? ["clippy", "--all-targets", "--", "-D", "warnings"]
     : [mode, ...args]];

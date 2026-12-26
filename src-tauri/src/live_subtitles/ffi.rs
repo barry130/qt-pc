@@ -620,10 +620,10 @@ pub(crate) fn wav_to_f32_mono16k(wav: &[u8]) -> Result<(Vec<f32>, u32), String> 
             "窗口音频格式不符合 16k 单声道 PCM16（rate={rate}, ch={channels}, bits={bits}）"
         ));
     }
-    let pcm = &wav[start..end];
+    let (pcm, _) = wav[start..end].as_chunks::<2>();
     let samples = pcm
-        .chunks_exact(2)
-        .map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0)
+        .iter()
+        .map(|b| i16::from_le_bytes(*b) as f32 / 32768.0)
         .collect();
     Ok((samples, rate))
 }

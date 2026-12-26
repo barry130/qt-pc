@@ -18,7 +18,9 @@ import { cn, errMsg } from "@/lib/utils";
 import type { Lyric, SourceId, Track } from "@/types";
 import { isComposingEnter } from "@/lib/keyboard";
 import { formatTime, mergeRomanization, mergeTranslation, parseLrc, parseWordByWordLrc, type LyricLine } from "@/lib/lrc";
-import { Button, Input, Select, Spinner } from "@/components/ui";
+import { Button } from "@/components/ui/button";
+import { Input, Select } from "@/components/ui/form";
+import { Spinner } from "@/components/ui/spinner";
 
 /**
  * 播放页「搜索歌词」入口（2026-10-07，用户 m09160：方案同换源一样）。

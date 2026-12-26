@@ -361,6 +361,33 @@ export function privateReport(c, local) {
   };
 }
 
+/** 仅供正式发布构建使用。失败日志只包含字段名，避免公开私有配置值。 */
+function injectReleaseConfig(config) {
+  if (config.backend.active !== "prod") throw new Error("发布包必须使用 prod 后端");
+  const local = {
+    backendBaseUrl: process.env.QT_BACKEND_BASE_URL?.trim(),
+    officialSiteUrl: process.env.QT_OFFICIAL_SITE_URL?.trim(),
+    ownDomains: (process.env.QT_OWN_DOMAINS ?? "").split(",").map(normalizeSuffix).filter(Boolean),
+  };
+  const { errors } = privateReport(config, local);
+  if (errors.length) throw new Error(errors.join("\n"));
+  for (const field of ["backendBaseUrl", "officialSiteUrl"]) {
+    const url = URL.parse(local[field]);
+    if (!url || !["https:", "http:"].includes(url.protocol) || url.username || url.password) {
+      throw new Error(`发布配置 ${field} 必须为有效的 HTTP(S) 地址，且不能含凭据`);
+    }
+  }
+  if (local.ownDomains.some((name) => !/^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(name))) {
+    throw new Error("QT_OWN_DOMAINS 需要逗号分隔的域名后缀");
+  }
+  fs.writeFileSync(PRIVATE_FILE, JSON.stringify(local), { flag: "wx", mode: 0o600 });
+  sync(config);
+  const generated = fs.readFileSync(path.join(ROOT, "src-tauri/src/private_config.rs"), "utf8");
+  if (generated.replaceAll("\r\n", "\n") !== privateRustSource(local)) {
+    throw new Error("发布配置与生成的 private_config.rs 不一致");
+  }
+}
+
 /** 全部派生目标：每个规则 = 正则 + 替换（替换用函数，避免 $ 转义问题） */
 function buildTargets(c) {
   return [
@@ -503,6 +530,13 @@ function main() {
         `但 version.code 是 ${config.version.code}`,
     );
     process.exit(1);
+  }
+
+  if (process.argv.includes("--release")) {
+    if (isCheck) throw new Error("--check 不能与 --release 同时使用");
+    injectReleaseConfig(config);
+    console.log("[config] 生产后端、官网和自有域名已写入并复核");
+    return;
   }
 
   if (isCheck) {

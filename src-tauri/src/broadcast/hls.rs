@@ -49,12 +49,16 @@ fn audio_payload(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
     {
         return Ok(bytes);
     }
+    let (packets, _) = bytes.as_chunks::<{ TsPacket::SIZE }>();
     let table_packet = |pid: u16| {
-        bytes.chunks_exact(TsPacket::SIZE).find(|packet| {
-            packet[0] == TsPacket::SYNC_BYTE
-                && packet[1] & 0x40 != 0
-                && (u16::from_be_bytes([packet[1], packet[2]]) & 0x1fff) == pid
-        })
+        packets
+            .iter()
+            .find(|packet| {
+                packet[0] == TsPacket::SYNC_BYTE
+                    && packet[1] & 0x40 != 0
+                    && (u16::from_be_bytes([packet[1], packet[2]]) & 0x1fff) == pid
+            })
+            .map(|packet| packet.as_slice())
     };
     let pat = table_packet(0).ok_or("HLS 分片缺少节目表")?;
     let map_pid = match TsPacketReader::new(pat)
@@ -93,10 +97,12 @@ fn audio_payload(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
                     })
                     .map(|track| track.elementary_pid);
             }
-            Some(TsPayload::Pes(pes)) if Some(packet.header.pid) == pid => {
+            Some(TsPayload::PesStart(pes)) if Some(packet.header.pid) == pid => {
                 audio.extend_from_slice(&pes.data)
             }
-            Some(TsPayload::Raw(data)) if Some(packet.header.pid) == pid => {
+            Some(TsPayload::PesContinuation(data) | TsPayload::Raw(data))
+                if Some(packet.header.pid) == pid =>
+            {
                 audio.extend_from_slice(&data)
             }
             _ => {}
@@ -190,6 +196,28 @@ pub(super) async fn stream(
 mod tests {
     use super::*;
     use std::io::{BufRead, BufReader, Cursor, Write};
+
+    #[test]
+    fn joins_audio_across_transport_packets() {
+        // 单节目 AAC 的 PAT、PMT（含 CRC），音轨 PID 为 0x100。
+        let mut pat = [0xff; TsPacket::SIZE];
+        pat[..21].copy_from_slice(&[
+            0x47, 0x40, 0, 0x10, 0, 0, 0xb0, 0x0d, 0, 1, 0xc1, 0, 0, 0, 1, 0xf0, 0,
+            0x2a, 0xb1, 0x04, 0xb2,
+        ]);
+        let mut pmt = [0xff; TsPacket::SIZE];
+        pmt[..26].copy_from_slice(&[
+            0x47, 0x50, 0, 0x10, 0, 2, 0xb0, 0x12, 0, 1, 0xc1, 0, 0, 0xe1, 0, 0xf0, 0,
+            0x0f, 0xe1, 0, 0xf0, 0, 0xb6, 0x9b, 0xc0, 0xd9,
+        ]);
+        // 同一 PES 的首包和续包分别携带 175、184 字节的不同数据。
+        let mut start = [0x55; TsPacket::SIZE];
+        start[..13].copy_from_slice(&[0x47, 0x41, 0, 0x10, 0, 0, 1, 0xc0, 1, 0x6a, 0x80, 0, 0]);
+        let mut continuation = [0xaa; TsPacket::SIZE];
+        continuation[..4].copy_from_slice(&[0x47, 1, 0, 0x11]);
+        let segment = [pat, pmt, start, continuation].concat();
+        assert_eq!(audio_payload(segment).unwrap(), [&start[13..], &continuation[4..]].concat());
+    }
 
     #[tokio::test]
     async fn follows_audio_rendition_and_reads_each_live_segment_only_once() {

@@ -57,8 +57,37 @@ pub struct SourceResponse {
 const ALLOWED_REQUEST_METHODS: [&str; 7] =
     ["GET", "POST", "PUT", "DELETE", "HEAD", "OPTIONS", "PATCH"];
 
-/// 单次响应正文的上限：脚本可能被诱导去拉一个巨大文件，而正文是一次性读进内存的
-const MAX_RESPONSE_BYTES: u64 = 64 * 1024 * 1024;
+/// 同时约束已知长度和分块传输的响应。
+const MAX_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
+
+fn source_request_error(error: reqwest::Error) -> String {
+    // 音源 URL 的查询参数可能含登录凭据，错误消息只保留故障类别。
+    if error.is_timeout() {
+        "音源请求超时，请稍后重试".into()
+    } else if error.is_connect() {
+        "音源连接失败，请检查网络或代理设置".into()
+    } else if error.is_redirect() {
+        "音源重定向地址或跳转次数超出限制".into()
+    } else {
+        crate::astral::sanitize_err(error.without_url())
+    }
+}
+
+async fn read_source_body(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8>, String> {
+    if let Some(len) = response.content_length() {
+        if len > limit as u64 {
+            return Err(format!("响应过大（{len} 字节），已拒绝"));
+        }
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(source_request_error)? {
+        if chunk.len() > limit - body.len() {
+            return Err(format!("响应过大（超过 {limit} 字节），已拒绝"));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
 
 /// 内置 HTTP 客户端：桌面浏览器 UA 兜底（各平台特殊头由脚本按需覆盖）。
 ///
@@ -68,12 +97,21 @@ const MAX_RESPONSE_BYTES: u64 = 64 * 1024 * 1024;
 static SOURCE_BUILTIN_CLIENT_CACHE: std::sync::OnceLock<std::sync::RwLock<(u64, reqwest::Client)>> =
     std::sync::OnceLock::new();
 
+fn source_redirect_policy() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        if crate::net_guard::ensure_public_http_url(attempt.url().as_str()).is_err() {
+            return attempt.error("音源重定向目标不符合公网地址要求");
+        }
+        reqwest::redirect::Policy::default().redirect(attempt)
+    })
+}
+
 fn source_builtin_client() -> reqwest::Client {
     crate::net_config::shared_async_client(&SOURCE_BUILTIN_CLIENT_CACHE, || {
         crate::net_config::configure(
             reqwest::Client::builder().user_agent(
                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-            ),
+            ).redirect(source_redirect_policy()),
         )
         .build()
         .expect("source builtin client")
@@ -179,13 +217,7 @@ pub async fn source_builtin_request_with_transport(
     if let Some(body) = options.and_then(|o| o.body.as_deref()) {
         req = req.body(body.to_string());
     }
-    let res = req.send().await.map_err(crate::astral::sanitize_err)?;
-    // 正文是一次性读进内存的：先按 content-length 拦一次超大响应
-    if let Some(len) = res.content_length() {
-        if len > MAX_RESPONSE_BYTES {
-            return Err(format!("响应过大（{len} 字节），已拒绝"));
-        }
-    }
+    let res = req.send().await.map_err(source_request_error)?;
     let status = res.status().as_u16();
     let mut headers: std::collections::HashMap<String, String> = std::collections::HashMap::new();
     for (name, value) in res.headers() {
@@ -212,11 +244,10 @@ pub async fn source_builtin_request_with_transport(
     // 这里不能直接调用 `res.text()`：Range 预检的 FLAC STREAMINFO 位深字段位于
     // 二进制字节中，先按 UTF-8 解码会把高位字节替换/展开，包侧再也无法按字节偏移
     // 读取。先保留原始响应字节做一次可靠嗅探，再按原有文本契约交给脚本。
-    let raw = res.bytes().await.map_err(crate::astral::sanitize_err)?;
+    let raw = read_source_body(res, MAX_RESPONSE_BYTES).await?;
     if let Some(bits) = flac_bits_of(&raw) {
         headers.insert("x-qt-flac-bits".to_string(), bits.to_string());
     }
-    let text = String::from_utf8_lossy(&raw).into_owned();
     // v14：base64 通道（QQ 扫码 ptqrshow 的 PNG 等）——原始字节 base64 回传，
     // 不做 JSON 解析（base64 串被 serde_json 解析成字符串没有歧义，但显式短路
     // 更省一次无谓解析；flac 嗅探对二进制图像无意义但无害，保持共用逻辑）。
@@ -233,8 +264,9 @@ pub async fn source_builtin_request_with_transport(
             body: serde_json::Value::String(encoded),
         });
     }
-    let body =
-        serde_json::from_str::<serde_json::Value>(&text).unwrap_or(serde_json::Value::String(text));
+    let text = String::from_utf8_lossy(&raw);
+    let body = serde_json::from_str::<serde_json::Value>(&text)
+        .unwrap_or_else(|_| serde_json::Value::String(text.into_owned()));
     Ok(SourceResponse {
         status_code: status,
         headers,
@@ -7527,6 +7559,36 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn source_body_accepts_exact_limit_and_rejects_oversized_streams() {
+        let response = tauri::http::Response::new(b"1234".to_vec());
+        assert_eq!(super::read_source_body(response.into(), 4).await.unwrap(), b"1234");
+        let response = tauri::http::Response::new(b"12345".to_vec());
+        assert!(super::read_source_body(response.into(), 4).await.unwrap_err().contains("响应过大"));
+
+        // 受控回环响应不带 Content-Length，第二个分块才超过限制。
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            use std::io::{BufRead, BufReader, Write};
+            let (mut socket, _) = listener.accept().unwrap();
+            socket.set_read_timeout(Some(std::time::Duration::from_secs(3))).unwrap();
+            for line in BufReader::new(&socket).lines() {
+                if line.unwrap().is_empty() {
+                    break;
+                }
+            }
+            socket.write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n").unwrap();
+        });
+        let response = reqwest::Client::builder().no_proxy().build().unwrap()
+            .get(format!("http://{address}/"))
+            .timeout(std::time::Duration::from_secs(3))
+            .send().await.unwrap();
+        assert_eq!(response.content_length(), None);
+        assert!(super::read_source_body(response, 4).await.unwrap_err().contains("响应过大"));
+        server.join().unwrap();
     }
 
     /// The original WYY URL/options and response assertions use the shared relay policy.

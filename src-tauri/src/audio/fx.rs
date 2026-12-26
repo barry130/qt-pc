@@ -1279,7 +1279,7 @@ impl Source for DspSource {
 /// 多声道（5.1 / 7.1 / quad …）→ 立体声的降混 `Source`。
 ///
 /// 为什么必须自己降混：rodio 的 `ChannelCountConverter` 在 `from > to` 时**只取前
-/// `to` 个声道、其余直接丢弃**（rodio-0.22.2 `src/conversions/channels.rs:51-90`）。
+/// `to` 个声道、其余直接丢弃**（rodio-0.23 `src/conversions/channels.rs:51-90`）。
 /// 于是 5.1 环绕曲目播到声卡只剩 FL/FR —— 中置（人声与主旋律常在这里）、环绕、
 /// LFE 全部消失，混音电平还比立体声母带低 6~10 dB。2026-10-31 用户报的
 /// 「某首全景声曲目在线首播几乎没声音、下一首再回来就正常」正是此：

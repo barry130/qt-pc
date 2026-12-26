@@ -152,7 +152,9 @@ it("已安装后仍可重新下载修复、卸载，并自行选择或恢复 Sen
   vi.mocked(liveApi.liveModelUninstall).mockResolvedValue(liveMissing);
   render(<LocalSubtitleModelsSection />);
   expect(await screen.findByDisplayValue(liveReady.enginePath)).toBeTruthy();
-  fireEvent.click(await screen.findByRole("button", { name: "选择 SenseVoice 引擎" }));
+  const chooseEngine = await screen.findByRole("button", { name: "选择 SenseVoice 引擎" });
+  await waitFor(() => expect(chooseEngine.hasAttribute("disabled")).toBe(false));
+  fireEvent.click(chooseEngine);
   expect(await screen.findByDisplayValue(custom.enginePath)).toBeTruthy();
   expect(liveApi.liveModelPickEngine).toHaveBeenCalledTimes(1);
   fireEvent.click(screen.getByRole("button", { name: "恢复默认引擎" }));

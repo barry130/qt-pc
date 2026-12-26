@@ -52,10 +52,7 @@ pub fn is_public_host(host: &str) -> bool {
         return is_public_ip(ip);
     }
     // 单标签主机（intranet、路由器名…）都当内网处理
-    if !h.contains('.') {
-        return false;
-    }
-    true
+    h.contains('.')
 }
 
 /// IP 字面量是否属于公网可路由段。

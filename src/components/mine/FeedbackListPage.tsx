@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ExternalLink, GitBranch, Github } from "lucide-react";
+import { ExternalLink, GitBranch, CodeXml } from "lucide-react";
 import { BackButton } from "@/components/layout/BackButton";
 import { PageHeader } from "@/components/ui";
 import * as ipc from "@/services/ipc";
@@ -19,7 +19,7 @@ const ISSUE_CHANNELS = [
     name: "在 GitHub 提交 Issue",
     host: "github.com/barry130/qt-pc",
     url: "https://github.com/barry130/qt-pc/issues/new",
-    icon: Github,
+    icon: CodeXml,
   },
 ] as const;
 

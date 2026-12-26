@@ -220,7 +220,7 @@ fn refine_bin(bin: usize, below: f32, peak: f32, above: f32) -> u16 {
 pub fn fingerprint_samples(samples: &[i16]) -> Fingerprint {
     let mut spectrogram = Spectrogram::new();
 
-    for hop in samples.chunks_exact(HOP_LENGTH) {
+    for hop in samples.as_chunks::<HOP_LENGTH>().0 {
         spectrogram.push_hop(hop);
     }
 

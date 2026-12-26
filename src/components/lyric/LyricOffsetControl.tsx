@@ -3,7 +3,7 @@ import { RotateCcw } from "lucide-react";
 
 import { MAX_LYRIC_OFFSET_MS, type LyricOffset } from "@/hooks/useLyricOffset";
 import { Popover } from "@/components/common/Popover";
-import { Button } from "@/components/ui";
+import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
 /**

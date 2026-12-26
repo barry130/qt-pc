@@ -358,7 +358,8 @@ describe("主播放歌词 pointer 拖动定位", () => {
       romanization: "ni hao",
     }, LINES[1], LINES[2]];
     // jsdom 不支持含 CSS var 的 linear-gradient，观察写入值验证词内半填充。
-    const gradients = vi.spyOn(CSSStyleDeclaration.prototype, "backgroundImage", "set");
+    const stylePrototype = Object.getPrototypeOf(document.body.style) as CSSStyleDeclaration;
+    const gradients = vi.spyOn(stylePrototype, "backgroundImage", "set");
     const view = render(<LyricScroller lines={lines} activeIndex={0} positionMs={1500} onSeekMs={seek} />);
     expect(gradients).toHaveBeenCalledWith(expect.stringContaining("var(--lyric-highlight) 50%"));
     expect(gradients).toHaveBeenCalledWith(expect.stringContaining("var(--lyric-highlight) 0%"));

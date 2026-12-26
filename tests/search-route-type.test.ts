@@ -1,9 +1,10 @@
+// @vitest-environment jsdom
 /**
  * 搜索页签（`?type=`）必须能穿过**真实路由**：进详情页、再退回来，type 不丢。
  *
  * 为什么单靠 SearchPage 的组件测试不够：那边 `useSearch` 是 mock 的，
  * 「navigate 到详情页 → history.back() → URL 里的 type 还在」这条链路
- * 由 TanStack Router 的 validateSearch + memory history 决定，mock 掉就测了个寂寞。
+ * 由 TanStack Router 的 validateSearch + browser history 决定，mock 掉就测了个寂寞。
  * 这里用真实的 @/lib/router 单例，只做导航、不渲染任何组件。
  */
 import { describe, expect, it } from "vitest";

@@ -78,7 +78,7 @@ describe("NoticeBar", () => {
     expect(track).not.toBeNull();
     // 位移 = 文案宽 + 间隔（48）；时长 = 位移 / 60px·s⁻¹
     expect(track?.style.getPropertyValue("--nb-shift")).toBe("-948px");
-    expect(track?.style.animationDuration).toBe("15.80s");
+    expect(track?.style.animationDuration).toBe("15.8s");
     // 第二份文案负责接续循环，对读屏隐藏
     const hidden = container.querySelectorAll('[aria-hidden="true"]');
     expect(hidden.length).toBeGreaterThanOrEqual(1);

@@ -14,7 +14,7 @@ const state = vi.hoisted(() => ({
   /** 每源的下一次 authCheckUser 应答（未设 = 凭据仍有效但未轮换） */
   checkResults: new Map<
     string,
-    { ok: boolean; credential: string | null; refreshToken?: string }
+    { ok: boolean; credential: string | null; refreshToken?: string } | Error
   >(),
   /** 并发测试用的闸门：置上后 authCheckUser 挂起直到放行 */
   gate: null as Promise<void> | null,
@@ -35,6 +35,7 @@ vi.mock("@/source-scripts", () => ({
   authCheckUser: (source: string, cookie: string, extras?: Record<string, string>) => {
     state.checks.push({ source, cookie, extras });
     const scripted = state.checkResults.get(source);
+    if (scripted instanceof Error) return Promise.reject(scripted);
     const result = scripted ?? { ok: true, user: null, credential: null };
     return state.gate === null
       ? Promise.resolve(result)
@@ -216,11 +217,41 @@ describe("refreshAllSourceAccounts", () => {
     expect(storedAccounts().qq.expired).toBeUndefined();
   });
 
-  it("旧包返回格式校验成功也不能覆盖已确认的失效状态，重新登录后清除标记", async () => {
+  it("网络异常保留账号并继续检查下一平台", async () => {
+    seedAccount("bd");
+    seedAccount("wyy");
+    state.checkResults.set("bd", new Error("音源连接失败，请检查网络或代理设置"));
+    state.checkResults.set("wyy", { ok: true, credential: "rotated" });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      await expect(refreshAllSourceAccounts()).resolves.toEqual({ checked: 2, rotated: 1 });
+      expect(storedAccounts().bd.expired).toBeUndefined();
+      expect(storedAccounts().wyy.cookie).toBe("rotated");
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("保活等待期间切换的账号跳过旧凭据", async () => {
+    seedAccount("bd");
+    seedAccount("qq");
+    let release!: () => void;
+    state.gate = new Promise<void>((resolve) => { release = resolve; });
+    const checking = refreshAllSourceAccounts();
+    await vi.waitFor(() => expect(state.checks).toHaveLength(1));
+    await saveSourceAuthAccount("qq", "new-login", USER);
+    release();
+    await expect(checking).resolves.toEqual({ checked: 1, rotated: 0 });
+    expect(state.checks.map((check) => check.source)).toEqual(["bd"]);
+  });
+
+  it("已失效账号跳过后台轮换，重新登录后清除标记", async () => {
     seedAccount("qq");
     const account = (await readSourceAuthAccounts()).qq;
     await markSourceAuthAccountExpired("qq", account);
-    await refreshAllSourceAccounts();
+    state.checkResults.set("qq", { ok: true, credential: "stale" });
+    await expect(refreshAllSourceAccounts()).resolves.toEqual({ checked: 0, rotated: 0 });
+    expect(state.checks).toHaveLength(0);
     expect(storedAccounts().qq.expired).toBe(true);
     await saveSourceAuthAccount("qq", "new-login", USER);
     expect(storedAccounts().qq.expired).toBeUndefined();
