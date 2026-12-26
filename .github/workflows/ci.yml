@@ -24,7 +24,13 @@ jobs:
           node-version: 26.15.1
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm check
+      - name: pnpm check
+        shell: bash
+        run: |
+          if ! pnpm check 2>&1 | tee frontend-check.log; then
+            tail -n 25 frontend-check.log | sed 's/^/::error::/'
+            exit 1
+          fi
       - name: 用示例地址验证发布配置生成
         env:
           QT_BACKEND_BASE_URL: https://api.example.invalid/api/v1/
@@ -97,4 +103,10 @@ jobs:
       # 重排会产生 124 处/约 30 文件的纯格式 diff，与「增量修改不重排旧代码」
       # 约定冲突（同前端不引 Prettier 的决策）。
       - name: Run isolated cargo clippy and tests
-        run: node scripts/check-native.mjs
+        shell: bash
+        run: |
+          if ! node scripts/check-native.mjs 2>&1 | tee native-check.log; then
+            tail -n 35 native-check.log | sed 's/^/::error::/'
+            exit 1
+          fi
+          grep -E '^test result:' native-check.log >> "$GITHUB_STEP_SUMMARY"

@@ -1,20 +1,14 @@
 # 打包文档（Windows / Linux / macOS）
 
-> Windows 本地统一使用 `pnpm exec tauri build --runner cargo --bundles nsis --ci`。
-> `pnpm tauri build` 曾因 CLI 将 `process.argv[0]` 解析为 `DSH Desktop.exe`
-> 报 `unrecognized subcommand`，显式使用 `exec` 与 `--runner cargo` 可绕过。
-> Tauri CLI 会先执行配置同步、TypeScript 检查与 Vite 构建，再编译并打包；
-> 手动 Cargo 构建只产出主程序，不能替代安装包构建。Linux / macOS 与 CI 也使用
-> `pnpm exec tauri build --runner cargo`（按平台选择 `--bundles`）。
->
-> 三平台共用同一份代码：平台差异集中在 `src-tauri/src` 的 `cfg(target_os)` 门控
-> 与 `app.config.json` 的 platform 字典，打包只需换 `--bundles`。
+优先从 GitHub Actions 的 **Release → Run workflow** 试打包。选择要验证的分支后，运行器会执行前端检查、三平台原生测试和五个打包任务，安装包在该次运行的 Artifacts 中保留 7 天。试包使用公开配置，适合检查安装和本地功能。生产登录、云同步和应用内更新需要正式发布包。
+
+pnpm 12 下使用 `pnpm exec -- tauri build --runner cargo --ci --bundles nsis -- --locked`。第一个 `--` 让 pnpm 完整转发后续参数，第二个将 `--locked` 交给 Cargo。各平台按下表选择 `--bundles`。
 
 ## 平台与产物一览
 
 | 平台 | 打包命令（`--bundles`） | 产物 | 应用内自装 |
 |---|---|---|---|
-| Windows | `nsis`（`tauri.conf.json` 默认值） | `QuietMusic_<版本>_x64-setup.exe` + `.sig` | ✅ ed25519 签名后应用内更新可自装 |
+| Windows | `nsis`（`tauri.conf.json` 默认值） | `QuietMusic_<版本>_<x64/x86/arm64>-setup.exe` + `.sig` | ✅ ed25519 签名后应用内更新可自装 |
 | Linux | `deb,appimage` | `QuietMusic_<版本>_amd64.deb`、`QuietMusic_<版本>_amd64.AppImage` | ❌ 浏览器下载手动安装 |
 | macOS | `app,dmg` | `QuietMusic.app`、`QuietMusic_<版本>_aarch64.dmg`（Intel 跑则是 `_x64`） | ❌ 浏览器下载手动安装 |
 
@@ -40,51 +34,25 @@
    不占用本次输出，无需为了打包将它关闭；不要按进程名强制终止所有实例。
 2. **配置已同步**：`pnpm config:check`（版本号等只在仓库根 `app.config.json` 改一处，
    见《配置文档》）。发版前确认 `version.name` 与 `version.code` 已一起改。
-3. **启动 crates 镜像代理**（仅当 cargo 需要联网拉索引/tarball 时必需）：
-   ```powershell
-   node tools/registry-proxy.mjs   # 保持运行；构建完成可停
-   ```
-   `src-tauri/.cargo/config.toml` 把 crates.io 替换为 `127.0.0.1:8650` 的本地 HTTP
-   镜像（本机 schannel TLS 损坏，cargo 的 HTTPS 下载栈不可用）。代理没起时
-   构建报 `local-mirror … 连接失败 (os error 10061)`。依赖全部缓存后，
-   也可在打包前设置 `$env:CARGO_NET_OFFLINE = 'true'`，
-   让 release 构建只使用缓存；缺依赖时关闭离线模式并启动代理。
-   不要把 `--offline` 追加到 Tauri CLI 的 `--` 后面，该参数会被拒绝。
-4. 验证基线全绿（可选但建议；本机 `pnpm <script>` 可能被 pnpm 拦，直接调 node 入口，见《配置文档》§7.2）：
-   ```powershell
-   node node_modules/typescript/bin/tsc --noEmit
-   node node_modules/vitest/vitest.mjs run
-   # cargo 侧：
-   $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
-   cargo clippy --all-targets -- -D warnings; cargo test
-   ```
+3. Cargo 默认连接 crates.io。若遇到 `local-mirror` 连接失败，检查本机的 `src-tauri/.cargo/config.toml` 是否仍指向已停用的代理。离线构建要求本地缓存完整。
+4. 在 CI 查看 `pnpm check`、依赖审计以及三平台 `node scripts/check-native.mjs` 的结果。
 
-## 自动发版（打 tag 即发布，推荐）
+## 自动发版
 
-**打包全部在 GitHub Actions 完成，CNB 只做镜像。** 只有 push 了 `v*` 形态的 tag
-才触发，普通 push 只跑 ci.yml 的测试门，不出包。
+普通分支推送和 PR 运行 CI。手动触发 Release 或向 `ci/package-*` 分支推送会生成试包。只有推送与 `app.config.json` 版本一致的 `vX.Y.Z` 标签才会发布。手动选择标签仍是试包。
 
-`.github/workflows/release.yml` 分四个 job：
+| 任务 | 运行内容 |
+|---|---|
+| `gate` | 复用 `ci.yml`，执行前端全量检查、依赖审计、Windows / Linux / macOS 的 Clippy、Rust 测试与 IPC 回归 |
+| `build` | Windows x64、x86、ARM64 各生成一个 NSIS，Ubuntu 22.04 生成 deb 和 AppImage，macOS 15 生成 ARM64 dmg。正式标签在每个目标上注入生产配置 |
+| `verify` | 等待上述任务全部成功，核对六个安装包的文件名、版本、架构及大小。试包用一次性密钥预演签名，确认客户端公钥拒绝测试签名 |
+| `publish` | 仅正式标签可执行。签署三个 Windows 安装包，用客户端公钥逐一验签，在草稿中核对九个附件的名称、字节数和 SHA-256，再公开发布 |
 
-| job | runner | 动作 |
-|---|---|---|
-| `gate` | `ubuntu-latest` | 校验 tag 与 `app.config.json` 版本一致 → `pnpm install` → `pnpm test`。不过门不构建 |
-| `windows` | `windows-latest` **矩阵 x64/x86/arm64** | 原生 MSVC `--target <triple>` 构建 NSIS → ed25519 签名并自验 → 各自上传产物 |
-| `linux` | `ubuntu-22.04` | 装系统依赖 → `--bundles deb,appimage` → 上传 `.deb` / `.AppImage` |
-| `macos` | `macos-15` | `--bundles app,dmg`（不签名不公证）→ 上传 `.dmg` |
-| `publish` | `ubuntu-latest` | **唯一发布点**：汇总三个 job 的产物 → 校验齐全（3 exe / 3 sig / deb / AppImage / dmg）→ 生成说明 → 建 GitHub Release |
-
-三个 Windows 架构用**原生 MSVC 目标**并行构建（`x86_64-pc-windows-msvc` /
-`i686-pc-windows-msvc` / `aarch64-pc-windows-msvc`）。本地从 x64 构建其他架构时，
-需安装对应的 Rust target 和 MSVC 工具。x86 还需要 NASM（发布任务下载并校验 3.02），
-ARM64 需要 LLVM 的 `clang` 和 `clang-cl`。确保这些工具在 PATH 中。
-
-**单一发布点**：只有 `publish` job 会创建 Release，三个构建 job 只上传中间产物。
-任何一个平台构建失败都不会留下「半个 Release」，`.sig` 缺一个也会在发版前被拦下。
+Windows 使用 MSVC 目标。x86 下载 NASM 3.02 并校验 SHA-256，ARM64 直接使用 `windows-11-arm` 原生运行器。发布重试可继续同一提交的草稿，遇到已有正式版则停止，修订版请递增版本号。
 
 CNB 侧 `.cnb.yml` 的 `v*` 流水线**不再构建任何东西**，退化成镜像发布：
 查 GitHub Release 的资产清单 → 齐了下载产物（`.cnb/fetch-github-release.mjs`）→
-逐个校验 sha256 与结构校验签名 → `make-release-notes.mjs` 生成说明 →
+逐个校验 SHA-256 并用客户端公钥验签 → `make-release-notes.mjs` 生成说明 →
 `git:release` 建 CNB Release → `cnbcool/attachments` 上传与 GitHub **完全一致**的
 附件（含 `.dmg`）。
 
@@ -94,9 +62,7 @@ CNB 侧 `.cnb.yml` 的 `v*` 流水线**不再构建任何东西**，退化成镜
 这段 HTML 里带每个资产的 sha256，下载时边写边算，对不上就重下；拿不到 sha256 时才
 退回比对字节数。
 
-> CNB 侧拿不到签名私钥（私钥只存在于 GitHub 的 `QT_UPDATE_SIGNING_KEY`），
-> 因此 CNB 只做**结构校验**（ed25519 签名恒为 64 字节 → base64 单行恒 88 字符），
-> 密码学验签在 GitHub 构建阶段就已由 `update-sign.mjs sign` + `verify` 完成。
+GitHub 和 CNB 共用 `scripts/check-release.mjs` 核对正式附件。签名私钥仅在 GitHub 的正式签名步骤中使用。
 
 ```powershell
 # 发版动作（版本号已在 app.config.json 改好并与 tag 一致，两侧工作流都会校验）
@@ -105,7 +71,7 @@ git push origin v1.1.3      # origin 配了 GitHub + CNB 两个 pushurl，一条
 ```
 
 两侧流水线是独立触发的：GitHub 负责出包并发 Release，CNB 轮询到产物齐了才建
-CNB Release。CNB 侧的等待窗口默认 45 分钟（`.cnb.yml` 里 `WAIT_SECONDS`），
+CNB Release。CNB 侧的等待窗口默认 90 分钟（`.cnb.yml` 里 `WAIT_SECONDS`），
 GitHub 构建超时的话把它调大。
 
 > `git remote -v` 里只有一个 `origin`，但它有两个 pushurl：
@@ -176,7 +142,7 @@ git show FETCH_HEAD:.cnb-debug.md > cnbfail.md
 # New repository secret，名字填 QT_UPDATE_SIGNING_KEY
 ```
 
-> CNB 侧**不再需要**任何签名密钥配置：私钥只在 GitHub 的构建阶段使用，
+> CNB 侧**不再需要**任何签名密钥配置：私钥只在 GitHub 的发布签名步骤使用，
 > CNB 拿到的已经是签好名的 `.exe` + `.sig`。
 
 > Release 描述由 `.cnb/make-release-notes.mjs` 生成，**GitHub 和 CNB 两边共用同一份**，
@@ -223,18 +189,15 @@ $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
 Set-Location F:\qtMusic\qt-pc
 # 可选：依赖已全部缓存时设置；首次拉取依赖时省略
 $env:CARGO_NET_OFFLINE = 'true'
-pnpm exec tauri build --runner cargo --bundles nsis --ci
+pnpm exec -- tauri build --runner cargo --ci --bundles nsis -- --locked
 ```
-
-> 镜像配置在 `src-tauri/.cargo/config.toml`，`CARGO_HOME` 用默认 `~/.cargo` 即可
-> （仓库根的 `.cargo-home` 已废弃不用）。
 
 **方式 B（仅产出主程序）**：完成步骤 1 后手动调用 Cargo：
 
 ```powershell
 $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
 Set-Location F:\qtMusic\qt-pc\src-tauri
-cargo build --release --features tauri/custom-protocol
+cargo build --locked --release --features tauri/custom-protocol
 ```
 
 > `custom-protocol` 特性是 Tauri 生产模式的关键（内嵌 dist 资源）。
@@ -275,7 +238,7 @@ node scripts/update-sign.mjs keygen
 # 每次发版：签出 .sig（与安装包同名 + .sig）
 node scripts/update-sign.mjs sign "src-tauri\target\release\bundle\nsis\QuietMusic_<版本>_x64-setup.exe"
 
-# 本地自验（用私钥复核，可选）
+# 用客户端实际内嵌的公钥验签
 node scripts/update-sign.mjs verify "src-tauri\target\release\bundle\nsis\QuietMusic_<版本>_x64-setup.exe"
 ```
 
@@ -290,16 +253,13 @@ node scripts/update-sign.mjs verify "src-tauri\target\release\bundle\nsis\QuietM
 ```bash
 sudo apt-get update
 sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev \
-  libayatana-appindicator3-dev librsvg2-dev libasound2-dev
+  libayatana-appindicator3-dev librsvg2-dev libasound2-dev libdbus-1-dev libfuse2 patchelf
 ```
 
 **构建**：
 
 ```bash
-node scripts/sync-config.mjs
-node node_modules/typescript/bin/tsc --noEmit
-node node_modules/vite/bin/vite.js build
-pnpm exec tauri build --runner cargo --bundles deb,appimage
+pnpm exec -- tauri build --runner cargo --ci --bundles deb,appimage -- --locked
 ```
 
 **产物**：
@@ -333,10 +293,7 @@ pnpm exec tauri build --runner cargo --bundles deb,appimage
 前置：Xcode Command Line Tools（`xcode-select --install`）、Rust 工具链、pnpm。
 
 ```bash
-node scripts/sync-config.mjs
-node node_modules/typescript/bin/tsc --noEmit
-node node_modules/vite/bin/vite.js build
-pnpm exec tauri build --runner cargo --bundles app,dmg
+pnpm exec -- tauri build --runner cargo --ci --bundles app,dmg -- --locked
 ```
 
 **产物**：`src-tauri/target/release/bundle/macos/QuietMusic.app` 与
@@ -363,7 +320,7 @@ tauri 在既无 `APPLE_CERTIFICATE` / `APPLE_CERTIFICATE_PASSWORD` 又无 `signi
 其余能力与 Windows 对齐：系统媒体控制走 macOS 的「正在播放」（souvlaki 原生后端，无需额外
 feature）、托盘、开机自启（LaunchAgent）、全局快捷键均可用；同样**没有应用内自装**。
 
-**架构覆盖**：`release.yml` 的 `macos` job 跑在 `macos-15`（Apple Silicon）上，
+**架构覆盖**：`release.yml` 的 `macos-arm64` 矩阵任务 跑在 `macos-15`（Apple Silicon）上，
 **CI 只产 `_aarch64.dmg`**；Intel 机器需要的 `_x64.dmg` 要在 Intel Mac 上本地执行
 上面的构建命令自行产出。
 
@@ -388,8 +345,8 @@ feature）、托盘、开机自启（LaunchAgent）、全局快捷键均可用�
 | macOS：替换二进制后「应用已损坏」 | 原本就没有签名（tauri 不自动 ad-hoc），替换后自行签一次：`codesign --force --deep --sign - /Applications/QuietMusic.app` |
 | macOS：`pnpm install` 报 `Unsupported Platform: @esbuild/win32-x64` | `package.json` 里 esbuild 平台包被硬钉成 win32 了（历史坑，已移除硬钉），确认没有重新加回 |
 | CNB 侧没有触发 `v*` tag 流水线 | ① 仓库「设置 → 云原生构建」勾了「允许自动触发」；② 覆盖同一个 tag 时，**先删 tag、等两分钟再推** —— 删完立刻重推同一秒，CNB 可能不产生 `tag_push` 事件；③ 用 `GET https://api.cnb.cool/{repo}/-/git/commit-statuses/{sha}` 看有没有 `cnb/tag_push/...` 的状态 |
-| CNB 镜像报「等待 GitHub Release 超时」 | GitHub 侧构建失败了，去 https://github.com/barry130/qt-pc/actions 看日志；确实只是慢就把 `.cnb.yml` 的 `WAIT_SECONDS`（默认 2700 = 45 分钟）调大 |
-| CNB 镜像报 `下载 xxx 失败（n/20 次）` | CNB 节点直连 github.com 会 TCP 超时（脚本已重试 20 次、退避封顶 30s、共享 45 分钟墙钟预算）。持续失败就是节点侧故障，等一会儿重推同一个 tag 重跑即可 |
+| CNB 镜像报「等待 GitHub Release 超时」 | GitHub 侧构建失败了，去 https://github.com/barry130/qt-pc/actions 看日志；确实只是慢就把 `.cnb.yml` 的 `WAIT_SECONDS`（默认 5400 = 90 分钟）调大 |
+| CNB 镜像报 `下载 xxx 失败（n/20 次）` | CNB 节点直连 github.com 会 TCP 超时（脚本已重试 20 次、退避封顶 30s、另计下载预算，受流水线 2 小时总时限约束）。持续失败就是节点侧故障，等一会儿重推同一个 tag 重跑即可 |
 | 想知道 CNB 流水线到底卡在哪一步 | `GET https://api.cnb.cool/{repo}/-/git/commit-statuses/<完整 sha>` 返回 `cnb/tag_push/pipeline-1(镜像 GitHub Release 产物) | error | error [10m 39s]`，其中的时长能倒推大概卡在哪一步（秒级 = 早期阶段，分钟级 = 轮询或下载）。完整日志在 `ci-debug` 分支，见上面「CNB 镜像流水线失败时怎么看日志」 |
-| CNB 镜像报 `…不是合法的 base64 单行签名` | ed25519 签名恒为 64 字节，base64 之后恒为 **88 个字符、结尾是两个 `=`**（64 = 3×21 + 1，多出 1 个字节要补两个 `=`）。按 `{88}=` 去匹配会误判成非法，正确写法是 `{86}==` |
+| CNB 镜像报签名验证失败 | 核对下载字节、同名 `.sig` 和 `astral.rs` 内嵌的客户端公钥 |
 | tag 流水线几秒就红（`error [4~5s]`） | 多半是 stage 脚本里用了 bash 专有语法（`set -o pipefail`、`${PIPESTATUS[0]}`），CNB 是用 dash 跑的，见上面 CNB 一节的提醒 |

@@ -125,9 +125,7 @@ node scripts/sync-config.mjs      # 或 pnpm config:sync
 
 ### 发布构建如何注入私有配置
 
-[`.github/workflows/release.yml`](../.github/workflows/release.yml) 的
-**「注入私有配置」**步骤在打包前用仓库 Secret 生成 `app.config.local.json`，
-`pnpm build`（`beforeBuildCommand`）再跑同步器把它编译进 `private_config.rs`：
+[`.github/workflows/release.yml`](../.github/workflows/release.yml) 在正式标签构建中对 Windows、Linux 和 macOS 统一执行 `node scripts/sync-config.mjs --release`。该命令要求 `backend.active` 为 `prod`，从仓库 Secret 创建 `app.config.local.json`，再生成并核对 `private_config.rs`。分支试包与手动试包使用公开配置。
 
 | Secret | 必填 | 内容 |
 |---|---|---|
@@ -135,10 +133,7 @@ node scripts/sync-config.mjs      # 或 pnpm config:sync
 | `QT_OFFICIAL_SITE_URL` | ✅ | 官网根地址（不要带尾斜杠） |
 | `QT_OWN_DOMAINS` | ✅ | 自有域名后缀，逗号分隔（如 `example.com,cdn.example.com`） |
 
-缺必填项时该步骤**直接失败**：静默发出一个连不上后端的包，用户侧只表现为
-「登录 / 试听全挂」，比构建失败难查得多。注入完还有一步
-「校验私有配置已进入编译产物」——它检查 `private_config.rs` 里确实出现了
-后端地址与自有域名，挡住"Secret 填了但没编译进去"这种更隐蔽的错。
+缺失或格式错误的配置会中止发布。公开校验 `--check` 始终跳过私有文件。
 
 ## 3. 护栏：手改会在哪里失败
 
@@ -210,23 +205,14 @@ node scripts/sync-config.mjs      # 或 pnpm config:sync
 - 安装时将轻听注册到 `OpenWithProgids` 和 `RegisteredApplications`，通过 `--play` 打开文件。用户原有的默认播放器继续生效。
 - 卸载时只移除轻听自己的候选项、ProgID 和应用能力注册。
 
-升级 CLI 时按对应版本标签取出官方模板，核对 `pages/reinstall.nsh` 和快捷方式宏，再移植这三处定制。运行 `pnpm exec tauri build --runner cargo --bundles nsis --ci` 后，检查生成的安装脚本中五种扩展名、中文快捷方式、覆盖升级与降级分支。[官方模板](https://github.com/tauri-apps/tauri/blob/tauri-cli-v2.13.1/crates/tauri-bundler/src/bundle/windows/nsis/installer.nsi)
+升级 CLI 时按对应版本标签取出官方模板，核对 `pages/reinstall.nsh` 和快捷方式宏，再移植这三处定制。运行 `pnpm exec -- tauri build --runner cargo --ci --bundles nsis -- --locked` 后，检查生成的安装脚本中五种扩展名、中文快捷方式、覆盖升级与降级分支。[官方模板](https://github.com/tauri-apps/tauri/blob/tauri-cli-v2.13.1/crates/tauri-bundler/src/bundle/windows/nsis/installer.nsi)
 
 ## 7. 常见坑（本项目实测）
 
-1. **`pnpm tauri build` / `pnpm tauri dev` 在本机不可用** —— Tauri CLI 会把
-   `process.argv[0]` 解析成 `DSH Desktop.exe`，报 `unrecognized subcommand`。
-   打包走手动分步（见《打包文档》）。
-2. **`pnpm <script>` 在本机可能被 pnpm 自己拦**（`ERR_PNPM_ABORTED_REMOVE_MODULES_DIR_NO_TTY`）。
-   绕行：直接调 node 入口，例如
-   `node node_modules/typescript/bin/tsc --noEmit`、`node node_modules/vitest/vitest.mjs run`、
-   `node node_modules/vite/bin/vite.js build`。脚本本身与 CI 不受影响。
-3. 打包前**必须关掉正在运行的 QuietMusic 进程**，否则链接 `quietmusic.exe` 报 `os error 5 拒绝访问`。
-4. cargo 命令统一加环境变量：
-   `$env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"`
-   —— 本机 HTTPS 拉取 crates.io 不可用，依赖走 **默认 `CARGO_HOME`（`~/.cargo`）** 的缓存 +
-   `tools/registry-proxy.mjs`（`src-tauri/.cargo/config.toml` 把 crates.io 指向 `127.0.0.1:8650`）。
-   仓库根的 `.cargo-home/` **已废弃不用**（历史遗留约 1.3 GB，可删）。
+1. 建议通过 GitHub Actions 的 Release 手动试包，步骤见《打包文档》。
+2. pnpm 12 传递 Cargo 参数时要保留两处 `--`，例如 `pnpm exec -- tauri build --runner cargo --ci --bundles nsis -- --locked`。
+3. Windows 链接时若报 `os error 5`，检查当前构建目标的可执行文件是否被占用。
+4. Cargo 默认使用 crates.io。若连接已停用的本地镜像，请检查用户和项目的 `.cargo/config.toml` 中的源替换配置。
 5. 所有带中文的配置文件（`tauri.conf.json`、`app.config.json`）必须 **UTF-8 无 BOM**，
    否则窗口标题/安装包名会乱码。改完用 `Get-Content -Encoding UTF8` 确认。
 6. PowerShell 5.1 读 UTF-8 文件会显示乱码（那是**显示**问题，不代表文件坏了）；

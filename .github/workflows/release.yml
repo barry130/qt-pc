@@ -35,7 +35,7 @@ jobs:
             target: i686-pc-windows-msvc
             machine: "0x014c"
           - name: windows-arm64
-            os: windows-2025
+            os: windows-11-arm
             target: aarch64-pc-windows-msvc
             machine: "0xaa64"
           - name: linux-amd64
@@ -85,23 +85,6 @@ jobs:
           }
           Expand-Archive -LiteralPath $archive -DestinationPath $env:RUNNER_TEMP
           Join-Path $env:RUNNER_TEMP 'nasm-3.02' | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-      - name: 准备 Windows ARM64 SDK 和 LLVM
-        if: matrix.name == 'windows-arm64'
-        shell: pwsh
-        run: |
-          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
-          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.ARM64 -property installationPath
-          if (!$vs) { throw '缺少 MSVC ARM64 工具' }
-          $dev = Join-Path $vs 'Common7\Tools\VsDevCmd.bat'
-          $vars = cmd.exe /d /s /c "`"`"$dev`" -no_logo -host_arch=x64 -arch=arm64 && set INCLUDE`""
-          if ($LASTEXITCODE -ne 0) { throw '加载 Windows SDK 失败' }
-          $include = $vars | Where-Object { $_ -match '^INCLUDE=' } | Select-Object -First 1
-          if (!$include) { throw '缺少 Windows SDK 头文件目录' }
-          $env:INCLUDE = $include.Substring(8)
-          $include >> $env:GITHUB_ENV
-          'CC_aarch64_pc_windows_msvc=clang-cl' >> $env:GITHUB_ENV
-          '#include <assert.h>', '#include <windows.h>' | Set-Content -Encoding ascii "$env:RUNNER_TEMP\sdk.c"
-          clang-cl --target=aarch64-pc-windows-msvc /Zs "$env:RUNNER_TEMP\sdk.c"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: src-tauri
@@ -120,8 +103,11 @@ jobs:
           pnpm_config_node_linker: hoisted
           TARGET: ${{ matrix.target }}
         run: |
-          pnpm exec -- tauri build --runner cargo --ci --target $env:TARGET --bundles nsis -- --locked
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pnpm exec -- tauri build --runner cargo --ci --target $env:TARGET --bundles nsis -- --locked 2>&1 | Tee-Object package.log
+          if ($LASTEXITCODE -ne 0) {
+            Get-Content package.log -Tail 25 | ForEach-Object { Write-Host "::error::$_" }
+            exit 1
+          }
           $release = "src-tauri/target/$env:TARGET/release"
           # NSIS 引导器的位宽不能代表应用本身，检查主程序的 PE Machine。
           $exe = [IO.File]::ReadAllBytes("$PWD/$release/quietmusic.exe")
@@ -133,7 +119,10 @@ jobs:
         if: runner.os != 'Windows'
         shell: bash
         run: |
-          pnpm exec -- tauri build --runner cargo --ci --bundles ${{ matrix.bundles }} -- --locked
+          if ! pnpm exec -- tauri build --runner cargo --ci --bundles ${{ matrix.bundles }} -- --locked 2>&1 | tee package.log; then
+            tail -n 25 package.log | sed 's/^/::error::/'
+            exit 1
+          fi
           mkdir dist-release
           bundle=src-tauri/target/release/bundle
           if [[ "$RUNNER_OS" == Linux ]]; then
@@ -142,7 +131,7 @@ jobs:
             file "$bundle"/appimage/*.AppImage | grep -q 'x86-64'
             cp "$bundle"/deb/*.deb "$bundle"/appimage/*.AppImage dist-release/
           else
-            lipo -verify_arch arm64 src-tauri/target/release/quietmusic
+            lipo src-tauri/target/release/quietmusic -verify_arch arm64
             hdiutil verify "$bundle"/dmg/*.dmg
             cp "$bundle"/dmg/*.dmg dist-release/
           fi

@@ -22,7 +22,7 @@ const state = vi.hoisted(() => ({
 
 vi.mock("@/services/ipc", () => ({
   clearPlayUrlCache: vi.fn(async () => 0),
-  getSetting: (key: string) => Promise.resolve(state.store.get(key) ?? null),
+  getSetting: vi.fn((key: string) => Promise.resolve(state.store.get(key) ?? null)),
   setSetting: (key: string, value: string) => {
     state.store.set(key, value);
     return Promise.resolve();
@@ -71,6 +71,7 @@ import {
   sourcePlayLoginActiveSync,
 } from "@/lib/source-auth";
 import { isSourceAuthExpiredError } from "@/lib/source-auth-error";
+import { getSetting } from "@/services/ipc";
 import { SOURCE_AUTH_ACCOUNTS_KEY } from "@/lib/storageKeys";
 
 const USER = {
@@ -107,6 +108,20 @@ beforeEach(() => {
 });
 
 describe("refreshAllSourceAccounts", () => {
+  it("冷启动时迟到的读取不能用旧快照覆盖新登录", async () => {
+    seedAccount("bili");
+    const snapshot = state.store.get(SOURCE_AUTH_ACCOUNTS_KEY)!;
+    let finish!: (value: string) => void;
+    vi.mocked(getSetting).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    const pendingRead = readSourceAuthAccounts();
+    await saveSourceAuthAccount("bili", "new-session", USER);
+    const current = await readSourceAuthAccounts();
+    finish(snapshot);
+    expect(await pendingRead).toBe(current);
+    await refreshAllSourceAccounts();
+    expect(state.checks).toMatchObject([{ source: "bili", cookie: "new-session" }]);
+  });
+
   it("①轮换持久化：新 cookie + 应答 refresh_token 并入 extras 落库", async () => {
     seedAccount("bili", { refresh_token: "rt-old" });
     state.checkResults.set("bili", { ok: true, credential: "bili-cookie-new", refreshToken: "rt-new" });

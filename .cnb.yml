@@ -15,7 +15,7 @@
 # （aws-lc-sys 的 C 代码在 x86/arm64 上分别要走 GNU clang 与 clang-cl 两种驱动模式）。
 #
 # 现在统一由 GitHub Actions 构建（.github/workflows/release.yml）：
-# windows-latest / ubuntu-22.04 / macos-15 都是原生 runner，不需要交叉编译，
+# windows-2025 / windows-11-arm / ubuntu-22.04 / macos-15 由 GitHub 托管，
 # 三个 Windows 架构还能并行出包，比串行交叉编译快得多。CNB 这条流水线退化成
 # 「等 GitHub → 下载 → 建 Release → 传附件」，构建节点只需 node + curl。
 #
@@ -32,7 +32,7 @@
 #
 # 期望同时看到 3 个 *-setup.exe、3 个 .sig、1 个 .deb、1 个 .AppImage、1 个 .dmg；
 # 齐了就逐个 GET https://github.com/<repo>/releases/download/<tag>/<name> 下载。
-# 超时默认 45 分钟（GitHub 上三平台矩阵构建 + 发布，实测 30~40 分钟）。
+# 轮询预算 90 分钟，流水线总时限 2 小时。
 #
 # 下载必须能扛住国内到 GitHub 的抖动
 # -----------------------------------

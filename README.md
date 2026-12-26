@@ -110,7 +110,7 @@ Vite 开发服务器固定监听 `http://localhost:1420` —— 端口单源于 
 > （启动日志会打一条说明原因的 ERROR）。
 >
 > 发布构建由 [`.github/workflows/release.yml`](.github/workflows/release.yml) 的
-> 「注入私有配置」步骤用仓库 Secret 生成这个文件，缺 Secret 直接构建失败。
+> 「注入并复核正式发布配置」步骤为三个平台生成这个文件，缺少必填 Secret 时终止发布。
 >
 > 生产链路必须是 HTTPS：更新包下载与安装器启动都依赖它，明文 HTTP 会让 MD5 校验形同虚设。
 
@@ -171,9 +171,7 @@ CI 在 Windows、Linux 和 macOS 上使用同一入口。需对齐 CI 工具链�
 pnpm build          # 仅前端产物（会先跑 config:sync）
 ```
 
-三平台安装包（Windows NSIS / Linux deb+AppImage / macOS app+dmg）使用
-`pnpm tauri build`，具体依赖、打包参数与特殊开发宿主下的 CLI 排障见
-[`docs/PACKAGING.md`](docs/PACKAGING.md)。
+在 GitHub Actions 的 **Release → Run workflow** 中选择分支，即可在云端试打包。Windows x64、x86、ARM64，Linux deb、AppImage 和 macOS ARM64 dmg 在该次运行的 Artifacts 中保留 7 天。试包使用公开配置。推送版本标签时才注入生产配置、签名并发版。详见 [打包文档](docs/PACKAGING.md)。
 
 版本号等发布前必须同步修改的配置见 [`docs/CONFIG.md`](docs/CONFIG.md)。
 
@@ -253,7 +251,7 @@ qt-pc/
 
 ### cargo 无法通过 HTTPS 拉取依赖
 
-若本机 schannel 客户端凭据异常（`SEC_E_NO_CREDENTIALS`），cargo 的 HTTPS 下载栈会完全不可用。`tools/registry-proxy.mjs` 用 Node 的 TLS 把 crates.io 稀疏索引与 tarball 转发到本地纯 HTTP 端口，配合 `src-tauri/.cargo/config.toml` 即可构建：
+默认使用 crates.io。若连接失败地址是 `127.0.0.1:8650`，先检查 `.cargo/config.toml` 是否仍启用了旧镜像。若本机 schannel 客户端凭据异常（`SEC_E_NO_CREDENTIALS`），cargo 的 HTTPS 下载栈会完全不可用。`tools/registry-proxy.mjs` 用 Node 的 TLS 把 crates.io 稀疏索引与 tarball 转发到本地纯 HTTP 端口，配合 `src-tauri/.cargo/config.toml` 即可构建：
 
 ```bash
 node tools/registry-proxy.mjs   # 监听 127.0.0.1:8650

@@ -142,7 +142,8 @@ export function readSourceAuthAccountsSync(): SourceAuthAccounts {
 export async function readSourceAuthAccounts(): Promise<SourceAuthAccounts> {
   if (cachedAccounts !== undefined) return cachedAccounts;
   const raw = await ipc.getSetting(SOURCE_AUTH_ACCOUNTS_KEY).catch(() => null);
-  cachedAccounts = parseSourceAuthAccounts(raw);
+  // 冷启动并发读取时，较早的快照可能在退出或重新登录落库后才返回。
+  cachedAccounts ??= parseSourceAuthAccounts(raw);
   return cachedAccounts;
 }
 
