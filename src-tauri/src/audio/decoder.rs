@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use rodio::source::SeekError;
 use rodio::{ChannelCount, SampleRate, Source};
-use symphonia::core::codecs::audio::well_known::{CODEC_ID_AAC, CODEC_ID_OPUS};
+use symphonia::core::codecs::audio::well_known::{CODEC_ID_AAC, CODEC_ID_MP3, CODEC_ID_OPUS};
 use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
 use symphonia::core::codecs::registry::CodecRegistry;
 use symphonia::core::errors::{Error, Result, SeekErrorKind};
@@ -253,6 +253,16 @@ impl Decoder {
                 .and_then(ChannelCount::new).ok_or(Error::DecodeError("声道数异常"))?;
             self.rate = SampleRate::new(spec.rate()).ok_or(Error::DecodeError("采样率异常"))?;
             decoded.copy_to_vec_interleaved(&mut self.samples);
+            // AAC-LC 总是解出完整的 1024 帧，但 MP4 的最后一个包可以更短。
+            // 仅当一个时间刻度等于一帧时裁剪，避免对低精度时间基逐包舍入。
+            if format.format_info().format == FORMAT_ID_ISOMP4
+                && self.track.decoder.codec_params().codec == CODEC_ID_AAC
+                && self.track.time_base == Some(TimeBase::from_recip(self.rate))
+                && let Ok(frames) = usize::try_from(packet.dur.get())
+                && frames > 0
+            {
+                self.samples.truncate(frames.saturating_mul(usize::from(self.channels.get())));
+            }
             return Ok(Some(packet.pts.saturating_add(packet.trim_start)));
         }
     }
@@ -266,19 +276,24 @@ impl Decoder {
             self.reopen_after_end()?;
         }
         let format = self.format.as_deref_mut().ok_or(Error::SeekError(SeekErrorKind::Unseekable))?;
-        let required = if let Some(delay) = self.track.opus_delay {
-            let ts = base.calc_timestamp(time)
-                .and_then(|ts| ts.checked_add(delay))
-                .ok_or(Error::SeekError(SeekErrorKind::OutOfRange))?;
-            // RFC 7845 §4.6。先解码目标前 80ms，恢复有状态的 Opus 解码器。
-            let preroll = ts.saturating_sub(Ticks::new(3_840)).max(Timestamp::ZERO);
-            let target = SeekTo::Timestamp { ts: preroll, track_id: self.track.id };
-            format.seek(SeekMode::Accurate, target)?;
-            ts
+        // 拖动后先恢复前帧的重叠数据和 MP3 比特储存池，避免目标开头短暂静音。
+        // Ogg Opus 按 RFC 7845 §4.6 预解码 80ms，时间轴还需计入 pre-skip。
+        let preroll = if self.track.opus_delay.is_some() {
+            3_840
+        } else if self.seekable && base == TimeBase::from_recip(self.rate) {
+            match self.track.decoder.codec_params().codec {
+                CODEC_ID_AAC => 2 * 1_024,
+                CODEC_ID_MP3 => 4 * 1_152,
+                _ => 0,
+            }
         } else {
-            let target = SeekTo::Time { time, track_id: Some(self.track.id) };
-            format.seek(SeekMode::Accurate, target)?.required_ts
+            0
         };
+        let required = base.calc_timestamp(time)
+            .and_then(|ts| ts.checked_add(self.track.opus_delay.unwrap_or_default()))
+            .ok_or(Error::SeekError(SeekErrorKind::OutOfRange))?;
+        let ts = required.saturating_sub(Ticks::new(preroll)).max(Timestamp::ZERO);
+        format.seek(SeekMode::Accurate, SeekTo::Timestamp { ts, track_id: self.track.id })?;
         if !reopen {
             let params = self.track.decoder.codec_params();
             // Symphonia 0.6.1 的 AAC reset 只清空重叠帧，保留了感知噪声替代
@@ -394,11 +409,16 @@ mod tests {
     fn m4a_supports_seek_and_replay_after_eof() {
         let file = include_bytes!("../../tests/fixtures/playback-speed-mono-32k.m4a");
         let mut decoder = Decoder::new(Cursor::new(file)).unwrap();
+        let duration = decoder.total_duration().unwrap();
         let linear: Vec<_> = decoder.by_ref().collect();
+        assert_eq!(linear.len(), (duration.as_secs_f64() * 32_000.0).round() as usize);
         decoder.try_seek(Duration::from_secs(4)).unwrap();
         let middle: Vec<_> = decoder.by_ref().take(3200).collect();
         assert_eq!(middle.len(), 3200);
-        assert!(middle.iter().any(|s| s.abs() > 0.02));
+        let error = middle.iter().zip(&linear[4 * 32_000..])
+            .map(|(actual, expected)| (actual - expected).abs())
+            .sum::<f32>() / middle.len() as f32;
+        assert!(error < 0.001, "AAC 定位后波形误差 {error}");
         // 途中和再次到达末尾后回到开头，均应恢复第一次解码的完整波形。
         for _ in 0..2 {
             decoder.try_seek(Duration::ZERO).unwrap();
