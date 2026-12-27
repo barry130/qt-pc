@@ -589,13 +589,26 @@ async function confirmSession(
 /** 过期通知可能晚于换号。只在原生会话确已清空且前端仍是原账号时撤销。 */
 export async function reconcileRevokedSession(): Promise<void> {
   const { session, loading } = useAuthStore.getState();
-  if (!session || loading) return;
+  if (!session) return;
   const generation = authRuntime.sessionGeneration;
+  const stillCurrent = () =>
+    generation === authRuntime.sessionGeneration && useAuthStore.getState().session === session;
+  // 保存资料时刷新令牌也可能被拒绝。等在途操作落地，避免丢掉唯一一次撤销通知。
+  if (loading) {
+    await new Promise<void>((resolve) => {
+      const stop = useAuthStore.subscribe((state) => {
+        if (state.loading && stillCurrent()) return;
+        stop();
+        resolve();
+      });
+    });
+    if (!stillCurrent()) return;
+  }
   const native = await ipc.astralSession().catch(() => session);
-  if (native !== null || generation !== authRuntime.sessionGeneration || useAuthStore.getState().session !== session) return;
+  if (native !== null || !stillCurrent()) return;
   authRuntime.sessionGeneration += 1;
   authRuntime.likeSyncTrusted = false;
-  useAuthStore.setState({ session: null, profile: null, error: null });
+  useAuthStore.setState({ session: null, profile: null, loading: false, error: null });
 }
 
 /** 登录或注册后，资料读取失败可离线保留会话，原生明确撤销时则终止登录。 */

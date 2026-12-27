@@ -299,6 +299,37 @@ describe("logout 的代次与 epoch", () => {
 describe("updateProfile 的代次与 epoch", () => {
   const patch = { nickname: "新昵称", email: "a@b.c", avatar: "" };
 
+  it("保存资料时收到原生撤销，保存失败后仍应退出失效账号", async () => {
+    await loginAs("account-A");
+    const request = deferred<unknown>();
+    ipcMock.astralUpdateProfile.mockReturnValueOnce(request.promise);
+    const update = useAuthStore.getState().updateProfile(patch);
+    await drain();
+    expect(useAuthStore.getState().loading).toBe(true);
+    const notification = reconcileRevokedSession();
+    await drain();
+    expect(ipcMock.astralSession).not.toHaveBeenCalled();
+    request.reject(new Error("登录状态已失效"));
+    await expect(update).rejects.toThrow("登录状态已失效");
+    await notification;
+    expect(useAuthStore.getState()).toMatchObject({ session: null, profile: null, loading: false });
+    expect(ipcMock.astralLogout).not.toHaveBeenCalled();
+  });
+
+  it("保存资料期间等待处理的撤销通知不能作用于新登录的账号", async () => {
+    await loginAs("account-A");
+    const request = deferred<unknown>();
+    ipcMock.astralUpdateProfile.mockReturnValueOnce(request.promise);
+    const update = useAuthStore.getState().updateProfile(patch);
+    await drain();
+    const notification = reconcileRevokedSession();
+    await loginAs("account-B");
+    request.reject(new Error("旧账号失效"));
+    await Promise.all([update, notification]);
+    expect(useAuthStore.getState().profile?.id).toBe("account-B");
+    expect(ipcMock.astralSession).not.toHaveBeenCalled();
+  });
+
   it("固定 epoch 调 astral_update_profile", async () => {
     await loginAs("account-B");
     ipcMock.astralUpdateProfile.mockClear();
