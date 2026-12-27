@@ -22,7 +22,7 @@
         "decorations": false,
         "transparent": false,
         "dragDropEnabled":  false,
-        "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --js-flags=--max-old-space-size=768 --disk-cache-size=52428800",
+        "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI --js-flags=--max-old-space-size=768 --disk-cache-size=52428800",
         "visible": false,
         "center": true
       }
@@ -36,6 +36,7 @@
     "active": true,
     "targets": ["nsis"],
     "useLocalToolsDir": true,
+    "resources": ["licenses/opus.txt"],
     "fileAssociations": [
       {
         "ext": ["mp3", "flac", "wav", "ogg", "m4a"],

@@ -401,7 +401,7 @@ mod tests {
             cpu_only: true,
         };
         let input = std::env::var_os("QT_WHISPER_TEST_WAV").unwrap();
-        let decoder = rodio::Decoder::try_from(std::fs::File::open(input).unwrap()).unwrap();
+        let decoder = crate::audio::decoder::Decoder::new(std::fs::File::open(input).unwrap()).unwrap();
         assert_eq!(decoder.channels().get(), 1);
         assert_eq!(decoder.sample_rate().get(), wav::TARGET_RATE);
         let pcm: Vec<i16> = decoder.take(96_000).map(wav::f32_to_pcm16).collect();

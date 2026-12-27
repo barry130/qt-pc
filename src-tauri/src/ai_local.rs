@@ -351,11 +351,11 @@ fn edit_keys(
             keys.push(key.to_string());
         }
     }
-    if let Some(index) = active_index {
-        if index < keys.len() {
-            let key = keys.remove(index);
-            keys.insert(0, key);
-        }
+    if let Some(index) = active_index
+        && index < keys.len()
+    {
+        let key = keys.remove(index);
+        keys.insert(0, key);
     }
     keys
 }
@@ -556,10 +556,10 @@ fn base_root(base_url: &str) -> Result<String, String> {
             break;
         }
     }
-    if had_action {
-        if let Some(index) = root.rfind("/models/") {
-            root.truncate(index);
-        }
+    if had_action
+        && let Some(index) = root.rfind("/models/")
+    {
+        root.truncate(index);
     }
     // 版本段交给各协议补：`/v1`（OpenAI / Anthropic）、`/v1beta`（Gemini）
     for version in ["/v1", "/v1beta"] {
@@ -1378,16 +1378,14 @@ fn extract_gemini_reply(body: &str) -> Result<(String, String, Option<ChatUsage>
         .get("candidates")
         .and_then(|c| c.as_array())
         .and_then(|c| c.first())
-    {
-        if let Some(parts) = candidate
+        && let Some(parts) = candidate
             .get("content")
             .and_then(|content| content.get("parts"))
             .and_then(|parts| parts.as_array())
-        {
-            for part in parts {
-                if let Some(text) = part.get("text").and_then(|t| t.as_str()) {
-                    out.push_str(text);
-                }
+    {
+        for part in parts {
+            if let Some(text) = part.get("text").and_then(|t| t.as_str()) {
+                out.push_str(text);
             }
         }
     }

@@ -4,7 +4,7 @@ Windows / Linux / macOS 桌面端轻量级**本地音乐播放器**。基于 **T
 
 ## 功能特性
 
-- **本地音乐库**：扫描目录或直接添加音频文件，读取元数据（MP3 / FLAC / WAV / OGG / AAC / M4A），支持标题、歌手、专辑、文件名及拼音检索，丢失文件可重新定位；曲库支持按歌曲、歌手、专辑和文件夹浏览——**开箱即用，无需任何音源包**
+- **本地音乐库**：扫描目录或直接添加音频文件，读取元数据（MP3 / FLAC / WAV / Ogg Vorbis / Opus / AAC / M4A），支持标题、歌手、专辑、文件名及拼音检索，丢失文件可重新定位；曲库支持按歌曲、歌手、专辑和文件夹浏览——**开箱即用，无需任何音源包**
 - **可扩展在线试听**：通过「设置 → 音源包」从链接安装音源包（支持自动更新和自定义直链），统一搜索、播放、歌词、歌单，跨源自动回退取址，当前源不支持时自动换源匹配同一首歌
 - **音质切换**：128K / 320K / 无损（FLAC）/ 无损 24bit（Hi-Res）；登录后展示当前服务可用的音质档位，播放与下载音质相互独立
 - **音效 DSP**：十段均衡器（±12dB 防削波，含预设）、响度归一化、淡入淡出，倍速播放（默认倍速全局记忆）
@@ -56,20 +56,22 @@ Windows / Linux / macOS 桌面端轻量级**本地音乐播放器**。基于 **T
 | 层 | 选型 |
 |---|---|
 | 应用框架 | Tauri 2.13 |
-| 前端 | React 19.3 + TypeScript 6 + Vite 8 + Tailwind CSS 4.3 + Zustand 5 |
+| 前端 | React 19.3 + TypeScript 7.1 + Vite 8.4 + Tailwind CSS 4.3 + Zustand 5 |
 | 路由 | TanStack Router |
-| 音频 | rodio 0.23（解码 symphonia 0.5）+ cpal 0.18 |
-| 后端 | Rust 2021（MSRV 1.101.0）· rusqlite（SQLite）· reqwest |
+| 音频 | Rodio 0.23 + CPAL 0.18 + Symphonia 0.6.1 + libopus 1.6.1 |
+| 后端 | Rust 2024（MSRV 1.101.0）· rusqlite 0.44（SQLite）· reqwest 0.13 |
 | 测试 | Vitest + Testing Library（前端）· cargo test（Rust） |
+
+`pnpm typecheck` 和 `pnpm build` 使用 TypeScript 7.1 的原生编译器。`typescript-eslint` 8.77 仍依赖 TypeScript 6 的 JavaScript API，项目通过官方兼容包提供该接口。CI 会检查 `tsc` 实际版本。
 
 ## 环境要求
 
 同一份代码三平台编译，按 `target_os` 分平台打包：
 
-- 通用：[Node.js](https://nodejs.org/) 26.15.1（与 CI 一致）+ [pnpm](https://pnpm.io/) 12.31.0 + Rust 1.101.0（由 rust-toolchain.toml 指定）
+- 通用：[Node.js](https://nodejs.org/) 26.15.1（与 CI 一致）+ [pnpm](https://pnpm.io/) 12.31.0 + Rust 1.101.0（由 rust-toolchain.toml 指定）+ CMake（用于编译内置 libopus）
 - Windows 10 / 11：WebView2（Win11 自带）+ MSVC 工具链
 - Linux（Ubuntu 22.04+，WebKitGTK ≥ 2.40）：
-  `libwebkit2gtk-4.1-dev`、`libgtk-3-dev`、`libayatana-appindicator3-dev`、`librsvg2-dev`、`libasound2-dev`
+  `libwebkit2gtk-4.1-dev`、`libgtk-3-dev`、`libayatana-appindicator3-dev`、`librsvg2-dev`、`libasound2-dev`、`libdbus-1-dev`
 - macOS 10.15+：Xcode Command Line Tools（`xcode-select --install`）
 
 各平台的构建命令、产物、运行期依赖与已知限制见
@@ -152,8 +154,11 @@ pnpm lint                                     # 只跑 eslint（pnpm check 里�
 # Rust 单元测试
 pnpm test:native --lib
 
-# FLAC 定位回归测试（含负例，锁定 rodio 的 Unseekable 行为）
+# FLAC 双向逐样本定位与不可随机访问的流回退测试
 pnpm test:native --test flac_seek
+
+# Opus 编码延迟、拖动定位与在线音频首播
+pnpm test:native --lib audio::decoder::tests
 
 # 真实链路测试（明确读取私有配置并访问外网，默认忽略，不属于隔离门禁）
 cd src-tauri && cargo test --test live_astral -- --ignored --nocapture
@@ -232,7 +237,7 @@ qt-pc/
 
 ## 已知限制
 
-- 音频格式不支持 APE / WMA / DSD（解码依赖 symphonia）
+- Opus 支持单声道、立体声。APE / WMA / DSD 暂无解码支持。
 - 在线能力依赖音源包：未安装时搜索/榜单/在线歌单不可用（本地音乐不受影响）
 - 部分音源的无损取址在无无损源时会回退到有损（下载扩展名按实际返回的 URL 决定）
 - 逐字歌词、音译歌词仅在音源包支持时可用（qrc / krc 加密歌词暂未实现）

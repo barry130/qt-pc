@@ -59,10 +59,10 @@ pub fn start(
 /// 停止当前会话。给了 session_id 时必须匹配，否则视为“已结束”返回错误而不误停新会话。
 pub fn stop(fx: &AudioFx, session_id: Option<u64>) -> Result<LiveSubtitleStatus, String> {
     let mut guard = slot().lock().unwrap_or_else(|e| e.into_inner());
-    if let (Some(id), Some(current)) = (session_id, guard.as_ref()) {
-        if current.id != id {
-            return Err(format!("会话 {id} 已结束，当前会话是 {}", current.id));
-        }
+    if let (Some(id), Some(current)) = (session_id, guard.as_ref())
+        && current.id != id
+    {
+        return Err(format!("会话 {id} 已结束，当前会话是 {}", current.id));
     }
     match guard.take() {
         Some(session) => Ok(session.stop(fx)),

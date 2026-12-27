@@ -221,15 +221,14 @@ pub fn cmd_podcast_subtitles_cancel(job_id: String) {
     // 取消可能早于异步命令开始，也可能落在两批之间；记住 ID，防止下一批继续请求。
     jobs.cancelled
         .retain(|_, at| at.elapsed() < Duration::from_secs(600));
-    if jobs.cancelled.len() >= 256 {
-        if let Some(oldest) = jobs
+    if jobs.cancelled.len() >= 256
+        && let Some(oldest) = jobs
             .cancelled
             .iter()
             .min_by_key(|(_, at)| *at)
             .map(|(id, _)| id.clone())
-        {
-            jobs.cancelled.remove(&oldest);
-        }
+    {
+        jobs.cancelled.remove(&oldest);
     }
     jobs.cancelled.insert(job_id, Instant::now());
 }

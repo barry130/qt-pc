@@ -148,10 +148,10 @@ pub fn own_domain_suffixes() -> &'static [String] {
     static RESOLVED: OnceLock<Vec<String>> = OnceLock::new();
     RESOLVED.get_or_init(|| {
         #[cfg(not(test))]
-        if let Ok(raw) = std::env::var(private_config::OWN_DOMAINS_ENV) {
-            if !raw.trim().is_empty() {
-                return normalize_all(raw.split(','));
-            }
+        if let Ok(raw) = std::env::var(private_config::OWN_DOMAINS_ENV)
+            && !raw.trim().is_empty()
+        {
+            return normalize_all(raw.split(','));
         }
         let cfg = local();
         if !cfg.own_domains.is_empty() {

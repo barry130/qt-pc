@@ -42,7 +42,7 @@ export const SUBTITLE_CHUNK_MS = 300_000;
 export const SUBTITLE_WINDOW_MS = 20_000;
 /** 一次请求合并识别的小窗数量上限；首窗（覆盖当前播放位置）保持单窗优先出字。 */
 export const SUBTITLE_WINDOW_BATCH = 3;
-export interface LocalTranslationStatus { supported: boolean; ready: boolean; bytes: number; problem: string; progress: null | { id: string; running: boolean; label: string; downloadedBytes: number; totalBytes: number; error: string } }
+export interface LocalTranslationStatus { supported: boolean; ready: boolean; updateAvailable?: boolean; bytes: number; problem: string; progress: null | { id: string; running: boolean; label: string; downloadedBytes: number; totalBytes: number; error: string } }
 export const localTranslationStatus = (): Promise<LocalTranslationStatus> => invoke("podcast_translation_status");
 export const installLocalTranslation = (): Promise<void> => invoke("podcast_translation_install");
 export const cancelLocalTranslationInstall = (jobId: string): Promise<void> => invoke("podcast_translation_install_cancel", { jobId });

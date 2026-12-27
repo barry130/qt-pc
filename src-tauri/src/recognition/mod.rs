@@ -83,8 +83,10 @@ struct JobGuard { id: String, job: Arc<Job> }
 impl Drop for JobGuard {
     fn drop(&mut self) {
         self.job.cancel();
-        if let Ok(mut jobs) = jobs().lock() {
-            if jobs.get(&self.id).is_some_and(|j| Arc::ptr_eq(j, &self.job)) { jobs.remove(&self.id); }
+        if let Ok(mut jobs) = jobs().lock()
+            && jobs.get(&self.id).is_some_and(|j| Arc::ptr_eq(j, &self.job))
+        {
+            jobs.remove(&self.id);
         }
     }
 }

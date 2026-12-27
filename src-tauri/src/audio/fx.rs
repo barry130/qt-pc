@@ -894,10 +894,10 @@ impl SpectrumTap {
 
         // 节流：窗口间隔内直接丢弃这次分析
         let now = std::time::Instant::now();
-        if let Some(last) = self.last_emit {
-            if (now.duration_since(last).as_millis() as u64) < SPECTRUM_EMIT_INTERVAL_MS {
-                return None;
-            }
+        if let Some(last) = self.last_emit
+            && (now.duration_since(last).as_millis() as u64) < SPECTRUM_EMIT_INTERVAL_MS
+        {
+            return None;
         }
         self.last_emit = Some(now);
 
@@ -1040,10 +1040,10 @@ impl DspSource {
             tap.set_rate(rate);
         }
         let on = self.fx.spectrum_enabled();
-        if on && !self.spectrum_on {
-            if let Some(tap) = &mut self.spectrum {
-                tap.reset();
-            }
+        if on && !self.spectrum_on
+            && let Some(tap) = &mut self.spectrum
+        {
+            tap.reset();
         }
         self.spectrum_on = on;
 
@@ -1170,10 +1170,10 @@ impl Iterator for DspSource {
             if self.ch_pos == 0 {
                 let frame = self.spectrum_acc / self.channels as f32;
                 self.spectrum_acc = 0.0;
-                if let Some(tap) = &mut self.spectrum {
-                    if let Some(bands) = tap.push(frame) {
-                        tap.emit(bands);
-                    }
+                if let Some(tap) = &mut self.spectrum
+                    && let Some(bands) = tap.push(frame)
+                {
+                    tap.emit(bands);
                 }
             }
         }

@@ -39,7 +39,7 @@ try {
   if (!logging) throw new Error('No existing native log rlib; build native crate dependencies first');
   const executable = join(output, process.platform === 'win32' ? 'ipc-guard-tests.exe' : 'ipc-guard-tests');
   const compilation = spawnSync('rustc', [
-    '--edition=2021', '--test', join(testDir, 'source-engine-network-guard-native.rs'),
+    '--edition=2024', '--test', join(testDir, 'source-engine-network-guard-native.rs'),
     '--extern', `log=${logging}`, '-L', `dependency=${dirname(logging)}`, '-o', executable,
   ], { env, stdio: 'inherit' });
   if (compilation.error) throw compilation.error;

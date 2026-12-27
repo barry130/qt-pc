@@ -173,8 +173,9 @@ fn standalone_runtime_ready(data_root: &Path, verify_hash: bool) -> Option<PathB
     {
         return None;
     }
+    let mut seen = HashSet::new();
     for item in &receipt.files {
-        if !libs.contains(&item.name.as_str()) {
+        if !libs.contains(&item.name.as_str()) || !seen.insert(&item.name) {
             return None;
         }
         if !is_valid_sha256_hex(&item.sha256) {
@@ -202,7 +203,7 @@ pub fn onnxruntime_lib_name() -> &'static str {
     if cfg!(target_os = "windows") {
         "onnxruntime.dll"
     } else if cfg!(target_os = "macos") {
-        "libonnxruntime.1.17.1.dylib"
+        "libonnxruntime.dylib"
     } else {
         "libonnxruntime.so"
     }
@@ -419,10 +420,10 @@ async fn download_verified_file(
                 return Err("下载字节数不完整".into());
             }
             let digest = ctx.finish();
-            if let Some(want_hex) = expected_sha256_hex {
-                if hex(digest.as_ref()) != want_hex {
-                    return Err("SHA-256 校验失败".into());
-                }
+            if let Some(want_hex) = expected_sha256_hex
+                && hex(digest.as_ref()) != want_hex
+            {
+                return Err("SHA-256 校验失败".into());
             }
             if let Some(want_b64) = expected_sha256_b64 {
                 let got_b64 = base64::engine::general_purpose::STANDARD.encode(digest.as_ref());
@@ -714,6 +715,7 @@ pub fn delete_model(
         "sherpa-onnx-c-api.dll",
         "libonnxruntime.so",
         "libsherpa-onnx-c-api.so",
+        "libonnxruntime.dylib",
         "libonnxruntime.1.17.1.dylib",
         "libsherpa-onnx-c-api.dylib",
     ] {
@@ -738,6 +740,22 @@ mod tests {
         ));
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    #[ignore = "explicit Discogs-EffNet model and verified live subtitle runtime required"]
+    fn discogs_inference_with_shared_runtime() {
+        let root = PathBuf::from(std::env::var_os("QT_LIVE_ASR_TEST_ROOT").unwrap());
+        assert!(model_files_verified(&root));
+        let library = resolve_onnx_runtime_library(&root, None, None).unwrap();
+        let model = super::super::discogs::DiscogsModel::load(&library, &model_path(&root)).unwrap();
+        let signal: Vec<f32> = (0..48_000)
+            .map(|i| (i as f32 * std::f32::consts::TAU * 440.0 / 16_000.0).sin() * 0.25)
+            .collect();
+        let labels = model.infer(&signal).unwrap();
+        assert!(!labels.is_empty());
+        assert!(labels.iter().all(|label| label.prob.is_finite() && !label.name.is_empty()));
+        assert!(labels.windows(2).all(|pair| pair[0].prob >= pair[1].prob));
     }
 
     #[test]
@@ -786,6 +804,10 @@ mod tests {
         assert!(standalone_runtime_ready(&root, true).is_none());
         assert!(resolve_onnx_runtime_library(&root, None, None).is_none());
 
+        let mut duplicate = receipt;
+        duplicate.files[1].name = duplicate.files[0].name.clone();
+        fs::write(rt_dir.join(RUNTIME_RECEIPT), serde_json::to_vec(&duplicate).unwrap()).unwrap();
+        assert!(standalone_runtime_ready(&root, false).is_none());
         let _ = fs::remove_dir_all(&root);
     }
 

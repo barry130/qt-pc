@@ -181,10 +181,10 @@ pub fn reconcile_local_cue_tracks(
             let mut statement = conn.prepare(
                 "SELECT id FROM tracks WHERE platform = 'local' AND cue_path = ?1 AND missing = 0",
             )?;
-            let ids = statement
+
+            statement
                 .query_map(params![cue], |r| r.get::<_, String>(0))?
-                .collect::<Result<Vec<_>, _>>()?;
-            ids
+                .collect::<Result<Vec<_>, _>>()?
         };
         for id in stale.into_iter().filter(|id| !present.contains(id)) {
             marked += conn.execute(

@@ -99,11 +99,11 @@ pub(super) async fn download_with_progress(
         .await
         .map_err(|_| "无法创建播客字幕缓存")?;
     let path = cache_path(url, root);
-    if let Ok(meta) = tokio::fs::metadata(&path).await {
-        if meta.is_file() && meta.len() > 0 {
-            progress(meta.len(), Some(meta.len()));
-            return Ok(path);
-        }
+    if let Ok(meta) = tokio::fs::metadata(&path).await
+        && meta.is_file() && meta.len() > 0
+    {
+        progress(meta.len(), Some(meta.len()));
+        return Ok(path);
     }
     prune_cache(root, &path).await;
     let part = root.join(format!("audio-{:016x}.part", fastrand::u64(..)));
@@ -438,15 +438,15 @@ mod tests {
     #[test]
     fn real_decoder_produces_bounded_mono_wav_and_honors_cancel() {
         let bytes = include_bytes!("../../tests/fixtures/self-authored-silence.wav");
-        let source = rodio::Decoder::try_from(Cursor::new(bytes.to_vec())).unwrap();
+        let source = crate::audio::decoder::Decoder::new(Cursor::new(bytes.to_vec())).unwrap();
         let result = extract(source, 0, Arc::new(Cancellation::default())).unwrap();
         assert_eq!(&result.wav[..4], b"RIFF");
-        let decoded = rodio::Decoder::try_from(Cursor::new(result.wav)).unwrap();
+        let decoded = crate::audio::decoder::Decoder::new(Cursor::new(result.wav)).unwrap();
         assert_eq!(decoded.channels().get(), 1);
         assert_eq!(decoded.sample_rate().get(), 16000);
         let cancel = Arc::new(Cancellation::default());
         cancel.cancel();
-        let source = rodio::Decoder::try_from(Cursor::new(bytes.to_vec())).unwrap();
+        let source = crate::audio::decoder::Decoder::new(Cursor::new(bytes.to_vec())).unwrap();
         assert!(extract(source, 0, cancel).is_err());
     }
     #[test]
@@ -458,7 +458,7 @@ mod tests {
         let chunk = extract(source, 0, Arc::new(Cancellation::default())).unwrap();
         let wav = chunk.window_wav(1000, 2100).unwrap();
         assert_eq!(&wav[44..], &chunk.wav[44 + 32000..44 + 67200]);
-        let decoder = rodio::Decoder::try_from(Cursor::new(wav)).unwrap();
+        let decoder = crate::audio::decoder::Decoder::new(Cursor::new(wav)).unwrap();
         assert_eq!(decoder.channels().get(), 1);
         assert_eq!(decoder.sample_rate().get(), 16000);
         assert_eq!(decoder.count(), 17600);
@@ -511,7 +511,7 @@ mod tests {
             [0.0_f32, 0.8].repeat(16000),
         );
         let result = extract(source, 0, Arc::new(Cancellation::default())).unwrap();
-        let decoded = rodio::Decoder::try_from(Cursor::new(result.wav)).unwrap();
+        let decoded = crate::audio::decoder::Decoder::new(Cursor::new(result.wav)).unwrap();
         let peak = decoded.fold(0.0_f32, |max, sample| max.max(sample.abs()));
         assert!(peak > 0.39, "右侧嘉宾不能被丢弃");
     }

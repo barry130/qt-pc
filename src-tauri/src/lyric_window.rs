@@ -124,10 +124,10 @@ fn load_state(db: Option<&Database>) -> LyricWindowState {
 }
 
 fn save_state(db: Option<&Database>, state: &LyricWindowState) {
-    if let Some(db) = db {
-        if let Ok(json) = serde_json::to_string(state) {
-            let _ = db.with(|c| set_setting(c, crate::settings_keys::SETTING_LYRIC_WINDOW, &json));
-        }
+    if let Some(db) = db
+        && let Ok(json) = serde_json::to_string(state)
+    {
+        let _ = db.with(|c| set_setting(c, crate::settings_keys::SETTING_LYRIC_WINDOW, &json));
     }
 }
 
@@ -222,11 +222,11 @@ pub fn hide(app: &AppHandle) -> Result<LyricWindowState, String> {
     let mut state = load_state(db.as_deref());
     if let Some(win) = app.get_webview_window(LYRIC_WINDOW_LABEL) {
         // 关窗前读回当前位置（用户拖过）
-        if let Ok(pos) = win.outer_position() {
-            if position_visible(app, pos.x, pos.y) {
-                state.x = pos.x;
-                state.y = pos.y;
-            }
+        if let Ok(pos) = win.outer_position()
+            && position_visible(app, pos.x, pos.y)
+        {
+            state.x = pos.x;
+            state.y = pos.y;
         }
         let _ = win.close();
     }
@@ -295,10 +295,10 @@ pub fn set_style(app: &AppHandle, patch: Value) -> Result<LyricWindowState, Stri
         if let Some(v) = obj.get("lineGap").and_then(Value::as_f64) {
             state.line_gap = v.clamp(1.0, 2.5);
         }
-        if let Some(v) = obj.get("inactiveColor").and_then(Value::as_str) {
-            if valid_color(v) {
-                state.inactive_color = v.trim().to_string();
-            }
+        if let Some(v) = obj.get("inactiveColor").and_then(Value::as_str)
+            && valid_color(v)
+        {
+            state.inactive_color = v.trim().to_string();
         }
         if let Some(v) = obj.get("strokeWidth").and_then(Value::as_f64) {
             state.stroke_width = v.clamp(0.5, 4.0);
@@ -319,28 +319,28 @@ pub fn set_style(app: &AppHandle, patch: Value) -> Result<LyricWindowState, Stri
             state.always_on_top = v;
             apply_always_on_top = Some(v);
         }
-        if let Some(v) = obj.get("backgroundMode").and_then(Value::as_str) {
-            if matches!(v, "none" | "mask" | "solid") {
-                state.background_mode = v.to_string();
-            }
+        if let Some(v) = obj.get("backgroundMode").and_then(Value::as_str)
+            && matches!(v, "none" | "mask" | "solid")
+        {
+            state.background_mode = v.to_string();
         }
-        if let Some(v) = obj.get("backgroundColor").and_then(Value::as_str) {
-            if valid_color(v) {
-                state.background_color = v.trim().to_string();
-            }
+        if let Some(v) = obj.get("backgroundColor").and_then(Value::as_str)
+            && valid_color(v)
+        {
+            state.background_color = v.trim().to_string();
         }
         if let Some(v) = obj.get("borderRadius").and_then(Value::as_u64) {
             state.border_radius = v.clamp(0, 40) as u32;
         }
-        if let Some(v) = obj.get("align").and_then(Value::as_str) {
-            if matches!(v, "left" | "center" | "right") {
-                state.align = v.to_string();
-            }
+        if let Some(v) = obj.get("align").and_then(Value::as_str)
+            && matches!(v, "left" | "center" | "right")
+        {
+            state.align = v.to_string();
         }
-        if let Some(v) = obj.get("lineMode").and_then(Value::as_str) {
-            if matches!(v, "single" | "two-lines" | "three-lines") {
-                state.line_mode = v.to_string();
-            }
+        if let Some(v) = obj.get("lineMode").and_then(Value::as_str)
+            && matches!(v, "single" | "two-lines" | "three-lines")
+        {
+            state.line_mode = v.to_string();
         }
         if let Some(arr) = obj.get("gradient").and_then(Value::as_array) {
             let colors: Vec<String> = arr
@@ -353,12 +353,11 @@ pub fn set_style(app: &AppHandle, patch: Value) -> Result<LyricWindowState, Stri
             }
         }
     }
-    if let Some(win) = app.get_webview_window(LYRIC_WINDOW_LABEL) {
-        if let Some(v) = apply_always_on_top {
-            if let Err(e) = apply_topmost(&win, v) {
-                log::warn!("[lyric-window] {e}");
-            }
-        }
+    if let Some(win) = app.get_webview_window(LYRIC_WINDOW_LABEL)
+        && let Some(v) = apply_always_on_top
+        && let Err(e) = apply_topmost(&win, v)
+    {
+        log::warn!("[lyric-window] {e}");
     }
     save_state(db.as_deref(), &state);
     emit_state(app, &state);
@@ -390,15 +389,15 @@ pub fn set_bounds(
     // Windows/Tauri 在重设窗口位置与尺寸的组合操作中可能产生明显的横向跳动；
     // 位置本身没有变化时只调整尺寸即可保持左边缘稳定。
     if let Some(win) = app.get_webview_window(LYRIC_WINDOW_LABEL) {
-        if let Ok(pos) = win.outer_position() {
-            if pos.x != x || pos.y != y {
-                let _ = win.set_position(PhysicalPosition::new(x, y));
-            }
+        if let Ok(pos) = win.outer_position()
+            && (pos.x != x || pos.y != y)
+        {
+            let _ = win.set_position(PhysicalPosition::new(x, y));
         }
-        if let Ok(size) = win.outer_size() {
-            if size.width != width || size.height != height {
-                let _ = win.set_size(PhysicalSize::new(width, height));
-            }
+        if let Ok(size) = win.outer_size()
+            && (size.width != width || size.height != height)
+        {
+            let _ = win.set_size(PhysicalSize::new(width, height));
         }
     }
     save_state(db.as_deref(), &state);

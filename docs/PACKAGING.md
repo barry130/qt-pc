@@ -48,7 +48,9 @@ pnpm 12 下使用 `pnpm exec -- tauri build --runner cargo --ci --bundles nsis -
 | `verify` | 等待上述任务全部成功，核对六个安装包的文件名、版本、架构及大小。试包用一次性密钥预演签名，确认客户端公钥拒绝测试签名 |
 | `publish` | 仅正式标签可执行。签署三个 Windows 安装包，用客户端公钥逐一验签，在草稿中核对九个附件的名称、字节数和 SHA-256，再公开发布 |
 
-Windows 使用 MSVC 目标。x86 下载 NASM 3.02 并校验 SHA-256，ARM64 直接使用 `windows-11-arm` 原生运行器。发布重试可继续同一提交的草稿，遇到已有正式版则停止，修订版请递增版本号。
+三平台都需要 CMake 来编译内置的 libopus。安装包随附 `licenses/opus.txt`，播放 Opus 无需用户另装解码器。
+
+Windows 使用 MSVC 目标，可通过 Visual Studio Installer 安装“适用于 Windows 的 C++ CMake 工具”。x86 下载 NASM 3.02 并校验 SHA-256，ARM64 直接使用 `windows-11-arm` 原生运行器。发布重试可继续同一提交的草稿，遇到已有正式版则停止，修订版请递增版本号。
 
 CNB 侧 `.cnb.yml` 的 `v*` 流水线**不再构建任何东西**，退化成镜像发布：
 查 GitHub Release 的资产清单 → 齐了下载产物（`.cnb/fetch-github-release.mjs`）→
@@ -252,7 +254,7 @@ node scripts/update-sign.mjs verify "src-tauri\target\release\bundle\nsis\QuietM
 
 ```bash
 sudo apt-get update
-sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev \
+sudo apt-get install -y cmake libwebkit2gtk-4.1-dev libgtk-3-dev \
   libayatana-appindicator3-dev librsvg2-dev libasound2-dev libdbus-1-dev libfuse2 patchelf
 ```
 
@@ -284,13 +286,12 @@ pnpm exec -- tauri build --runner cargo --ci --bundles deb,appimage -- --locked
 - **桌面歌词**窗口依赖合成器透明与置顶：X11 下基本可用；Wayland 下 tao 不支持 layer-shell，
   置顶/穿透能力受限。
 - **全局快捷键**在 Wayland 会话下不可用（X11 正常）。
-- **系统媒体控制**走 MPRIS（souvlaki + `use_zbus`，纯 Rust，不需要 `libdbus-1`），
-  需要桌面环境提供 D-Bus。
+- **系统媒体控制**通过 souvlaki 的 `use_dbus` 后端提供 MPRIS，编译时需要 `libdbus-1-dev`。单实例转发、桌面通知和 Secret Service 凭据存储通过 zbus 6 接入桌面会话的 D-Bus。
 - **无应用内自装**：`supportsInAppUpdate()` 在非 Windows 返回 false，新版本走浏览器下载安装。
 
 ## macOS 打包（app + dmg，不签名不公证）
 
-前置：Xcode Command Line Tools（`xcode-select --install`）、Rust 工具链、pnpm。
+前置：Xcode Command Line Tools（`xcode-select --install`）、CMake、Rust 工具链、pnpm。
 
 ```bash
 pnpm exec -- tauri build --runner cargo --ci --bundles app,dmg -- --locked

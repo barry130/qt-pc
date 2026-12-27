@@ -285,20 +285,20 @@ fn find_online_local_file_blocking(
         }
     });
 
-    if hit.is_none() {
-        if let Some(path) = plan.orphan.clone() {
-            if Path::new(&path).exists() {
-                hit = Some(OnlineLocalHit { path, kind: "orphan" });
-            } else {
-                stale_orphan = Some(path);
-            }
+    if hit.is_none()
+        && let Some(path) = plan.orphan.clone()
+    {
+        if Path::new(&path).exists() {
+            hit = Some(OnlineLocalHit { path, kind: "orphan" });
+        } else {
+            stale_orphan = Some(path);
         }
     }
 
-    if hit.is_none() {
-        if let Some(path) = plan.library.filter(|p| Path::new(p).exists()) {
-            hit = Some(OnlineLocalHit { path, kind: "library" });
-        }
+    if hit.is_none()
+        && let Some(path) = plan.library.filter(|p| Path::new(p).exists())
+    {
+        hit = Some(OnlineLocalHit { path, kind: "library" });
     }
 
     // 第三段（再次短锁）：死条目顺手清掉（自愈，下次不用再白查一遍）。
@@ -377,22 +377,22 @@ pub async fn find_local_substitute(
         }
     }
     // 池 B：账本 + 孤儿（K2；排除死文件）
-    if let Some(hit) = strict_hit_meta(&broken.title, &broken.singer, want_duration_ms, &pool_b) {
-        if Path::new(&hit.path).exists() {
-            let track = Track {
-                id: hit.path.clone(),
-                platform: crate::provider::types::SourceId::local(),
-                title: hit.title,
-                singer: hit.singer,
-                album: broken.album.clone(),
-                pic_url: String::new(),
-                duration: if hit.duration_ms > 0 { hit.duration_ms as f64 / 1000.0 } else { broken.duration },
-                recording: Default::default(), music_id: None,
-                start_ms: None,
-                end_ms: None,
-            };
-            return Some(Substitute::Local { track, kind: "file" });
-        }
+    if let Some(hit) = strict_hit_meta(&broken.title, &broken.singer, want_duration_ms, &pool_b)
+        && Path::new(&hit.path).exists()
+    {
+        let track = Track {
+            id: hit.path.clone(),
+            platform: crate::provider::types::SourceId::local(),
+            title: hit.title,
+            singer: hit.singer,
+            album: broken.album.clone(),
+            pic_url: String::new(),
+            duration: if hit.duration_ms > 0 { hit.duration_ms as f64 / 1000.0 } else { broken.duration },
+            recording: Default::default(), music_id: None,
+            start_ms: None,
+            end_ms: None,
+        };
+        return Some(Substitute::Local { track, kind: "file" });
     }
 
     // 池 C：前端搜索桥（桥未就绪 / 超时 / 无结果都按 None 处理）

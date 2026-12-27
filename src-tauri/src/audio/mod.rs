@@ -4,6 +4,7 @@
 //! 结构：Tauri 命令（任意线程）→ `mpsc::Sender<AudioCmd>` → 专属线程独占
 //! `MixerDeviceSink` + `Player` 串行处理；状态放 `Arc<RwLock<PlaybackStateSnapshot>>`。
 
+pub mod decoder;
 pub mod engine;
 pub mod fx;
 pub mod pcm_tap;

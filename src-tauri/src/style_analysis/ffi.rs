@@ -1,4 +1,4 @@
-//! `sherpa-onnx` v1.12.14 AudioTagging C API 动态绑定（CED-Tiny AudioSet 527 类）。
+//! `sherpa-onnx` v2.0.4 AudioTagging C API 动态绑定（CED-Tiny AudioSet 527 类）。
 //!
 //! 复用与 `live_subtitles/ffi.rs` 相同的平台安全动态库加载方式（Windows 使用
 //! `LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS` 确保同目录 `onnxruntime.dll` 正确解析），
@@ -115,6 +115,8 @@ impl AudioTaggingEngine {
                     .map_err(|e| format!("加载 sherpa-onnx 运行库失败：{e}"))?
             }
         };
+
+        crate::audio::live_subtitles::ffi::verify_runtime_version(&lib)?;
 
         let (
             create_tagger,

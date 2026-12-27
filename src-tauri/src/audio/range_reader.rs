@@ -306,14 +306,13 @@ pub fn open(
     }
     // 206 时确认起点真的是 0（我们请求的就是 bytes=0-）：起点不符说明这响应
     // 不是我们要的那段，喂给解码器就是错位数据（详见 issue_range 的说明）。
-    if status == reqwest::StatusCode::PARTIAL_CONTENT {
-        if let Some(start) = content_range_start(&resp) {
-            if start != 0 {
-                return Err(io::Error::other(format!(
-                    "音频流响应起点异常（Content-Range 起点 {start}）"
-                )));
-            }
-        }
+    if status == reqwest::StatusCode::PARTIAL_CONTENT
+        && let Some(start) = content_range_start(&resp)
+        && start != 0
+    {
+        return Err(io::Error::other(format!(
+            "音频流响应起点异常（Content-Range 起点 {start}）"
+        )));
     }
     let supports_ranges = status == reqwest::StatusCode::PARTIAL_CONTENT
         || resp
@@ -728,13 +727,13 @@ fn issue_range(
         );
         return Err(());
     }
-    if let Some(start) = content_range_start(&resp) {
-        if start != from {
-            log::warn!(
-                "[audio] 重连响应起点不符（Content-Range 起点 {start} ≠ 请求 {from}），丢弃本次响应"
-            );
-            return Err(());
-        }
+    if let Some(start) = content_range_start(&resp)
+        && start != from
+    {
+        log::warn!(
+            "[audio] 重连响应起点不符（Content-Range 起点 {start} ≠ 请求 {from}），丢弃本次响应"
+        );
+        return Err(());
     }
     Ok(resp)
 }
@@ -775,6 +774,16 @@ impl HttpRangeReader {
     }
 }
 
+impl symphonia::core::io::MediaSource for HttpRangeReader {
+    fn is_seekable(&self) -> bool {
+        self.shared.total_len().is_some() && (self.shared.supports_ranges() || self.shared.complete())
+    }
+
+    fn byte_len(&self) -> Option<u64> {
+        self.shared.total_len()
+    }
+}
+
 impl Drop for HttpRangeReader {
     fn drop(&mut self) {
         // 解码器销毁（切歌 / 播完 / 预加载作废）时立即通知后台下载线程收尾退出，
@@ -790,10 +799,10 @@ impl Read for HttpRangeReader {
         }
         let shared = &self.shared;
         let total = shared.total_len();
-        if let Some(t) = total {
-            if self.pos >= t {
-                return Ok(0);
-            }
+        if let Some(t) = total
+            && self.pos >= t
+        {
+            return Ok(0);
         }
         self.ensure_ready(self.pos)?;
 
@@ -869,10 +878,10 @@ impl HttpRangeReader {
         if shared.failed() {
             return Err(io::Error::other("音频下载失败"));
         }
-        if let Some(t) = shared.total_len() {
-            if pos >= t {
-                return Ok(());
-            }
+        if let Some(t) = shared.total_len()
+            && pos >= t
+        {
+            return Ok(());
         }
         if shared.complete() {
             return Ok(());

@@ -87,6 +87,10 @@ pub mod scrobble;
 pub mod search_bridge;
 pub mod settings_keys;
 pub mod shortcuts;
+#[cfg(target_os = "linux")]
+mod single_instance;
+#[cfg(not(target_os = "linux"))]
+use tauri_plugin_single_instance as single_instance;
 /// 智能歌单（A5，对照分析文档 §4.5）：规则存库、曲目现算。
 pub mod smart_playlist;
 pub mod smtc;
@@ -217,10 +221,10 @@ pub fn run() {
     file_logger::init(crate::app_paths::logs_root_from_env());
     file_logger::install_panic_hook();
 
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
         // 单实例必须最先注册（插件内部靠启动竞态判定谁是主实例）：
         // 第二个实例拉起时把已有主窗口带到前台然后立刻退出
-        .plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
+        .plugin(single_instance::init(|app, args, cwd| {
             // 第二实例可能是被「打开方式 / 拖到图标上」拉起来的，它带的文件参数
             // 要由**已经在运行的**我们打开（第二个实例本身马上就退出了）。
             // 参数先入待取队列再叫前端来取：前端此刻可能还没注册监听。
@@ -246,9 +250,10 @@ pub fn run() {
         ))
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         // 本地音乐文件夹选择（/library/folders 用它的目录选择对话框）
-        .plugin(tauri_plugin_dialog::init())
-        // 系统通知（音频引擎自动切歌熔断时后台告知，audio::engine::notify_failure）
-        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_dialog::init());
+    #[cfg(not(target_os = "linux"))]
+    let builder = builder.plugin(tauri_plugin_notification::init());
+    builder
         .on_window_event(|window, event| {
             // §4 关闭行为：点关闭 = 最小化到托盘，退出走托盘菜单。
             // 托盘不可用的环境（Linux GNOME 无托盘扩展等，setup 里
@@ -523,10 +528,10 @@ pub fn run() {
             shortcuts::register_shortcuts(&handle, &keymap);
 
             // 恢复上次开启的桌面歌词窗口（§4.2 位置记忆；失败不影响主流程）
-            if lyric_window::get_state(&handle).visible {
-                if let Err(e) = lyric_window::show(&handle) {
-                    log::warn!("[lyric-window] 恢复失败: {e}");
-                }
+            if lyric_window::get_state(&handle).visible
+                && let Err(e) = lyric_window::show(&handle)
+            {
+                log::warn!("[lyric-window] 恢复失败: {e}");
             }
 
             // 音源引擎窗口（音源包热更新 P1）：常驻隐藏 webview，加载已安装

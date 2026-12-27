@@ -63,21 +63,20 @@ pub fn read_embedded_style_tag(path: &Path) -> EmbeddedStyleTag {
     let mut bpm: Option<u16> = None;
 
     for tag in tagged.tags() {
-        if genre.is_none() {
-            if let Some(g) = tag.get_string(ItemKey::Genre) {
-                let trimmed = g.trim();
-                if !trimmed.is_empty() {
-                    genre = Some(trimmed.to_owned());
-                }
+        if genre.is_none()
+            && let Some(g) = tag.get_string(ItemKey::Genre)
+        {
+            let trimmed = g.trim();
+            if !trimmed.is_empty() {
+                genre = Some(trimmed.to_owned());
             }
         }
-        if bpm.is_none() {
-            if let Some(raw) = tag
+        if bpm.is_none()
+            && let Some(raw) = tag
                 .get_string(ItemKey::Bpm)
                 .or_else(|| tag.get_string(ItemKey::IntegerBpm))
-            {
-                bpm = parse_bpm_str(raw);
-            }
+        {
+            bpm = parse_bpm_str(raw);
         }
         if genre.is_some() && bpm.is_some() {
             break;

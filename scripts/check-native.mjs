@@ -35,7 +35,7 @@ const env = {
 const commands = mode === "check"
   ? [["clippy", "--locked", "--all-targets", "--", "-D", "warnings"], ["test", "--locked"]]
   : [mode === "clippy" && args.length === 0
-    ? ["clippy", "--all-targets", "--", "-D", "warnings"]
+    ? ["clippy", "--locked", "--all-targets", "--", "-D", "warnings"]
     : [mode, ...args]];
 
 let exitCode = 0;

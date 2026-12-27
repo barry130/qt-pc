@@ -454,10 +454,10 @@ impl Queue {
             self.index = Some(gap % self.tracks.len());
             return;
         }
-        if let Some(cur) = self.index {
-            if cur >= self.tracks.len() {
-                self.index = Some(self.tracks.len() - 1);
-            }
+        if let Some(cur) = self.index
+            && cur >= self.tracks.len()
+        {
+            self.index = Some(self.tracks.len() - 1);
         }
     }
 }

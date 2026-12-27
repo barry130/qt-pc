@@ -13,26 +13,19 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use symphonia::core::formats::FormatOptions;
-use symphonia::core::io::{MediaSourceStream, MediaSourceStreamOptions};
+use symphonia::core::formats::{probe::Hint, FormatReader};
+use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::{
-    MetadataOptions, MetadataRevision, StandardTagKey, StandardVisualKey, Value,
+    Metadata, MetadataContainer, MetadataRevision, RawValue, StandardTag, StandardVisualKey,
 };
-use symphonia::core::probe::Hint;
 
 use crate::db::store::LocalTrackRow;
 
 /// 支持的音频扩展名（§13.1「过滤支持的音频格式」），比较时大小写不敏感。
 ///
-/// 2026-10-18 扩充：解码后端（symphonia，被 rodio 的 `symphonia-all` 拉满特性）本来
-/// 就覆盖 alac / aiff / caf / mkv / pcm / adpcm / mp1 / mp2，是这份清单把
-/// `.aiff` `.aif` `.caf` `.mka` `.mp1` `.mp2` `.oga` 挡在了库外——扫描时直接丢掉，
-/// 与解码能力无关。补上它们不需要动依赖。
-///
-/// APE / WMA / DSD / Opus 仍然不支持，且**不是扩展名的问题**：symphonia 0.5.5 的
-/// `all-codecs` 里没有这几个解码器，要支持必须另立解码后端。
-pub const SUPPORTED_EXTS: [&str; 13] = [
-    "mp3", "flac", "wav", "ogg", "oga", "m4a", "aac", "aiff", "aif", "caf", "mka", "mp1", "mp2",
+/// 与 Symphonia 0.6 的解码能力对齐。APE 标签支持不代表能解码 APE 音频。
+pub const SUPPORTED_EXTS: [&str; 14] = [
+    "mp3", "flac", "wav", "ogg", "oga", "opus", "m4a", "aac", "aiff", "aif", "caf", "mka", "mp1", "mp2",
 ];
 
 /// 文件名降级解析的分隔符：常见命名习惯 `歌手 - 标题`。
@@ -525,167 +518,131 @@ fn build_row(path: &Path, path_str: String) -> LocalTrackRow {
     }
 }
 
-/// 读取容器/标签元数据（§13.1「读取元数据」）。文件打不开或格式不支持时返回 None，
-/// 由调用方降级到文件名解析。
-pub fn read_metadata(path: &Path) -> Option<FileMeta> {
+fn probe_file(path: &Path) -> Option<Box<dyn FormatReader>> {
     let file = std::fs::File::open(path).ok()?;
-    let mss = MediaSourceStream::new(Box::new(file), MediaSourceStreamOptions::default());
-
+    let stream = MediaSourceStream::new(Box::new(file), Default::default());
     let mut hint = Hint::new();
     if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
         hint.with_extension(ext);
     }
+    symphonia::default::get_probe()
+        .probe(&hint, stream, Default::default(), Default::default())
+        .ok()
+}
 
-    let mut probed = symphonia::default::get_probe()
-        .format(
-            &hint,
-            mss,
-            &FormatOptions::default(),
-            &MetadataOptions::default(),
-        )
-        .ok()?;
-
-    // 时长：取所有音轨里最长的（多轨容器取主轨）
-    let duration_secs = probed
-        .format
-        .tracks()
-        .iter()
-        .filter_map(|t| {
-            let time_base = t.codec_params.time_base?;
-            let frames = t.codec_params.n_frames?;
-            let time = time_base.calc_time(frames);
-            Some(time.seconds as f64 + time.frac)
-        })
-        .fold(0.0_f64, f64::max);
-
-    let mut meta = FileMeta {
-        duration_secs,
-        ..FileMeta::default()
+/// Symphonia 将文件尾、文件头和容器标签放在同一队列。ID3v1 最先读到，
+/// 但标题可能被截断，只在没有更完整的标签时用它兜底。
+fn visit_metadata(mut revisions: Metadata<'_>, mut visit: impl FnMut(&MetadataContainer)) {
+    let mut legacy = None;
+    let mut visit_revision = |rev: &MetadataRevision| {
+        visit(&rev.media);
+        for track in &rev.per_track {
+            visit(&track.metadata);
+        }
     };
-    // 容器外挂标签（如 MP3 的 ID3v2）
-    if let Some(mut md) = probed.metadata.get() {
-        if let Some(rev) = md.skip_to_latest() {
-            pick_tags(rev, &mut meta);
+    while let Some(rev) = revisions.pop() {
+        if rev.info.short_name == "id3v1" {
+            legacy = Some(rev);
+        } else {
+            visit_revision(&rev);
         }
     }
-    // 容器内建标签（如 FLAC / OGG 的 Vorbis Comments）
-    {
-        let mut md = probed.format.metadata();
-        if let Some(rev) = md.skip_to_latest() {
-            pick_tags(rev, &mut meta);
-        }
+    if let Some(rev) = revisions.current() {
+        visit_revision(rev);
+    }
+    if let Some(rev) = legacy {
+        visit_revision(&rev);
+    }
+}
+
+/// 只统计有音频参数的轨道，避免把视频或字幕时长误当成歌曲时长。
+pub fn read_metadata(path: &Path) -> Option<FileMeta> {
+    let mut format = probe_file(path)?;
+    let exact = crate::audio::decoder::short_adts_duration(&mut *format, || {
+        path.metadata().ok().map(|info| info.len())
+    }).ok().flatten();
+    let duration = exact.or_else(|| {
+        format.tracks().iter()
+            .filter_map(|track| crate::audio::decoder::track_duration(&*format, track))
+            .max()
+    });
+    let mut meta = FileMeta {
+        duration_secs: duration.map_or(0.0, |duration| duration.as_secs_f64()),
+        ..FileMeta::default()
+    };
+    let mut album_artist = None;
+    visit_metadata(format.metadata(), |tags| pick_tags(tags, &mut meta, &mut album_artist));
+    if meta.artist.is_none() {
+        meta.artist = album_artist;
     }
     Some(meta)
 }
 
-/// 从一版标签里挑出标题 / 歌手 / 专辑（首次命中优先，后续不覆盖）。
-/// `AlbumArtist` 仅在 `Artist` 缺失时作为歌手兜底。
-fn pick_tags(rev: &MetadataRevision, meta: &mut FileMeta) {
-    for tag in rev.tags() {
-        // ReplayGain 是**自定义**键，没有 `StandardTagKey` 映射，只能比原始键。
-        // 各家写法不统一：Vorbis 是 `REPLAYGAIN_TRACK_GAIN`，ID3v2 的 TXXX 帧
-        // 会带出 `TXXX:REPLAYGAIN_TRACK_GAIN` 这种带前缀的键，所以先归一化
-        // （取最后一个分隔符之后、去空格、转大写）再比。
-        if let Some(gain) = parse_replay_gain_key(&tag.key, &tag.value) {
-            gain.fill(meta);
-            continue;
-        }
-        let Some(value) = non_empty(tag_string(&tag.value)) else {
-            continue;
+fn pick_tags(tags: &MetadataContainer, meta: &mut FileMeta, album_artist: &mut Option<String>) {
+    use StandardTag::*;
+    for tag in &tags.tags {
+        let first = |field: &mut Option<String>, text: &str| {
+            if field.is_none() && !text.trim().is_empty() {
+                *field = Some(text.to_owned());
+            }
         };
-        match tag.std_key {
-            Some(StandardTagKey::TrackTitle) => {
-                meta.title.get_or_insert(value);
+        match tag.std.as_ref() {
+            Some(TrackTitle(v)) => first(&mut meta.title, v),
+            Some(Artist(v)) => first(&mut meta.artist, v),
+            Some(AlbumArtist(v)) => first(album_artist, v),
+            Some(Album(v)) => first(&mut meta.album, v),
+            Some(Lyrics(v)) => first(&mut meta.lyrics, v),
+            Some(Genre(v)) => first(&mut meta.genre, v),
+            Some(Bpm(bpm)) if meta.bpm.is_none() => {
+                meta.bpm = parse_bpm(&bpm.to_string());
             }
-            Some(StandardTagKey::Artist) => {
-                meta.artist.get_or_insert(value);
-            }
-            Some(StandardTagKey::AlbumArtist) => {
-                if meta.artist.is_none() {
-                    meta.artist = Some(value);
+            Some(RecordingDate(v) | ReleaseDate(v) | OriginalReleaseDate(v) | OriginalRecordingDate(v))
+                if meta.year.is_none() => meta.year = parse_year(v),
+            Some(RecordingYear(v) | ReleaseYear(v) | OriginalReleaseYear(v) | OriginalRecordingYear(v))
+                if meta.year.is_none() => meta.year = parse_year(&v.to_string()),
+            Some(ReplayGainTrackGain(v)) => meta.track_gain_db = meta.track_gain_db.or_else(|| parse_gain_db(v)),
+            Some(ReplayGainAlbumGain(v)) => meta.album_gain_db = meta.album_gain_db.or_else(|| parse_gain_db(v)),
+            Some(ReplayGainTrackPeak(v)) => meta.track_peak = meta.track_peak.or_else(|| parse_peak(v)),
+            _ => {
+                // 自定义 TXXX、R128 及带单位或小数的 BPM 仍可能只有原始标签。
+                let key = &tag.raw.key;
+                let value = &tag.raw.value;
+                if let Some(gain) = parse_replay_gain_key(key, value) {
+                    gain.fill(meta);
+                } else if meta.bpm.is_none() && (key.eq_ignore_ascii_case("bpm") || key == "TBPM") {
+                    meta.bpm = tag_string(value).as_deref().and_then(parse_bpm);
                 }
             }
-            Some(StandardTagKey::Album) => {
-                meta.album.get_or_insert(value);
-            }
-            // 内嵌歌词：symphonia 把 ID3v2 的 USLT 与 Vorbis 的 LYRICS /
-            // UNSYNCEDLYRICS 都归到 `Lyrics`（symphonia-metadata 的 id3v2/frames.rs
-            // 与 vorbis.rs 各有一条映射），这里不必自己解析标签帧。
-            Some(StandardTagKey::Lyrics) => {
-                meta.lyrics.get_or_insert(value);
-            }
-            Some(StandardTagKey::Genre) => {
-                meta.genre.get_or_insert(value);
-            }
-            // BPM：symphonia 把 ID3v2 的 TBPM 与 Vorbis 的 BPM 都归到 `Bpm`
-            // （symphonia-metadata 的 id3v2/frames.rs 与 vorbis.rs 各有一条映射）。
-            Some(StandardTagKey::Bpm) if meta.bpm.is_none() => {
-                meta.bpm = parse_bpm(&value);
-            }
-            // 年份：各家写 `DATE`（"2019" / "2019-05-01"）、`RELEASEDATE` 或
-            // `ORIGINALDATE`（重发盘的原始年），统一只取开头的四位数字。
-            Some(StandardTagKey::Date)
-            | Some(StandardTagKey::ReleaseDate)
-            | Some(StandardTagKey::OriginalDate)
-                if meta.year.is_none() =>
-            {
-                meta.year = parse_year(&value);
-            }
-            _ => {}
         }
     }
 }
 
-/// 读取内嵌封面（ID3v2 APIC / FLAC PICTURE / Vorbis METADATA_BLOCK_PICTURE）。
-/// 优先 FrontCover，否则取第一张图片。返回 `(mime, 原始字节)`。
-/// 读不到封面不是错误：本地曲目本来就可能没有封面，返回 None。
+/// 读取内嵌封面。缺少 MIME 的二进制图片依靠文件头识别。
 pub fn read_cover(path: &Path) -> Option<(String, Vec<u8>)> {
-    let file = std::fs::File::open(path).ok()?;
-    let mss = MediaSourceStream::new(Box::new(file), MediaSourceStreamOptions::default());
-    let mut hint = Hint::new();
-    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
-        hint.with_extension(ext);
-    }
-    let mut probed = symphonia::default::get_probe()
-        .format(
-            &hint,
-            mss,
-            &FormatOptions::default(),
-            &MetadataOptions::default(),
-        )
-        .ok()?;
-
-    let mut best: Option<(String, Vec<u8>)> = None;
-    if let Some(mut md) = probed.metadata.get() {
-        if let Some(rev) = md.skip_to_latest() {
-            pick_cover(rev, &mut best);
-        }
-    }
-    {
-        let mut md = probed.format.metadata();
-        if let Some(rev) = md.skip_to_latest() {
-            pick_cover(rev, &mut best);
-        }
-    }
-    best
-}
-
-/// 从一版元数据里挑封面：先到先得，但遇到 FrontCover 会覆盖前者并立即收工。
-fn pick_cover(rev: &MetadataRevision, best: &mut Option<(String, Vec<u8>)>) {
-    for v in rev.visuals() {
-        if !v.media_type.starts_with("image/") {
-            continue;
-        }
-        let is_front = matches!(v.usage, Some(StandardVisualKey::FrontCover));
-        if best.is_none() || is_front {
-            *best = Some((v.media_type.clone(), v.data.to_vec()));
-            if is_front {
+    let mut format = probe_file(path)?;
+    let mut best = None;
+    let mut front_found = false;
+    visit_metadata(format.metadata(), |tags| {
+        for image in &tags.visuals {
+            if front_found {
                 return;
             }
+            let front = image.usage == Some(StandardVisualKey::FrontCover);
+            if image.data.is_empty() || (best.is_some() && !front) {
+                continue;
+            }
+            let mime = match image.media_type.as_deref() {
+                Some(mime) if mime.starts_with("image/") => mime,
+                _ if image.data.starts_with(b"\x89PNG\r\n\x1a\n") => "image/png",
+                _ if image.data.starts_with(&[0xff, 0xd8, 0xff]) => "image/jpeg",
+                _ => continue,
+            };
+            best = Some((mime.to_owned(), image.data.to_vec()));
+            front_found = front;
         }
-    }
+    });
+    best
 }
-
 // ---------- 本地歌词：同名 .lrc / 内嵌标签（2026-10-18） ----------
 //
 // 背景：本地曲目此前**只能**靠酷我匹配拿词（前端 `localOnline.ts` 的
@@ -843,10 +800,11 @@ impl ScanLyrics {
 }
 
 /// 标签值转字符串；二进制等不可展示的类型直接丢弃。
-fn tag_string(value: &Value) -> Option<String> {
+fn tag_string(value: &RawValue) -> Option<String> {
     match value {
-        Value::String(s) => Some(s.clone()),
-        Value::Flag | Value::Binary(_) => None,
+        RawValue::String(s) => Some(s.as_str().to_owned()),
+        RawValue::StringList(values) => values.iter().find(|s| !s.trim().is_empty()).cloned(),
+        RawValue::Flag | RawValue::Binary(_) => None,
         other => Some(other.to_string()),
     }
 }
@@ -892,7 +850,7 @@ impl GainTag {
 /// - Opus/EBU R128：`R128_TRACK_GAIN`（单位是 Q7.8 dB，即 1/256 dB）
 ///
 /// 所以先取最后一段、转大写、把空格和连字符统一成下划线，再按白名单比。
-fn parse_replay_gain_key(key: &str, value: &Value) -> Option<GainTag> {
+fn parse_replay_gain_key(key: &str, value: &RawValue) -> Option<GainTag> {
     let name = replay_gain_name(key)?;
     let raw = tag_string(value)?;
     match name.as_str() {
@@ -1165,6 +1123,39 @@ mod tests {
     use rusqlite::Connection;
 
     #[test]
+    fn metadata_combines_container_and_track_tags_before_legacy_fallback() {
+        use symphonia::core::meta::{
+            MetadataBuilder, MetadataInfo, MetadataLog, PerTrackMetadataBuilder, Tag, METADATA_ID_NULL,
+        };
+        let info = |short_name| MetadataInfo { metadata: METADATA_ID_NULL, short_name, long_name: "" };
+        let mut legacy = MetadataBuilder::new(info("id3v1"));
+        legacy.add_tag(Tag::new_from_parts("TITLE", "short", Some(StandardTag::TrackTitle("short".to_owned().into()))));
+        legacy.add_tag(Tag::new_from_parts("ALBUM", "record", Some(StandardTag::Album("record".to_owned().into()))));
+        let mut current = MetadataBuilder::new(info("id3v2"));
+        current.add_tag(Tag::new_from_parts("TIT2", "complete", Some(StandardTag::TrackTitle("complete".to_owned().into()))));
+        current.add_tag(Tag::new_from_parts("TPE2", "various", Some(StandardTag::AlbumArtist("various".to_owned().into()))));
+        current.add_tag(Tag::new_from_parts("TBPM", "128.5", None));
+        let mut track = PerTrackMetadataBuilder::new(0);
+        track.add_tag(Tag::new_from_parts("ARTIST", "solo", Some(StandardTag::Artist("solo".to_owned().into()))));
+        track.add_tag(Tag::new_from_parts("DATE", 2024u16, Some(StandardTag::ReleaseYear(2024))));
+        track.add_tag(Tag::new_from_parts("gain", "-5 dB", Some(StandardTag::ReplayGainTrackGain("-5 dB".to_owned().into()))));
+        current.add_track(track.build());
+        let mut revisions = MetadataLog::default();
+        revisions.push(legacy.build());
+        revisions.push(current.build());
+        let mut meta = FileMeta::default();
+        let mut fallback = None;
+        visit_metadata(revisions.metadata(), |tags| pick_tags(tags, &mut meta, &mut fallback));
+        assert_eq!(meta.title.as_deref(), Some("complete"));
+        assert_eq!(meta.album.as_deref(), Some("record"));
+        assert_eq!(meta.artist.as_deref(), Some("solo"));
+        assert_eq!(fallback.as_deref(), Some("various"));
+        assert_eq!(meta.year, Some(2024));
+        assert_eq!(meta.bpm, Some(128));
+        assert_eq!(meta.track_gain_db, Some(-5.0));
+    }
+
+    #[test]
     fn bpm_parsing_takes_integers_and_rejects_junk() {
         // 各家写法：纯整数、带单位、带小数、前后空白
         assert_eq!(parse_bpm("128"), Some(128));
@@ -1424,7 +1415,7 @@ mod tests {
         for name in [
             "a.mp3", "b.FLAC", "c.Wav", "d.ogg", "e.M4A", "f.aac", "g.AAC",
             // 2026-10-18 扩充：解码后端本来就支持，此前只是被这份扩展名清单挡在库外
-            "h.aiff", "i.AIF", "j.caf", "k.MKA", "l.mp1", "m.MP2", "n.oga",
+            "h.aiff", "i.AIF", "j.caf", "k.MKA", "l.mp1", "m.MP2", "n.oga", "o.Opus",
         ] {
             assert!(is_audio_file(Path::new(name)), "{name} 应被识别为音频");
         }
@@ -1535,8 +1526,8 @@ mod tests {
 
     // ---------- ReplayGain 标签解析（A1） ----------
 
-    fn utf8(value: &str) -> Value {
-        Value::from(value)
+    fn utf8(value: &str) -> RawValue {
+        RawValue::from(value)
     }
 
     #[test]

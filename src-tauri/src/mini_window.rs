@@ -56,10 +56,10 @@ fn load_state(db: Option<&Database>) -> MiniWindowState {
 }
 
 fn save_state(db: Option<&Database>, state: &MiniWindowState) {
-    if let Some(db) = db {
-        if let Ok(json) = serde_json::to_string(state) {
-            let _ = db.with(|c| set_setting(c, SETTING_MINI_WINDOW, &json));
-        }
+    if let Some(db) = db
+        && let Ok(json) = serde_json::to_string(state)
+    {
+        let _ = db.with(|c| set_setting(c, SETTING_MINI_WINDOW, &json));
     }
 }
 
@@ -176,11 +176,11 @@ pub fn hide(app: &AppHandle) -> Result<bool, String> {
     let db = state_guard.as_ref().and_then(|s| s.db.clone());
     let mut state = load_state(db.as_deref());
     if let Some(win) = app.get_webview_window(MINI_WINDOW_LABEL) {
-        if let Ok(pos) = win.outer_position() {
-            if position_visible(app, pos.x, pos.y) {
-                state.x = pos.x;
-                state.y = pos.y;
-            }
+        if let Ok(pos) = win.outer_position()
+            && position_visible(app, pos.x, pos.y)
+        {
+            state.x = pos.x;
+            state.y = pos.y;
         }
         // destroy 而不是 close：close 会再发一次 CloseRequested，而
         // lib.rs 的 on_window_event 正是用「收到关闭 → 调本函数」来兜底。

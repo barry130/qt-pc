@@ -49,12 +49,11 @@ fn restore_current(app: &AppHandle) {
         .is_some_and(|win| {
             let active =
                 DESIRED_TOPMOST.load(Ordering::Acquire) && win.is_visible().unwrap_or(false);
-            if active {
-                if let Ok(hwnd) = win.hwnd() {
-                    if let Err(error) = restore_window(hwnd) {
-                        log::debug!("[lyric-window] 恢复置顶失败: {error}");
-                    }
-                }
+            if active
+                && let Ok(hwnd) = win.hwnd()
+                && let Err(error) = restore_window(HWND(hwnd.0))
+            {
+                log::debug!("[lyric-window] 恢复置顶失败: {error}");
             }
             active
         });
@@ -150,10 +149,10 @@ unsafe extern "system" fn window_changed(
 
 fn retry_restore() {
     // ACTIVE 更新之后才复查；迟到的回调不能重新显示已关闭歌词或撤销用户选择。
-    if ACTIVE.load(Ordering::Acquire) {
-        if let Some(app) = APP.get() {
-            queue_restore(app);
-        }
+    if ACTIVE.load(Ordering::Acquire)
+        && let Some(app) = APP.get()
+    {
+        queue_restore(app);
     }
 }
 

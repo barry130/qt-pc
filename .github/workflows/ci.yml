@@ -24,6 +24,11 @@ jobs:
           node-version: 26.15.1
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      # @typescript/native 提供 tsc，typescript 兼容包仅供 ESLint 的 JS API。
+      - name: 核对原生 TypeScript 编译器
+        run: |
+          expected=$(node -p "require('./package.json').devDependencies['@typescript/native'].split('@').at(-1)")
+          test "$(pnpm exec tsc --version)" = "Version $expected"
       - name: pnpm check
         shell: bash
         run: |
@@ -91,7 +96,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libasound2-dev libdbus-1-dev
+          sudo apt-get install -y cmake libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libasound2-dev libdbus-1-dev
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: src-tauri -> target/native-check
@@ -110,3 +115,18 @@ jobs:
             exit 1
           fi
           grep -E '^test result:' native-check.log >> "$GITHUB_STEP_SUMMARY"
+      - name: 核对 Linux 桌面依赖和单实例转发
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          # 外部插件的非 Linux 依赖也会进入跨平台锁文件。核对当前平台实际构建的版本。
+          cargo tree --locked --manifest-path src-tauri/Cargo.toml --edges normal,build --prefix none > native-tree.txt
+          if grep -E '^zbus v([0-5]\.|6\.[0-8]\.)' native-tree.txt; then
+            echo "::error::Linux 桌面集成引入了旧版 zbus（RUSTSEC-2026-0724）"
+            exit 1
+          fi
+          if ! dbus-run-session -- node scripts/check-native.mjs test --locked --lib single_instance::tests -- --ignored 2>&1 | tee instance-check.log; then
+            tail -n 25 instance-check.log | sed 's/^/::error::/'
+            exit 1
+          fi
+          grep '^test result: ok. 1 passed;' instance-check.log >> "$GITHUB_STEP_SUMMARY"

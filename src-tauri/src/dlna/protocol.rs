@@ -323,18 +323,18 @@ pub fn inspect(client: &Client, location: Url) -> Result<Renderer, String> {
             device.volume_max = maximum;
         }
     }
-    if let Some(connection) = &device.connection {
-        if let Ok(reply) = soap(client, connection, "GetProtocolInfo", &[]) {
-            let sink = reply.field("Sink");
-            device.mime_types = sink
-                .split(',')
-                .filter_map(|protocol| {
-                    let parts: Vec<_> = protocol.trim().split(':').collect();
-                    (parts.len() >= 4 && (parts[0] == "http-get" || parts[0] == "*"))
-                        .then(|| parts[2].trim().to_ascii_lowercase())
-                })
-                .collect();
-        }
+    if let Some(connection) = &device.connection
+        && let Ok(reply) = soap(client, connection, "GetProtocolInfo", &[])
+    {
+        let sink = reply.field("Sink");
+        device.mime_types = sink
+            .split(',')
+            .filter_map(|protocol| {
+                let parts: Vec<_> = protocol.trim().split(':').collect();
+                (parts.len() >= 4 && (parts[0] == "http-get" || parts[0] == "*"))
+                    .then(|| parts[2].trim().to_ascii_lowercase())
+            })
+            .collect();
     }
     Ok(device)
 }

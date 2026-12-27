@@ -142,14 +142,14 @@ fn collect_files(dir: &Path) -> io::Result<Vec<CacheFile>> {
             let path = entry.path();
             if ft.is_dir() {
                 stack.push(path);
-            } else if ft.is_file() {
-                if let Ok(meta) = entry.metadata() {
-                    out.push(CacheFile {
-                        size: meta.len(),
-                        modified: meta.modified().ok(),
-                        path,
-                    });
-                }
+            } else if ft.is_file()
+                && let Ok(meta) = entry.metadata()
+            {
+                out.push(CacheFile {
+                    size: meta.len(),
+                    modified: meta.modified().ok(),
+                    path,
+                });
             }
         }
     }

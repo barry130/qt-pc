@@ -1,4 +1,4 @@
-//! Minimal dynamic ONNX Runtime C API bindings for the pinned 1.17.x runtime.
+//! Minimal dynamic ONNX Runtime C API bindings for the 1.28.2 runtime bundled with sherpa-onnx 2.0.4.
 
 #![allow(clippy::missing_safety_doc)]
 
@@ -6,7 +6,7 @@ use libloading::Library;
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::path::Path;
 
-const ORT_API_VERSION: u32 = 17;
+const ORT_API_VERSION: u32 = 28;
 const ORT_ENABLE_ALL: i32 = 99;
 const ORT_ARENA_ALLOCATOR: i32 = 1;
 const ORT_MEM_TYPE_DEFAULT: i32 = 0;
@@ -440,14 +440,15 @@ unsafe fn api_fn<T: Copy>(api: *const OrtApi, index: usize) -> Result<T, String>
     if index >= ORT_API_FUNCTION_COUNT {
         return Err(format!("ONNX Runtime API 索引越界：{index}"));
     }
-    let function = *((api.cast::<*const c_void>()).add(index));
+    // OrtApi 的 C 函数表由 GetApi(28) 返回，调用方负责选择与索引对应的签名。
+    let function = unsafe { *api.cast::<*const c_void>().add(index) };
     if function.is_null() {
         return Err(format!("ONNX Runtime API 函数不可用：{index}"));
     }
     if std::mem::size_of::<T>() != std::mem::size_of_val(&function) {
         return Err("ONNX Runtime 函数指针大小不匹配".into());
     }
-    Ok(std::mem::transmute_copy(&function))
+    Ok(unsafe { std::mem::transmute_copy(&function) })
 }
 
 fn check_status(

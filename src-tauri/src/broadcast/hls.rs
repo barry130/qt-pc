@@ -293,7 +293,7 @@ mod tests {
                 .unwrap();
             let mut samples = 0;
             let result = stream(&client, response, Vec::new(), |bytes| {
-                let decoder = rodio::Decoder::new(Cursor::new(bytes.to_vec()))
+                let decoder = crate::audio::decoder::Decoder::new(Cursor::new(bytes.to_vec()))
                     .map_err(|err| err.to_string())?;
                 samples += decoder
                     .take(44_100)

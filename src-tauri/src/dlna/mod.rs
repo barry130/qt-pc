@@ -512,10 +512,10 @@ impl Connection {
         let transport = protocol::transport(&self.client, &self.device, "GetTransportInfo", &[])?;
         self.qualify(generation)?;
         let phase = transport.av_field("CurrentTransportState").to_ascii_uppercase();
-        if let Some(error) = position_error {
-            if !matches!(phase.as_str(), "STOPPED" | "NO_MEDIA_PRESENT") {
-                return Err(error.into());
-            }
+        if let Some(error) = position_error
+            && !matches!(phase.as_str(), "STOPPED" | "NO_MEDIA_PRESENT")
+        {
+            return Err(error.into());
         }
         Ok(Poll {
             phase,
@@ -659,10 +659,10 @@ impl NaturalEndTracker {
         if desired_play && uri_owned && poll.phase == "TRANSITIONING" {
             self.playing = previous.filter(|(_, _, revision)| *revision == current_revision);
         }
-        if desired_play && same_uri && poll.phase == "PLAYING" {
-            if let Some(position_ms) = poll.position_ms.filter(|position| *position > 0) {
-                self.playing = Some((position_ms, poll.position_at, current_revision));
-            }
+        if desired_play && same_uri && poll.phase == "PLAYING"
+            && let Some(position_ms) = poll.position_ms.filter(|position| *position > 0)
+        {
+            self.playing = Some((position_ms, poll.position_at, current_revision));
         }
         ended || self.observe_stall(poll, same_uri, duration_ms, desired_play, current_revision)
     }

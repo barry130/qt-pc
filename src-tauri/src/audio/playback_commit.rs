@@ -237,11 +237,11 @@ impl PlaybackCommitter {
         let mut prepared = self.prepare(
             generation, queue, autoplay, session.position_ms, Some(session.quality),
         );
-        if let Some(track) = &prepared.track {
-            if !autoplay {
-                prepared.snapshot.status = PlaybackStatus::Paused;
-                prepared.snapshot.duration_ms = (track.duration.max(0.0) * 1000.0) as u64;
-            }
+        if let Some(track) = &prepared.track
+            && !autoplay
+        {
+            prepared.snapshot.status = PlaybackStatus::Paused;
+            prepared.snapshot.duration_ms = (track.duration.max(0.0) * 1000.0) as u64;
         }
         prepared.snapshot.play_mode = session.play_mode;
         prepared.snapshot.volume = session.volume.clamp(0.0, 1.0);

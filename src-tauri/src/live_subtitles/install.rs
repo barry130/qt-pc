@@ -54,41 +54,44 @@ struct RuntimeAsset {
     hash: &'static str,
     libraries: &'static [&'static str],
 }
-fn runtime_for(rid: &str) -> Result<RuntimeAsset, String> {
+fn runtime_for(rid: &'static str) -> Result<RuntimeAsset, String> {
     let (bytes, hash, libraries): (u64, &str, &[&str]) = match rid {
         "win-x64" => (
-            5_916_855,
-            "9081e8a0c5e6cbaf20d3a8e847c72977e5d423085adf779437eeb71e200c45bf",
+            9_050_858,
+            "0be6ec94ff038281433a58a7f88d28f44efd33f6b2e7d72d2200e02df3f7d40d",
+            &["onnxruntime.dll", "sherpa-onnx-c-api.dll"],
+        ),
+        "win-x86" => (
+            7_862_127,
+            "575d97ee23b924e7224e9b4dbe3bb6df4032584f7a92a1bf2277b481d5d7563e",
+            &["onnxruntime.dll", "sherpa-onnx-c-api.dll"],
+        ),
+        "win-arm64" => (
+            8_621_019,
+            "21ccfff7ef5a69c539ec89fd762b4724f9aba9e1d44bae26db2efb4959fe961e",
             &["onnxruntime.dll", "sherpa-onnx-c-api.dll"],
         ),
         "linux-x64" => (
-            7_809_062,
-            "7d458f683ac22c3f2e96cf22102605a86bb73a1ffb1d24260cd8d58941a53a1c",
+            11_713_039,
+            "9b6c1a217759911ba634c68aa7950c227ae9809c333bc4cb16c2ec487d9a28d8",
             &["libonnxruntime.so", "libsherpa-onnx-c-api.so"],
         ),
         "linux-arm64" => (
-            6_919_149,
-            "1c0d8cf532940328efc093c14fa8cfef27a32fcac3d3b80f785035e263d6fa76",
+            14_517_189,
+            "99585de5d9120a2f47c6585c9d55c639cb6aaf12dc86ebff3a85c04ad0958a0e",
             &["libonnxruntime.so", "libsherpa-onnx-c-api.so"],
         ),
         "osx-x64" => (
-            8_881_270,
-            "16ab9a71de29259f14896f4ca5af10001746a3938e049bd89dd9b655715f9210",
-            &["libonnxruntime.1.17.1.dylib", "libsherpa-onnx-c-api.dylib"],
+            11_891_886,
+            "a05fa6501b3536d9360af9b8496019286f7f7b96e1a5a9f70fe8f17438260e70",
+            &["libonnxruntime.dylib", "libsherpa-onnx-c-api.dylib"],
         ),
         "osx-arm64" => (
-            8_031_682,
-            "90c0807e3d33fc37eb9852bd0f3ec42820b98d98d4dddf402ae61e164115851f",
-            &["libonnxruntime.1.17.1.dylib", "libsherpa-onnx-c-api.dylib"],
+            10_642_702,
+            "25f092730705c8d9f8edbab94d18a8984c938675f4410d97b2652929f94f7b77",
+            &["libonnxruntime.dylib", "libsherpa-onnx-c-api.dylib"],
         ),
         _ => return Err("此平台暂无预编译实时识别运行库".into()),
-    };
-    let rid = match rid {
-        "win-x64" => "win-x64",
-        "linux-x64" => "linux-x64",
-        "linux-arm64" => "linux-arm64",
-        "osx-x64" => "osx-x64",
-        _ => "osx-arm64",
     };
     Ok(RuntimeAsset {
         rid,
@@ -100,6 +103,10 @@ fn runtime_for(rid: &str) -> Result<RuntimeAsset, String> {
 fn runtime_asset() -> Result<RuntimeAsset, String> {
     let rid = if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
         "win-x64"
+    } else if cfg!(all(target_os = "windows", target_arch = "x86")) {
+        "win-x86"
+    } else if cfg!(all(target_os = "windows", target_arch = "aarch64")) {
+        "win-arm64"
     } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
         "linux-x64"
     } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
@@ -590,6 +597,7 @@ fn managed_files() -> Vec<PathBuf> {
         "sherpa-onnx-c-api.dll",
         "libonnxruntime.so",
         "libsherpa-onnx-c-api.so",
+        "libonnxruntime.dylib",
         "libonnxruntime.1.17.1.dylib",
         "libsherpa-onnx-c-api.dylib",
     ] {
@@ -977,6 +985,51 @@ fn promote_using(
     }
     Ok(())
 }
+// 只升级运行库时复用旧模型。复制到隔离暂存区并核对固定摘要，避免信任旧安装记录。
+fn stage_existing_model(
+    data_root: &Path,
+    destination: &Path,
+    name: &str,
+    bytes: u64,
+    hash: &str,
+    cancel: &Cancel,
+) -> Result<bool, String> {
+    cancel.check()?;
+    let root = data_root.join(ffi::INSTALL_ROOT);
+    let models = root.join(ffi::SENSE_VOICE_DIR);
+    let source = models.join(name);
+    if !plain_directory(&root)
+        || !plain_directory(&models)
+        || !fs::symlink_metadata(&source).is_ok_and(|m| m.is_file() && m.len() == bytes)
+    {
+        return Ok(false);
+    }
+    let Ok(mut input) = File::open(source) else {
+        return Ok(false);
+    };
+    let mut output = File::create_new(destination).map_err(|_| "模型暂存文件创建失败")?;
+    let mut digest = Context::new(&SHA256);
+    let mut copied = 0;
+    let mut buf = [0u8; 65_536];
+    while copied < bytes {
+        cancel.check()?;
+        let Ok(n) = input.read(&mut buf) else { break };
+        if n == 0 || copied + n as u64 > bytes {
+            break;
+        }
+        output.write_all(&buf[..n]).map_err(|_| "模型暂存文件写入失败")?;
+        digest.update(&buf[..n]);
+        copied += n as u64;
+    }
+    if copied == bytes && hex(digest.finish().as_ref()) == hash {
+        output.sync_all().map_err(|_| "模型暂存文件保存失败")?;
+        return Ok(true);
+    }
+    drop(output);
+    fs::remove_file(destination).map_err(|_| "模型暂存文件清理失败")?;
+    Ok(false)
+}
+
 async fn install_to(
     data_root: &Path,
     cancel: &Arc<Cancel>,
@@ -987,16 +1040,8 @@ async fn install_to(
     let staged = stage.path.join(ffi::INSTALL_ROOT);
     let model_dir = staged.join(ffi::SENSE_VOICE_DIR);
     fs::create_dir_all(&model_dir).map_err(|_| "模型暂存目录创建失败")?;
-    let id = format!("org.k2fsa.sherpa.onnx.runtime.{}", runtime.rid);
-    let package = format!(
-        "{id}/{version}/{id}.{version}.nupkg",
-        version = ffi::SHERPA_ONNX_VERSION
-    );
     let archive = stage.path.join("runtime.nupkg");
-    let urls = [
-        format!("https://api.nuget.org/v3-flatcontainer/{package}"),
-        format!("https://nuget.azure.cn/v3-flatcontainer/{package}"),
-    ];
+    let urls = sherpa_runtime_urls(runtime.rid);
     download(
         &urls,
         &archive,
@@ -1023,14 +1068,26 @@ async fn install_to(
             runtime.bytes + MODEL_BYTES,
         ),
     ] {
-        let urls = [
-            format!("https://hf-mirror.com/{MODEL_REPO}/resolve/{MODEL_REVISION}/{name}"),
-            format!("https://huggingface.co/{MODEL_REPO}/resolve/{MODEL_REVISION}/{name}"),
-        ];
-        download(&urls, &model_dir.join(name), bytes, hash, cancel, &|n| {
-            progress(base + n)
+        let root = data_root.to_owned();
+        let destination = model_dir.join(name);
+        let stop = cancel.clone();
+        let reused = tokio::task::spawn_blocking(move || {
+            stage_existing_model(&root, &destination, name, bytes, hash, &stop)
         })
-        .await?;
+        .await
+        .map_err(|_| "模型复用任务中断")??;
+        if reused {
+            progress(base + bytes);
+        } else {
+            let urls = [
+                format!("https://hf-mirror.com/{MODEL_REPO}/resolve/{MODEL_REVISION}/{name}"),
+                format!("https://huggingface.co/{MODEL_REPO}/resolve/{MODEL_REVISION}/{name}"),
+            ];
+            download(&urls, &model_dir.join(name), bytes, hash, cancel, &|n| {
+                progress(base + n)
+            })
+            .await?;
+        }
         files.push(FileReceipt {
             path: format!("{}/{name}", ffi::SENSE_VOICE_DIR),
             bytes,
@@ -1148,6 +1205,27 @@ mod tests {
             b"verified installation"
         );
     }
+    #[test]
+    fn runtime_update_only_reuses_verified_model_bytes() {
+        let root = fixture();
+        let (model, _) = ffi::sense_voice_paths(&root);
+        fs::create_dir_all(model.parent().unwrap()).unwrap();
+        fs::write(&model, b"model").unwrap();
+        let hash = hash_file(&model).unwrap();
+        let staged = root.join("staged.onnx");
+        let stop = Cancel::default();
+        let reuse = || stage_existing_model(&root, &staged, ffi::MODEL_FILE, 5, &hash, &stop);
+        assert!(reuse().unwrap());
+        fs::write(&model, b"other").unwrap();
+        assert_eq!(fs::read(&staged).unwrap(), b"model");
+        fs::remove_file(&staged).unwrap();
+        assert!(!reuse().unwrap());
+        assert!(!staged.exists());
+        stop.cancel();
+        assert!(reuse().is_err());
+        assert_eq!(fs::read(&model).unwrap(), b"other");
+    }
+
     #[test]
     fn malformed_receipts_do_not_advertise_ready_models() {
         let _serial = serial();

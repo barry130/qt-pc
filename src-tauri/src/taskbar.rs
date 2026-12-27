@@ -175,7 +175,7 @@ mod imp {
         let hwnd = HWND(hwnd_raw as *mut core::ffi::c_void);
 
         // tao 通常已为主线程初始化过 COM，重复初始化返回 RPC_E_CHANGED_MODE 属正常
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
 
         // 缩略图预览底色跟随系统主题，图标颜色要反着来才看得见
         let light = system_uses_light_theme();
@@ -185,7 +185,7 @@ mod imp {
             (0xFF, 0xFF, 0xFF)
         };
         let dpi = {
-            let d = GetDpiForWindow(hwnd);
+            let d = unsafe { GetDpiForWindow(hwnd) };
             if d == 0 {
                 96
             } else {
@@ -210,7 +210,8 @@ mod imp {
         // 同 lyric_window.rs：32 位下该函数是 SetWindowLongW 的 re-export，入参 i32、
         // 返回 i32。入参用 `as _` 自适应宽度；返回值显式 `as isize` 归一化回
         // OLD_PROC: AtomicIsize 与后面 transmute::<isize, _> 需要的类型。
-        let old = SetWindowLongPtrW(hwnd, GWLP_WNDPROC, proc_ptr as usize as _) as isize;
+        // hwnd 来自主窗口，回调和旧窗口过程均保持 Win32 系统调用约定。
+        let old = unsafe { SetWindowLongPtrW(hwnd, GWLP_WNDPROC, proc_ptr as usize as _) } as isize;
         if old == 0 {
             // 不敢 return：STATE 仍要置位，兜底路径靠它拿 hwnd / icons 挂按钮
             log::warn!("[taskbar] 窗口过程替换失败，缩略图按钮点击不会生效");
@@ -257,9 +258,9 @@ mod imp {
             thumb_button(BTN_NEXT, icons.next, "下一首"),
         ];
 
-        let Ok(taskbar) =
+        let Ok(taskbar) = (unsafe {
             CoCreateInstance::<_, ITaskbarList3>(&TaskbarList, None, CLSCTX_INPROC_SERVER)
-        else {
+        }) else {
             log::warn!("[taskbar] 创建任务栏对象失败");
             return;
         };
@@ -268,11 +269,11 @@ mod imp {
             log::warn!("[taskbar] 获取 ITaskbarList 失败");
             return;
         };
-        if let Err(e) = base.HrInit() {
+        if let Err(e) = unsafe { base.HrInit() } {
             log::warn!("[taskbar] 任务栏初始化失败: {e}");
             return;
         }
-        if let Err(e) = taskbar.ThumbBarAddButtons(hwnd, &buttons) {
+        if let Err(e) = unsafe { taskbar.ThumbBarAddButtons(hwnd, &buttons) } {
             log::warn!("[taskbar] 添加缩略图按钮失败: {e}");
             return;
         }
@@ -324,10 +325,10 @@ mod imp {
             .ok()
             .and_then(|g| g.as_ref().map(|i| (i.hwnd, i.icons)))?;
         let taskbar: ITaskbarList3 =
-            CoCreateInstance(&TaskbarList, None, CLSCTX_INPROC_SERVER).ok()?;
+            unsafe { CoCreateInstance(&TaskbarList, None, CLSCTX_INPROC_SERVER) }.ok()?;
         // HrInit 定义在基接口上，windows-rs 不会自动继承，先 cast
         let base: ITaskbarList = taskbar.cast().ok()?;
-        base.HrInit().ok()?;
+        unsafe { base.HrInit() }.ok()?;
         Some((taskbar, HWND(hwnd_raw as *mut core::ffi::c_void), icons))
     }
 
@@ -343,7 +344,7 @@ mod imp {
     /// 把播放/暂停按钮换成对应图标
     unsafe fn set_play_button(taskbar: &ITaskbarList3, hwnd: HWND, icons: Icons, playing: bool) {
         let btn = thumb_button(BTN_PLAY, play_icon(icons, playing), "播放 / 暂停");
-        if let Err(e) = taskbar.ThumbBarUpdateButtons(hwnd, &[btn]) {
+        if let Err(e) = unsafe { taskbar.ThumbBarUpdateButtons(hwnd, &[btn]) } {
             log::warn!("[taskbar] 更新播放按钮失败: {e}");
         }
     }
@@ -375,7 +376,7 @@ mod imp {
         let created = TASKBAR_CREATED_MSG.load(Ordering::Acquire);
         if created != 0 && msg == created {
             CREATED_COUNT.fetch_add(1, Ordering::AcqRel);
-            on_button_created();
+            unsafe { on_button_created() };
             // 不 return：继续透传给原过程，tao / tray-icon 也要收这条消息
         } else if msg == WM_COMMAND {
             let id = (wparam.0 & 0xFFFF) as u32;
@@ -398,14 +399,16 @@ mod imp {
         if old == 0 {
             // 没能拿到原过程（理论上只在替换失败时发生）：交给系统默认处理，
             // 比返回 0 安全 —— 无边框窗口的命中测试靠 WM_NCCALCSIZE / WM_NCHITTEST。
-            return DefWindowProcW(hwnd, msg, wparam, lparam);
+            return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
         }
-        let prev: Option<unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT> =
-            Some(core::mem::transmute::<
+        // old 是同一窗口 SetWindowLongPtrW 返回的原过程指针，透传原始消息。
+        unsafe {
+            let prev = core::mem::transmute::<
                 isize,
                 unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT,
-            >(old));
-        CallWindowProcW(prev, hwnd, msg, wparam, lparam)
+            >(old);
+            CallWindowProcW(Some(prev), hwnd, msg, wparam, lparam)
+        }
     }
 
     /// 系统是否为浅色主题（任务栏缩略图底色跟着它走）
@@ -438,7 +441,8 @@ mod imp {
 
     /// 用 GDI 现场画一个图标：32bpp 自上而下 DIB + 全零单色掩码 → CreateIconIndirect。
     /// 不依赖任何图标资源文件，颜色/尺寸都能按主题与 DPI 现算。
-    unsafe fn make_icon(glyph: Glyph, size: i32, r: u8, g: u8, b: u8) -> HICON {
+    fn make_icon(glyph: Glyph, size: i32, r: u8, g: u8, b: u8) -> HICON {
+        let size = size.clamp(1, 256);
         let mut bi = BITMAPINFO::default();
         bi.bmiHeader.biSize = core::mem::size_of::<BITMAPINFOHEADER>() as u32;
         bi.bmiHeader.biWidth = size;
@@ -449,21 +453,26 @@ mod imp {
         bi.bmiHeader.biCompression = BI_RGB.0;
 
         let mut bits: *mut core::ffi::c_void = core::ptr::null_mut();
-        let Ok(color) = CreateDIBSection(None, &bi, DIB_RGB_COLORS, &mut bits, None, 0) else {
+        let Ok(color) = (unsafe {
+            CreateDIBSection(None, &bi, DIB_RGB_COLORS, &mut bits, None, 0)
+        }) else {
             log::warn!("[taskbar] 图标位图创建失败（{glyph:?}）");
             return HICON(core::ptr::null_mut());
         };
         if bits.is_null() {
             log::warn!("[taskbar] 图标像素缓冲为空（{glyph:?}）");
-            let _ = DeleteObject(HGDIOBJ(color.0));
+            let _ = unsafe { DeleteObject(HGDIOBJ(color.0)) };
             return HICON(core::ptr::null_mut());
         }
 
         // 光栅化：每像素 2×2 超采样，边缘不至于全是硬锯齿
-        let px = bits as *mut u8;
+        // 32 位 BGRA 的行宽恰好是 4 * size 字节。位图释放前独占这段内存。
         let n = (size * size) as usize;
+        let pixels = unsafe {
+            core::slice::from_raw_parts_mut(bits.cast::<core::mem::MaybeUninit<[u8; 4]>>(), n)
+        };
         let inv = 1.0 / size as f32;
-        for i in 0..n {
+        for (i, pixel) in pixels.iter_mut().enumerate() {
             let x = (i % size as usize) as f32;
             let y = (i / size as usize) as f32;
             let mut hits = 0u32;
@@ -478,14 +487,11 @@ mod imp {
             }
             let a = (hits * 255 / 4) as u8;
             // BGRA，直通 alpha（CreateIconIndirect 用彩色位图的 alpha 通道）
-            *px.add(i * 4) = b;
-            *px.add(i * 4 + 1) = g;
-            *px.add(i * 4 + 2) = r;
-            *px.add(i * 4 + 3) = a;
+            pixel.write([b, g, r, a]);
         }
 
         // 单色掩码全 0 = 一律使用彩色位图（现代 Windows 只看 alpha）
-        let mask = CreateBitmap(size, size, 1, 1, None);
+        let mask = unsafe { CreateBitmap(size, size, 1, 1, None) };
         let info = ICONINFO {
             fIcon: true.into(),
             xHotspot: 0,
@@ -493,15 +499,15 @@ mod imp {
             hbmMask: mask,
             hbmColor: color,
         };
-        let icon = match CreateIconIndirect(&info) {
+        let icon = match unsafe { CreateIconIndirect(&info) } {
             Ok(h) => h,
             Err(e) => {
                 log::warn!("[taskbar] 图标创建失败（{glyph:?}）: {e}");
                 HICON(core::ptr::null_mut())
             }
         };
-        let _ = DeleteObject(HGDIOBJ(color.0));
-        let _ = DeleteObject(HGDIOBJ(mask.0));
+        let _ = unsafe { DeleteObject(HGDIOBJ(color.0)) };
+        let _ = unsafe { DeleteObject(HGDIOBJ(mask.0)) };
         icon
     }
 

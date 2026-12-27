@@ -74,10 +74,10 @@ fn source_request_error(error: reqwest::Error) -> String {
 }
 
 async fn read_source_body(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8>, String> {
-    if let Some(len) = response.content_length() {
-        if len > limit as u64 {
-            return Err(format!("响应过大（{len} 字节），已拒绝"));
-        }
+    if let Some(len) = response.content_length()
+        && len > limit as u64
+    {
+        return Err(format!("响应过大（{len} 字节），已拒绝"));
     }
     let mut body = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(source_request_error)? {
@@ -3220,20 +3220,20 @@ async fn push_like_playlist(
     };
     match push.await {
         Ok(seq) => {
-            if action == "add" && platform == crate::db::store::LOCAL_PLATFORM {
-                if let Some(db) = state.db.clone() {
-                    let p = pid.to_string();
-                    let guard = state.astral.clone();
-                    if let Err(e) = tauri::async_runtime::spawn_blocking(move || {
-                        guard.with_like_session_epoch(epoch, || {
-                            db.with(|conn| crate::db::store::mark_playlist_cloud_seq(conn, &p, seq))
-                                .map_err(|e| format!("记录歌单云端确认点失败: {e}"))
-                        })
+            if action == "add" && platform == crate::db::store::LOCAL_PLATFORM
+                && let Some(db) = state.db.clone()
+            {
+                let p = pid.to_string();
+                let guard = state.astral.clone();
+                if let Err(e) = tauri::async_runtime::spawn_blocking(move || {
+                    guard.with_like_session_epoch(epoch, || {
+                        db.with(|conn| crate::db::store::mark_playlist_cloud_seq(conn, &p, seq))
+                            .map_err(|e| format!("记录歌单云端确认点失败: {e}"))
                     })
-                    .await
-                    {
-                        log::warn!("[like] 记录歌单云端确认点失败: {e}");
-                    }
+                })
+                .await
+                {
+                    log::warn!("[like] 记录歌单云端确认点失败: {e}");
                 }
             }
         }
@@ -3480,10 +3480,10 @@ pub async fn cmd_apply_playlist_follow(
     })
     .await
     .map_err(|e| e.to_string())??;
-    if state.astral.has_token() {
-        if let Err(error) = cmd_like_flush_pending(state, Some(session_epoch)).await {
-            log::warn!("[follow] 已保存，等待同步: {error}");
-        }
+    if state.astral.has_token()
+        && let Err(error) = cmd_like_flush_pending(state, Some(session_epoch)).await
+    {
+        log::warn!("[follow] 已保存，等待同步: {error}");
     }
     Ok(())
 }
@@ -4230,14 +4230,12 @@ fn default_download_dir() -> Result<std::path::PathBuf, String> {
 pub(crate) fn download_dir_for(
     db: Option<&Arc<crate::db::Database>>,
 ) -> Result<std::path::PathBuf, String> {
-    if let Some(db) = db {
-        if let Ok(Some(saved)) =
+    if let Some(db) = db
+        && let Ok(Some(saved)) =
             db.with(|conn| crate::db::store::get_setting(conn, SETTING_DOWNLOAD_DIR))
-        {
-            if !saved.trim().is_empty() {
-                return Ok(std::path::PathBuf::from(saved));
-            }
-        }
+        && !saved.trim().is_empty()
+    {
+        return Ok(std::path::PathBuf::from(saved));
     }
     default_download_dir()
 }
@@ -4583,14 +4581,14 @@ pub async fn cmd_delete_download(
     .await
     .map_err(|e| format!("删除下载任务失败: {e}"))??;
 
-    if delete_file {
-        if let Some(p) = path {
-            // 文件真删掉了才同步删账本（本地优先 §7.13）：删失败说明文件还在
-            //（被占用/权限），账本留着它就还能离线播；文件不在账本里时这条
-            // 删除是空操作（下载目录外的手动文件）
-            if std::fs::remove_file(&p).is_ok() {
-                let _ = db.with(|c| crate::db::store::remove_download_file_by_path(c, &p));
-            }
+    if delete_file
+        && let Some(p) = path
+    {
+        // 文件真删掉了才同步删账本（本地优先 §7.13）：删失败说明文件还在
+        //（被占用/权限），账本留着它就还能离线播；文件不在账本里时这条
+        // 删除是空操作（下载目录外的手动文件）
+        if std::fs::remove_file(&p).is_ok() {
+            let _ = db.with(|c| crate::db::store::remove_download_file_by_path(c, &p));
         }
     }
     // 无论是否删成品，临时文件都该清掉：任务已经不存在了，留着只是垃圾
@@ -4632,12 +4630,12 @@ pub async fn cmd_delete_downloads(
     .map_err(|e| format!("批量删除下载任务失败: {e}"))??;
 
     for (path, part) in &files {
-        if delete_file {
-            if let Some(p) = path {
-                // 文件真删掉了才同步删账本（本地优先 §7.13，同单删语义）
-                if std::fs::remove_file(p).is_ok() {
-                    let _ = db.with(|c| crate::db::store::remove_download_file_by_path(c, p));
-                }
+        if delete_file
+            && let Some(p) = path
+        {
+            // 文件真删掉了才同步删账本（本地优先 §7.13，同单删语义）
+            if std::fs::remove_file(p).is_ok() {
+                let _ = db.with(|c| crate::db::store::remove_download_file_by_path(c, p));
             }
         }
         if let Some(p) = part {
@@ -4803,10 +4801,10 @@ pub async fn cmd_cancel_download(
         return Err("数据库不可用".to_string());
     };
     state.downloads.request_stop(&id);
-    if let Ok(Some(task)) = db.with(|c| crate::db::store::download_task_by_id(c, &id)) {
-        if let Some(p) = task.part_path {
-            let _ = std::fs::remove_file(p);
-        }
+    if let Ok(Some(task)) = db.with(|c| crate::db::store::download_task_by_id(c, &id))
+        && let Some(p) = task.part_path
+    {
+        let _ = std::fs::remove_file(p);
     }
     set_download_state(&db, &id, download::status::CANCELED, None).await?;
     let _ = app.emit(EVENT_DOWNLOADS_CHANGED, ());
@@ -4886,10 +4884,10 @@ pub async fn cmd_resume_downloads(
         }
     }
     let _ = app.emit(EVENT_DOWNLOADS_CHANGED, ());
-    if resumed == 0 {
-        if let Some(e) = first_err {
-            return Err(e);
-        }
+    if resumed == 0
+        && let Some(e) = first_err
+    {
+        return Err(e);
     }
     Ok(resumed)
 }
@@ -5118,12 +5116,12 @@ pub async fn cmd_save_binary_file(path: String, data: String) -> Result<(), Stri
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(data.trim())
         .map_err(|e| format!("图片数据解码失败: {e}"))?;
-    let out = tauri::async_runtime::spawn_blocking(move || {
+
+    tauri::async_runtime::spawn_blocking(move || {
         std::fs::write(&path, &bytes).map_err(|e| format!("写入文件失败: {e}"))
     })
     .await
-    .map_err(|e| format!("写入文件失败: {e}"))?;
-    out
+    .map_err(|e| format!("写入文件失败: {e}"))?
 }
 
 /// 删除本地音频文件（幂等：文件本就不在视为已删除）。返回本次是否真的删掉了文件。
@@ -6091,10 +6089,10 @@ pub async fn cmd_like_reconcile(
             .and_then(serde_json::Value::as_array)
             .cloned()
             .unwrap_or_default();
-        if let Some(seq) = list.get("maxSeq").and_then(serde_json::Value::as_i64) {
-            if seq > server_max_seq {
-                server_max_seq = seq;
-            }
+        if let Some(seq) = list.get("maxSeq").and_then(serde_json::Value::as_i64)
+            && seq > server_max_seq
+        {
+            server_max_seq = seq;
         }
         if songs.is_empty() && playlists.is_empty() {
             break;
@@ -6651,22 +6649,22 @@ pub async fn cmd_set_log_config(
     if let Some(v) = &backups_raw {
         writes.push((crate::file_logger::SETTING_LOG_BACKUPS, v.clone()));
     }
-    if !writes.is_empty() {
-        if let Some(db) = state.db.clone() {
-            // 本次已经生效，落库只决定「下次启动还在不在」，失败不打断用户
-            let saved = tauri::async_runtime::spawn_blocking(move || {
-                db.with(|conn| {
-                    for (key, value) in &writes {
-                        crate::db::store::set_setting(conn, key, value)?;
-                    }
-                    Ok(())
-                })
+    if !writes.is_empty()
+        && let Some(db) = state.db.clone()
+    {
+        // 本次已经生效，落库只决定「下次启动还在不在」，失败不打断用户
+        let saved = tauri::async_runtime::spawn_blocking(move || {
+            db.with(|conn| {
+                for (key, value) in &writes {
+                    crate::db::store::set_setting(conn, key, value)?;
+                }
+                Ok(())
             })
-            .await
-            .map_err(|e| format!("保存日志设置失败: {e}"))?;
-            if let Err(e) = saved {
-                log::warn!("[log] 日志设置写入设置表失败: {e}");
-            }
+        })
+        .await
+        .map_err(|e| format!("保存日志设置失败: {e}"))?;
+        if let Err(e) = saved {
+            log::warn!("[log] 日志设置写入设置表失败: {e}");
         }
     }
     Ok(log_config())
@@ -7208,16 +7206,16 @@ pub async fn cmd_write_local_tags(
             }
             // 3) 重扫这一个文件刷库（标题 / 歌手 / 专辑 / 时长都按扫描口径重算）
             let (rows, _skipped) = crate::local::scan_files(std::slice::from_ref(&path));
-            if !rows.is_empty() {
-                if let Err(e) = db.with(|conn| crate::db::store::upsert_local_tracks(conn, &rows)) {
-                    // 文件已经改好了：算成功，但把「曲库没跟上」如实回报
-                    updated += 1;
-                    failed.push(TagWriteFailure {
-                        path,
-                        reason: format!("文件已修改，但曲库刷新失败: {e}"),
-                    });
-                    continue;
-                }
+            if !rows.is_empty()
+                && let Err(e) = db.with(|conn| crate::db::store::upsert_local_tracks(conn, &rows))
+            {
+                // 文件已经改好了：算成功，但把「曲库没跟上」如实回报
+                updated += 1;
+                failed.push(TagWriteFailure {
+                    path,
+                    reason: format!("文件已修改，但曲库刷新失败: {e}"),
+                });
+                continue;
             }
             updated += 1;
         }

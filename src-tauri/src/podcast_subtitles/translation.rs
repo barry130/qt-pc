@@ -4,37 +4,83 @@ use serde::Serialize;
 use std::{fs, io::{Read, Write}, path::{Path, PathBuf}, process::{Command, Stdio}, sync::{Arc, Mutex, OnceLock}, time::{Duration, Instant}};
 use tauri::AppHandle;
 
-const VERSION: &str = "argos-en-zh-1.9-ct2-4.8.5";
+const VERSION: &str = "argos-en-zh-1.9-py3153-ct2-4.9.5";
+const PREVIOUS_VERSION: &str = "argos-en-zh-1.9-ct2-4.8.5";
 const WORKER: &str = include_str!("translate_worker.py");
 const ASSETS: [Asset; 6] = [
-    Asset { name: "python.zip", url: "https://www.python.org/ftp/python/3.11.9/python-3.11.9-embed-amd64.zip", bytes: 11_249_023, sha256: "009d6bf7e3b2ddca3d784fa09f90fe54336d5b60f0e0f305c37f400bf83cfd3b" },
-    Asset { name: "ctranslate2.whl", url: "https://files.pythonhosted.org/packages/46/ff/e49f8d0b32c855e50a0995d4d0babe49b804fd8636f120738daa145a0737/ctranslate2-4.8.5-cp311-cp311-win_amd64.whl", bytes: 20_405_543, sha256: "cb918ee10fd228c2aa2a5fde3e62999a4617cb11dae51644d5286a1b6d6783dd" },
-    Asset { name: "sentencepiece.whl", url: "https://files.pythonhosted.org/packages/c1/ed/8c25ed68a0e9380813f880b0bc3d986f232191e0989d035253c8deb8cfbf/sentencepiece-0.2.3-cp311-cp311-win_amd64.whl", bytes: 1_653_925, sha256: "a01e76cf49a0c1abc527c4e5fd6d3a87a3139a1d3ad2d5761567179a70805cce" },
-    Asset { name: "numpy.whl", url: "https://files.pythonhosted.org/packages/aa/44/9fe81ae1dcc29c531843852e2874080dc441338574ccc4306b39e2ff6e59/numpy-2.3.5-cp311-cp311-win_amd64.whl", bytes: 13_078_442, sha256: "a414504bef8945eae5f2d7cb7be2d4af77c5d1cb5e20b296c2c25b61dff2900c" },
-    Asset { name: "pyyaml.whl", url: "https://files.pythonhosted.org/packages/da/e3/ea007450a105ae919a72393cb06f122f288ef60bba2dc64b26e2646fa315/pyyaml-6.0.3-cp311-cp311-win_amd64.whl", bytes: 158_763, sha256: "9f3bfb4965eb874431221a3ff3fdcddc7e74e3b07799e0e84ca4a0f867d449bf" },
+    Asset {
+        name: "python.zip",
+        url: "https://www.python.org/ftp/python/3.15.3/python-3.15.3-embed-amd64.zip",
+        bytes: 13_724_207,
+        sha256: "7a81e95e5d28752c0a22b3eb6511738ce22749c78d58785bcd41678477b1be50",
+    },
+    Asset {
+        name: "ctranslate2.whl",
+        url: "https://files.pythonhosted.org/packages/09/e8/3158482e63b514827a00b236223dd9bda77107912ea816f51024a47a6155/ctranslate2-4.9.5-cp315-cp315-win_amd64.whl",
+        bytes: 24_706_668,
+        sha256: "8599b8346914e601810cbc40a7f821cf7cafca4e77025b650d4f20d723ef5626",
+    },
+    Asset {
+        name: "sentencepiece.whl",
+        url: "https://files.pythonhosted.org/packages/2f/b4/2d823ad807db17bfde7b4349113617cbad6514cb30de6afa74db1563609f/sentencepiece-0.2.3-cp315-cp315-win_amd64.whl",
+        bytes: 1_774_642,
+        sha256: "b3dcda6a6eaa297db9e595d1d59a0ca4127ff01af573a24f2665a938c14b9e2a",
+    },
+    Asset {
+        name: "numpy.whl",
+        url: "https://files.pythonhosted.org/packages/5a/7e/a4c5b4b30dbab285b380130dbf780bccece06de020221491058ea2c66310/numpy-2.5.5-cp315-cp315-win_amd64.whl",
+        bytes: 12_710_024,
+        sha256: "ae9cfe4e985139c5f2db69d4310de7348bd0abc02cfdc06991c4419065f6fdca",
+    },
+    Asset {
+        name: "pyyaml.whl",
+        url: "https://files.pythonhosted.org/packages/09/89/d70e2bee1405712b4ae761246a58840216cbd3d7719bb0056742a5d41f63/pyyaml-6.0.5-cp315-cp315-win_amd64.whl",
+        bytes: 158_076,
+        sha256: "e5e6d932c47ac683ea3d13749264b9d79595bf0dc0bf8d978fb118f10c6b9f32",
+    },
     Asset { name: "translate-en_zh-1_9.argosmodel", url: "https://argos-net.com/v1/translate-en_zh-1_9.argosmodel", bytes: 70_743_021, sha256: "433e7c4f034d87fbe2353161e05f18646d7999452f801a4e1f0378522b9850ab" },
 ];
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct TranslationStatus { supported: bool, ready: bool, bytes: u64, problem: String, progress: Option<Progress> }
+pub struct TranslationStatus {
+    supported: bool,
+    ready: bool,
+    update_available: bool,
+    bytes: u64,
+    problem: String,
+    progress: Option<Progress>,
+}
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Progress { id: String, running: bool, label: String, downloaded_bytes: u64, total_bytes: u64, error: String }
 struct Job { progress: Progress, cancel: Arc<Cancellation> }
 fn job() -> &'static Mutex<Option<Job>> { static JOB: OnceLock<Mutex<Option<Job>>> = OnceLock::new(); JOB.get_or_init(Mutex::default) }
 fn root(app: &AppHandle) -> PathBuf { crate::app_paths::data_root(app).join("offline-translate") }
-fn installed(root: &Path) -> Result<PathBuf, String> {
-    let directory = root.join(VERSION);
+fn installed_version(root: &Path, version: &str) -> Result<PathBuf, String> {
+    let directory = root.join(version);
     for name in ["ready", "runtime/python.exe", "runtime/worker.py", "runtime/ctranslate2/__init__.py", "translate-en_zh-1_9/sentencepiece.model", "translate-en_zh-1_9/model/model.bin"] {
         if !directory.join(name).is_file() { return Err("请先下载英译中模型与运行组件".into()); }
     }
     Ok(directory)
 }
+
+fn installed(root: &Path) -> Result<PathBuf, String> {
+    // 保留断网时已安装的旧引擎；用户主动升级时只检查新版本。
+    installed_version(root, VERSION).or_else(|_| installed_version(root, PREVIOUS_VERSION))
+}
+
 #[tauri::command(rename = "podcast_translation_status")]
 pub fn cmd_podcast_translation_status(app: AppHandle) -> TranslationStatus {
     let result = installed(&root(&app));
-    TranslationStatus { supported: cfg!(all(windows, target_arch = "x86_64")), ready: result.is_ok(), bytes: ASSETS.iter().map(|a| a.bytes).sum(), problem: result.err().unwrap_or_default(), progress: job().lock().unwrap_or_else(|p| p.into_inner()).as_ref().map(|j| j.progress.clone()) }
+    TranslationStatus {
+        supported: cfg!(all(windows, target_arch = "x86_64")),
+        ready: result.is_ok(),
+        update_available: result.as_ref().is_ok_and(|dir| dir.ends_with(PREVIOUS_VERSION)),
+        bytes: ASSETS.iter().map(|a| a.bytes).sum(),
+        problem: result.err().unwrap_or_default(),
+        progress: job().lock().unwrap_or_else(|p| p.into_inner()).as_ref().map(|j| j.progress.clone()),
+    }
 }
 #[tauri::command(rename = "podcast_translation_install_cancel")]
 pub fn cmd_podcast_translation_install_cancel(job_id: String) {
@@ -72,7 +118,7 @@ pub async fn cmd_podcast_translation_install(app: AppHandle) -> Result<(), Strin
 }
 
 async fn install_runtime(root: &Path, cancel: Arc<Cancellation>, update: impl Fn(String, u64)) -> Result<PathBuf, String> {
-    if let Ok(path) = installed(root) { return Ok(path); }
+    if let Ok(path) = installed_version(root, VERSION) { return Ok(path); }
     let stage = Staging::new(root)?;
     let destination = stage.path.join("package");
     fs::create_dir(&destination).map_err(|_| "无法创建翻译目录")?;
@@ -93,7 +139,7 @@ async fn install_runtime(root: &Path, cancel: Arc<Cancellation>, update: impl Fn
         let stop = cancel.clone();
         tokio::task::spawn_blocking(move || extract_archive(&source, &output, &stop)).await.map_err(|_| "解压任务失败")??;
     }
-    fs::write(destination.join("runtime/python311._pth"), "python311.zip\n.\nimport site\n").map_err(|_| "无法配置翻译运行环境")?;
+    fs::write(destination.join("runtime/python315._pth"), "python315.zip\n.\nimport site\n").map_err(|_| "无法配置翻译运行环境")?;
     fs::write(destination.join("runtime/worker.py"), WORKER).map_err(|_| "无法配置翻译引擎")?;
     // Exercise both tokenizer and native DLLs before declaring installation ready.
     let check_dir = destination.clone(); let check_cancel = cancel.clone();

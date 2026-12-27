@@ -835,17 +835,18 @@ AstralClient
 | 技术 | 用途 |
 |---|---|
 | tauri 2 | 桌面应用框架 |
-| rodio | 播放图（Sink / Source / 音量 / seek） |
-| cpal | 输出设备枚举与流创建（经 rodio 间接使用） |
-| symphonia | 解码（通过 rodio 的 `symphonia-all` feature 启用） |
+| rodio 0.23 | 播放图（Player / Source / 音量 / seek） |
+| cpal 0.18 | 枚举输出设备、监听默认设备变化，Rodio 使用同一版本创建输出流 |
+| symphonia 0.6.1 | `audio::decoder` 统一解封装、解码与定位，输出交错的 f32 样本，供播放、字幕和分析共用 |
+| symphonia-adapter-libopus | 使用内置 libopus 1.6.1 解码 Opus，Ogg 定位时处理编码延迟和 80 ms 预解码 |
 | lofty | 音频元数据与内嵌封面读取 |
 | serde / serde_json | 序列化 |
-| reqwest | Astral 与音源 HTTP 请求（`rustls-tls` + `cookies` + `stream`） |
+| reqwest 0.13 | Astral 与音源 HTTP 请求（`rustls` + `stream` + `system-proxy`） |
 | tokio | 异步任务、并发请求、下载队列 |
 | biquad | 均衡器滤波器（rodio 无内置 EQ，原文缺失） |
 | rustfft | 频谱分析 |
 | ringbuf | 音频线程 → 分析线程的无锁采样传递（原文缺失） |
-| souvlaki | Windows SMTC 系统媒体控制（原文只提需求未定实现，缺失） |
+| souvlaki | Windows SMTC、Linux MPRIS 和 macOS 正在播放面板及媒体按键 |
 | windows / security-framework / zbus | Windows Credential Manager / macOS Keychain / Linux Secret Service；不可用时仅内存，见 §17.1 |
 | image / palette | 封面缩略图与取色 |
 | pinyin | 中文库拼音 / 首字母搜索（§8.6 依赖，原文缺失） |
@@ -1841,10 +1842,10 @@ HEAD / 首个 Range 请求（bytes=0-）
          seek()  → 落在未就绪区间且服务端支持 Range → 发起新 Range 请求并重定位下载点
    │
    ▼
-rodio::Decoder::new(BufReader::new(HttpRangeReader))
+audio::decoder::Decoder::online(reader)  →  跳过文件尾的 APE / ID3v1 探测
    │
    ▼
-Sink.append(source)
+player.append(source)
 ```
 
 关键规则：

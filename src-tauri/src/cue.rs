@@ -164,14 +164,14 @@ pub fn parse_cue(bytes: &[u8], directory: &Path) -> Result<Vec<CueTrack>, String
                 }
             }
             "INDEX" => {
-                if let (Some(i), Some((index, time))) = (current, token(rest)) {
-                    if index == "01" {
-                        let offset = timestamp(time);
-                        if tracks[i].start_ms.is_some() || offset.is_none() {
-                            tracks[i].invalid = true;
-                        }
-                        tracks[i].start_ms = offset;
+                if let (Some(i), Some((index, time))) = (current, token(rest))
+                    && index == "01"
+                {
+                    let offset = timestamp(time);
+                    if tracks[i].start_ms.is_some() || offset.is_none() {
+                        tracks[i].invalid = true;
                     }
+                    tracks[i].start_ms = offset;
                 }
             }
             _ => {}

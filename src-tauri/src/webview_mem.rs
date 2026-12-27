@@ -9,10 +9,7 @@
 //!    代码创建的小窗走 `.additional_browser_args()` 再传一次，两处必须同源。
 //! 2. [`set_low`]：窗口隐藏时把 WebView2 的内存档位降到 Low，可见后回 Normal。
 //!
-//! 注意 `--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection` 是
-//! Tauri 自己的默认值：一旦显式传 `additionalBrowserArgs`，Tauri 就不再补这
-//! 三个开关，必须手写回来，否则 WebView2 会冒出「打开 PDF / SmartScreen」
-//! 之类的原生 UI 与额外进程。
+//! 仅关闭 Office 和 PDF 的原生弹窗，保留 WebView2 的 SmartScreen 防护。
 
 /// 三个窗口共用的 WebView2 启动参数。
 ///
@@ -21,7 +18,7 @@
 ///   状态与列表数据，768MB 足够，超了应该报 OOM 而不是把整机拖慢。
 /// * `--disk-cache-size=52428800`：WebView2 磁盘缓存上限 50MB。封面、切图、
 ///   脚本 bundle 都走 qtres 自定义协议不落这份缓存，留 50MB 给样式与脚本绰绰有余。
-pub const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
+pub const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI \
      --js-flags=--max-old-space-size=768 --disk-cache-size=52428800";
 
 /// 把 `win` 的 WebView2 内存档位设为 Low（`low = true`）或 Normal。
@@ -35,7 +32,7 @@ pub fn set_low(win: &tauri::WebviewWindow, low: bool) {
         ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
         COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
     };
-    use windows::core::Interface;
+    use windows_core_webview::Interface;
 
     let level = if low {
         COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW

@@ -636,42 +636,42 @@ fn run_capture_worker(
         }
 
         raw_chunk.clear();
-        if let Some((rate, epoch)) = tap_guard.tap.drain_into(&mut raw_chunk) {
-            if !raw_chunk.is_empty() && rate > 0 {
-                match locked_epoch {
-                    None => locked_epoch = Some(epoch),
-                    Some(prev) if prev != epoch => {
-                        log::debug!("[style-analysis] capture epoch changed session={session_id} old={prev} new={epoch}");
-                        drop(tap_guard);
-                        emit_error(
-                            &app,
-                            session_id,
-                            track_key,
-                            MODE_PLAYBACK_TAP,
-                            "track-changed".to_owned(),
-                        );
-                        return;
-                    }
-                    Some(_) => {}
+        if let Some((rate, epoch)) = tap_guard.tap.drain_into(&mut raw_chunk)
+            && !raw_chunk.is_empty() && rate > 0
+        {
+            match locked_epoch {
+                None => locked_epoch = Some(epoch),
+                Some(prev) if prev != epoch => {
+                    log::debug!("[style-analysis] capture epoch changed session={session_id} old={prev} new={epoch}");
+                    drop(tap_guard);
+                    emit_error(
+                        &app,
+                        session_id,
+                        track_key,
+                        MODE_PLAYBACK_TAP,
+                        "track-changed".to_owned(),
+                    );
+                    return;
                 }
+                Some(_) => {}
+            }
 
-                if locked_rate != Some(rate) {
-                    locked_rate = Some(rate);
-                    target_raw_samples = (TARGET_SAMPLES as u64)
-                        .saturating_mul(rate as u64)
-                        .div_ceil(TARGET_SAMPLE_RATE as u64) as usize;
-                    raw_pcm.clear();
-                    raw_pcm.reserve(target_raw_samples.saturating_add(4096));
-                }
+            if locked_rate != Some(rate) {
+                locked_rate = Some(rate);
+                target_raw_samples = (TARGET_SAMPLES as u64)
+                    .saturating_mul(rate as u64)
+                    .div_ceil(TARGET_SAMPLE_RATE as u64) as usize;
+                raw_pcm.clear();
+                raw_pcm.reserve(target_raw_samples.saturating_add(4096));
+            }
 
-                if raw_pcm.is_empty() && block_rms(&raw_chunk) < SILENCE_RMS_THRESHOLD {
-                } else {
-                    let remaining = target_raw_samples.saturating_sub(raw_pcm.len());
-                    let take = remaining.min(raw_chunk.len());
-                    raw_pcm.extend_from_slice(&raw_chunk[..take]);
-                    if raw_pcm.len() >= target_raw_samples {
-                        break;
-                    }
+            if raw_pcm.is_empty() && block_rms(&raw_chunk) < SILENCE_RMS_THRESHOLD {
+            } else {
+                let remaining = target_raw_samples.saturating_sub(raw_pcm.len());
+                let take = remaining.min(raw_chunk.len());
+                raw_pcm.extend_from_slice(&raw_chunk[..take]);
+                if raw_pcm.len() >= target_raw_samples {
+                    break;
                 }
             }
         }

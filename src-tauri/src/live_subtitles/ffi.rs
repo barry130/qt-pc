@@ -1,8 +1,5 @@
 //! 常驻 SenseVoice 实时识别：libloading 直载官方 sherpa-onnx C 共享库，
-//! 零 bindgen / libclang（sherpa-rs-sys 本机构建被 libclang 与 GitHub 双缺阻断，
-//! 见 Cargo.toml sherpa-rs 注释）。ABI 固定 pin 到 **v1.12.14**（官方 tag
-//! v1.12.14 的 c-api.h 已逐字段核对；与 1.12.9 的唯一差异是 OfflineModelConfig
-//! 末尾新增 wenet_ctc）；运行库 DLL 与模型由 root installer 下载并 SHA256 固定，
+//! 结构体和导出函数以官方 v2.0.4 的 c-api.h 为准。安装时校验 SHA-256，
 //! 安装目录即本模块的唯一加载来源（布局常量见下方 INSTALL_* 与 path helpers）。
 //!
 //! 线程模型：recognizer 建一次**常驻**（会话工作线程内懒加载），每窗一个
@@ -22,9 +19,8 @@ use std::sync::Mutex;
 
 use super::engine::CANCELLED;
 
-/// C ABI 版本（installer 下载的运行库必须与之匹配；nuget
-/// org.k2fsa.sherpa.onnx.runtime.win-x64 固定 1.12.14）。
-pub const SHERPA_ONNX_VERSION: &str = "1.12.14";
+/// 官方 NuGet 运行库和下方 C ABI 的共同版本。
+pub const SHERPA_ONNX_VERSION: &str = "2.0.4";
 
 /// 安装布局（root installer 落盘 ↔ 本模块加载的唯一约定），根为 data_root：
 ///   {INSTALL_ROOT}/{SENSE_VOICE_DIR}/{MODEL_FILE}
@@ -64,17 +60,32 @@ pub(crate) fn c_api_lib_name() -> &'static str {
 }
 
 // ============================================================
-// v1.12.9 c-api.h 离线识别结构体（字段顺序/类型逐字段对齐，repr(C)）
-// ============================================================
-
+// sherpa-onnx v2.0.4 c-api.h。即使只用 SenseVoice，也必须保留其余模型的完整布局。
+// Default 对应 C 示例的零初始化，未选用的模型指针均为 null。
 #[repr(C)]
+#[derive(Default)]
 struct FeatureConfig {
     sample_rate: c_int,
     feature_dim: c_int,
 }
 
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Default)]
+struct OfflineCtcFstDecoderConfig {
+    graph: *const c_char,
+    max_active: c_int,
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct HomophoneReplacerConfig {
+    dict_dir: *const c_char,
+    lexicon: *const c_char,
+    rule_fsts: *const c_char,
+}
+
+#[repr(C)]
+#[derive(Default)]
 struct OfflineTransducerModelConfig {
     encoder: *const c_char,
     decoder: *const c_char,
@@ -82,29 +93,31 @@ struct OfflineTransducerModelConfig {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Default)]
 struct OfflineParaformerModelConfig {
     model: *const c_char,
 }
 
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Default)]
 struct OfflineNemoEncDecCtcModelConfig {
     model: *const c_char,
 }
 
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Default)]
 struct OfflineWhisperModelConfig {
     encoder: *const c_char,
     decoder: *const c_char,
     language: *const c_char,
     task: *const c_char,
     tail_paddings: c_int,
+    enable_token_timestamps: c_int,
+    enable_segment_timestamps: c_int,
 }
 
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Default)]
 struct OfflineCanaryModelConfig {
     encoder: *const c_char,
     decoder: *const c_char,
@@ -114,36 +127,59 @@ struct OfflineCanaryModelConfig {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Default)]
+struct OfflineCohereTranscribeModelConfig {
+    encoder: *const c_char,
+    decoder: *const c_char,
+    language: *const c_char,
+    use_punct: c_int,
+    use_itn: c_int,
+}
+
+#[repr(C)]
+#[derive(Default)]
 struct OfflineFireRedAsrModelConfig {
     encoder: *const c_char,
     decoder: *const c_char,
 }
 
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Default)]
+struct OfflineFireRedAsrCtcModelConfig {
+    model: *const c_char,
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct OfflineW2vBertCtcModelConfig {
+    model: *const c_char,
+}
+
+#[repr(C)]
+#[derive(Default)]
 struct OfflineMoonshineModelConfig {
     preprocessor: *const c_char,
     encoder: *const c_char,
     uncached_decoder: *const c_char,
     cached_decoder: *const c_char,
+    merged_decoder: *const c_char,
 }
 
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Default)]
 struct OfflineTdnnModelConfig {
     model: *const c_char,
 }
 
 #[repr(C)]
-#[derive(Clone, Copy)]
-struct OfflineLmConfig {
+#[derive(Default)]
+struct OfflineLMConfig {
     model: *const c_char,
     scale: f32,
 }
 
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Default)]
 struct OfflineSenseVoiceModelConfig {
     model: *const c_char,
     language: *const c_char,
@@ -151,25 +187,76 @@ struct OfflineSenseVoiceModelConfig {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Default)]
 struct OfflineDolphinModelConfig {
     model: *const c_char,
 }
 
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Default)]
 struct OfflineZipformerCtcModelConfig {
     model: *const c_char,
 }
 
-/// v1.12.14 新增（相对 1.12.9 的唯一结构差异）：挂在 ModelConfig 末尾。
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Default)]
 struct OfflineWenetCtcModelConfig {
     model: *const c_char,
 }
 
 #[repr(C)]
+#[derive(Default)]
+struct OfflineOmnilingualAsrCtcModelConfig {
+    model: *const c_char,
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct OfflineFunASRNanoModelConfig {
+    encoder_adaptor: *const c_char,
+    llm: *const c_char,
+    embedding: *const c_char,
+    tokenizer: *const c_char,
+    system_prompt: *const c_char,
+    user_prompt: *const c_char,
+    max_new_tokens: c_int,
+    temperature: f32,
+    top_p: f32,
+    seed: c_int,
+    language: *const c_char,
+    itn: c_int,
+    hotwords: *const c_char,
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct OfflineQwen3ASRModelConfig {
+    conv_frontend: *const c_char,
+    encoder: *const c_char,
+    decoder: *const c_char,
+    tokenizer: *const c_char,
+    max_total_len: c_int,
+    max_new_tokens: c_int,
+    temperature: f32,
+    top_p: f32,
+    seed: c_int,
+    hotwords: *const c_char,
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct OfflineMedAsrCtcModelConfig {
+    model: *const c_char,
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct KaldiModelConfig {
+    model_dir: *const c_char,
+}
+
+#[repr(C)]
+#[derive(Default)]
 struct OfflineModelConfig {
     transducer: OfflineTransducerModelConfig,
     paraformer: OfflineParaformerModelConfig,
@@ -191,21 +278,22 @@ struct OfflineModelConfig {
     zipformer_ctc: OfflineZipformerCtcModelConfig,
     canary: OfflineCanaryModelConfig,
     wenet_ctc: OfflineWenetCtcModelConfig,
+    omnilingual: OfflineOmnilingualAsrCtcModelConfig,
+    medasr: OfflineMedAsrCtcModelConfig,
+    funasr_nano: OfflineFunASRNanoModelConfig,
+    fire_red_asr_ctc: OfflineFireRedAsrCtcModelConfig,
+    qwen3_asr: OfflineQwen3ASRModelConfig,
+    cohere_transcribe: OfflineCohereTranscribeModelConfig,
+    w2v_bert_ctc: OfflineW2vBertCtcModelConfig,
+    kaldi: KaldiModelConfig,
 }
 
 #[repr(C)]
-#[derive(Clone, Copy)]
-struct HomophoneReplacerConfig {
-    dict_dir: *const c_char,
-    lexicon: *const c_char,
-    rule_fsts: *const c_char,
-}
-
-#[repr(C)]
+#[derive(Default)]
 struct OfflineRecognizerConfig {
     feat_config: FeatureConfig,
     model_config: OfflineModelConfig,
-    lm_config: OfflineLmConfig,
+    lm_config: OfflineLMConfig,
     decoding_method: *const c_char,
     max_active_paths: c_int,
     hotwords_file: *const c_char,
@@ -214,77 +302,40 @@ struct OfflineRecognizerConfig {
     rule_fars: *const c_char,
     blank_penalty: f32,
     hr: HomophoneReplacerConfig,
+    ctc_fst_decoder_config: OfflineCtcFstDecoderConfig,
 }
 
-impl OfflineRecognizerConfig {
-    fn zeroed() -> Self {
-        Self {
-            feat_config: FeatureConfig { sample_rate: 0, feature_dim: 0 },
-            model_config: OfflineModelConfig {
-                transducer: OfflineTransducerModelConfig {
-                    encoder: std::ptr::null(),
-                    decoder: std::ptr::null(),
-                    joiner: std::ptr::null(),
-                },
-                paraformer: OfflineParaformerModelConfig { model: std::ptr::null() },
-                nemo_ctc: OfflineNemoEncDecCtcModelConfig { model: std::ptr::null() },
-                whisper: OfflineWhisperModelConfig {
-                    encoder: std::ptr::null(),
-                    decoder: std::ptr::null(),
-                    language: std::ptr::null(),
-                    task: std::ptr::null(),
-                    tail_paddings: 0,
-                },
-                tdnn: OfflineTdnnModelConfig { model: std::ptr::null() },
-                tokens: std::ptr::null(),
-                num_threads: 0,
-                debug: 0,
-                provider: std::ptr::null(),
-                model_type: std::ptr::null(),
-                modeling_unit: std::ptr::null(),
-                bpe_vocab: std::ptr::null(),
-                telespeech_ctc: std::ptr::null(),
-                sense_voice: OfflineSenseVoiceModelConfig {
-                    model: std::ptr::null(),
-                    language: std::ptr::null(),
-                    use_itn: 0,
-                },
-                moonshine: OfflineMoonshineModelConfig {
-                    preprocessor: std::ptr::null(),
-                    encoder: std::ptr::null(),
-                    uncached_decoder: std::ptr::null(),
-                    cached_decoder: std::ptr::null(),
-                },
-                fire_red_asr: OfflineFireRedAsrModelConfig {
-                    encoder: std::ptr::null(),
-                    decoder: std::ptr::null(),
-                },
-                dolphin: OfflineDolphinModelConfig { model: std::ptr::null() },
-                zipformer_ctc: OfflineZipformerCtcModelConfig { model: std::ptr::null() },
-                canary: OfflineCanaryModelConfig {
-                    encoder: std::ptr::null(),
-                    decoder: std::ptr::null(),
-                    src_lang: std::ptr::null(),
-                    tgt_lang: std::ptr::null(),
-                    use_pnc: 0,
-                },
-                wenet_ctc: OfflineWenetCtcModelConfig { model: std::ptr::null() },
-            },
-            lm_config: OfflineLmConfig { model: std::ptr::null(), scale: 0.0 },
-            decoding_method: std::ptr::null(),
-            max_active_paths: 0,
-            hotwords_file: std::ptr::null(),
-            hotwords_score: 0.0,
-            rule_fsts: std::ptr::null(),
-            rule_fars: std::ptr::null(),
-            blank_penalty: 0.0,
-            hr: HomophoneReplacerConfig {
-                dict_dir: std::ptr::null(),
-                lexicon: std::ptr::null(),
-                rule_fsts: std::ptr::null(),
-            },
+// 与官方头文件在 32 位和 64 位目标上的 sizeof / offsetof 保持一致。
+const _: () = {
+    use std::mem::{offset_of, size_of};
+
+    let wide = size_of::<usize>() == 8;
+    assert!(size_of::<OfflineRecognizerConfig>() == if wide { 640 } else { 352 });
+    assert!(size_of::<OfflineModelConfig>() == if wide { 520 } else { 288 });
+    assert!(offset_of!(OfflineRecognizerConfig, decoding_method) == if wide { 544 } else { 304 });
+    assert!(offset_of!(OfflineModelConfig, sense_voice) == if wide { 152 } else { 84 });
+    assert!(offset_of!(OfflineModelConfig, moonshine) == if wide { 176 } else { 96 });
+    assert!(offset_of!(OfflineModelConfig, wenet_ctc) == if wide { 288 } else { 152 });
+    assert!(offset_of!(OfflineModelConfig, kaldi) == if wide { 512 } else { 284 });
+};
+
+pub(crate) fn verify_runtime_version(lib: &libloading::Library) -> Result<(), String> {
+    type GetVersion = unsafe extern "C" fn() -> *const c_char;
+    // 先调用无参数的版本接口，确认 ABI 再向运行库传入配置结构体。
+    let version = unsafe {
+        let get_version = lib
+            .get::<GetVersion>(b"SherpaOnnxGetVersionStr\0")
+            .map_err(|_| "无法读取 sherpa-onnx 版本，请重新安装运行库")?;
+        let ptr = get_version();
+        if ptr.is_null() {
+            return Err("sherpa-onnx 未返回运行库版本".into());
         }
+        CStr::from_ptr(ptr)
+    };
+    if version.to_bytes() != SHERPA_ONNX_VERSION.as_bytes() {
+        return Err(format!("运行库版本不兼容，请安装 sherpa-onnx {SHERPA_ONNX_VERSION}"));
     }
+    Ok(())
 }
 
 // ============================================================
@@ -356,11 +407,13 @@ impl SenseVoiceFfi {
             }
         };
 
+        verify_runtime_version(&lib)?;
+
         unsafe fn sym<T>(lib: &libloading::Library, name: &[u8]) -> Result<T, String>
         where
             T: Copy,
         {
-            lib.get::<T>(name)
+            unsafe { lib.get::<T>(name) }
                 .map(|s| *s)
                 .map_err(|e| format!("运行库符号缺失 {}：{e}", String::from_utf8_lossy(name)))
         }
@@ -398,20 +451,28 @@ impl SenseVoiceFfi {
         let decoding_s = CString::new("greedy_search").unwrap();
         let empty_s = CString::new("").unwrap();
 
-        let mut config = OfflineRecognizerConfig::zeroed();
-        config.feat_config.sample_rate = super::wav::TARGET_RATE as c_int;
-        config.feat_config.feature_dim = 80;
-        config.model_config.tokens = tokens_s.as_ptr();
-        config.model_config.num_threads = num_threads;
-        config.model_config.debug = 0;
-        config.model_config.provider = provider_s.as_ptr();
-        config.model_config.sense_voice.model = model_s.as_ptr();
-        config.model_config.sense_voice.language = language_s.as_ptr();
-        config.model_config.sense_voice.use_itn = 1;
-        config.decoding_method = decoding_s.as_ptr();
-        config.hotwords_file = empty_s.as_ptr();
-        config.rule_fsts = empty_s.as_ptr();
-        config.rule_fars = empty_s.as_ptr();
+        let config = OfflineRecognizerConfig {
+            feat_config: FeatureConfig {
+                sample_rate: super::wav::TARGET_RATE as c_int,
+                feature_dim: 80,
+            },
+            model_config: OfflineModelConfig {
+                tokens: tokens_s.as_ptr(),
+                num_threads,
+                provider: provider_s.as_ptr(),
+                sense_voice: OfflineSenseVoiceModelConfig {
+                    model: model_s.as_ptr(),
+                    language: language_s.as_ptr(),
+                    use_itn: 1,
+                },
+                ..Default::default()
+            },
+            decoding_method: decoding_s.as_ptr(),
+            hotwords_file: empty_s.as_ptr(),
+            rule_fsts: empty_s.as_ptr(),
+            rule_fars: empty_s.as_ptr(),
+            ..Default::default()
+        };
 
         let recognizer = unsafe { create_recognizer(&config) };
         if recognizer.is_null() {
@@ -514,16 +575,16 @@ impl super::session::WindowTranscriber for SenseVoiceTranscriber {
             .state
             .lock()
             .unwrap_or_else(|p| p.into_inner());
-        if guard.is_none() {
-            if let Ok(ffi) = SenseVoiceFfi::load(
+        if guard.is_none()
+            && let Ok(ffi) = SenseVoiceFfi::load(
                 &self.lib_path,
                 &self.model,
                 &self.tokens,
                 language,
                 self.num_threads,
-            ) {
-                *guard = Some(ffi);
-            }
+            )
+        {
+            *guard = Some(ffi);
         }
     }
 

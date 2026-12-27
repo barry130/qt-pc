@@ -3,7 +3,7 @@ name = "quietmusic"
 version = "3.1.2"
 description = "轻听 PC 版 - 轻量级桌面聚合音乐播放器"
 authors = ["QuietMusic"]
-edition = "2021"
+edition = "2024"
 # 与 CI / rust-toolchain.toml 对齐，供 Cargo 解析兼容依赖。
 rust-version = "1.101.0"
 
@@ -13,27 +13,12 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2.8.1", features = [] }
-# 显式给 indexmap 开 std：schemars 0.8.22（tauri-build 传递依赖）声明
-# `indexmap = { version = "1.2", features = ["serde-1"] }`，不含 std。indexmap 1.9.3
-# 的 `IndexMap<K, V, S = RandomState>` 默认值由 build.rs 的 `autocfg::emit("has_std")`
-# 决定，而它只在 CARGO_FEATURE_STD 存在时才发；否则退回 `emit_sysroot_crate("std")`
-# 去探测 sysroot —— 该探测在受限/离线环境下会**静默失败**，于是 indexmap 被按 no_std
-# 编译，`S` 变成必填参数，schemars 报 E0107（supplied 2 / expected 3）。
-# 症状：`cargo` 干净重建必崩，但旧 target/ 缓存能侥幸编过；项目自身代码一行都没编到。
-# 这里显式声明 = feature 在依赖图里取并集，CARGO_FEATURE_STD 必被置位，
-# build.rs 走无条件分支，彻底绕开不可靠的 sysroot 探测。
-# 版本必须与 schemars 解析到的一致（1.9.3），不要写成 "2" —— 那是另一个包。
-indexmap = { version = "1.9", features = ["std"] }
 
 [dependencies]
-# 钉 2.13.1：tao 0.38 / windows 0.62 链条。taskbar.rs / lyric_window.rs 的
-# Win32 调用已按 windows 0.62 适配；再升 tauri 时同样要连带评估 windows 依赖。
 # macos-private-api：桌面歌词窗口 transparent(true) 在 macOS 需要
 # NSWindowPrivateApi（与 tauri.conf.json 的 app.macOSPrivateApi 配对，
 # 只影响 macOS 构建，Windows/Linux 忽略该特性）。
 tauri = { version = "=2.13.1", features = ["tray-icon", "macos-private-api"] }
-# 系统通知（Windows toast 等）：自动切歌熔断发生在后台，应用内错误条看不到
-tauri-plugin-notification = "2.8.1"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 # 实时字幕：libloading 直载官方 sherpa-onnx C 共享库（无 bindgen/libclang）
@@ -44,25 +29,22 @@ mpeg2ts = "=0.6.1"
 tempfile = "3"
 if-addrs = "0.16.0"
 thiserror = "2.0.24"
-async-trait = "0.1"
+async-trait = "0.1.95"
 tokio = { version = "1.55.0", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "io-util"] }
 # socks = SOCKS5 代理（设置页「网络」分区的代理模式之一）；system-proxy =
 # 「跟随系统」模式读取 Windows 的 WinHTTP/WinINET 代理设置。两者都不引新依赖，
 # reqwest 的同一份源码按特性裁剪。
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "stream", "blocking", "multipart", "query", "socks", "system-proxy"] }
-# 0.22 起 Decoder::builder().with_byte_len() 会把总字节数透传给 symphonia 的
-# MediaSource，FLAC 的二分定位不再因 byte_len 缺失而报 Unseekable（进度条拖拽修复）
-rodio = { version = "0.23.0", features = ["symphonia-all"] }
+# Rodio 负责混音和输出，解码统一交给下面的 Symphonia，避免同时加载两代解码器。
+rodio = { version = "0.23.0", default-features = false, features = ["playback", "dither"] }
 # 固定纯 Rust/MIT 相位声码器：128 帧 hop，保持采样率和播放时长不变。
 pitch_shift = "=2.1.0"
 # 音频输出设备枚举 / 默认设备变化检测（与 rodio 0.23 内置的 cpal 0.18 对齐，不引入新副本）
 cpal = "0.18.2"
-# 本地音乐库元数据读取（DESIGN §13）：与 rodio 0.23 内置的 symphonia 0.5.5 同版本，不引入新副本
-# 这里列的不是「实际能解码的全部格式」：rodio 那边开了 `symphonia-all`
-# （= symphonia/all-formats + all-codecs），Cargo 的特性合并让同一个 symphonia 实例
-# 拿到全部编解码器（含 alac / aiff / caf / mkv / pcm / adpcm / mp1 / mp2）。
-# 真正决定「哪些本地文件能进库」的是 local.rs 的 SUPPORTED_EXTS。
-symphonia = { version = "0.5", default-features = false, features = ["mp3", "flac", "wav", "ogg", "aac", "isomp4", "vorbis"] }
+# 本地、在线、广播、字幕和曲库共用解码及标签支持。入库扩展名见 local.rs。
+symphonia = { version = "0.6.1", features = ["all"] }
+# Ogg Opus 由 Symphonia 解封装，使用随应用静态编译的 libopus 解码。
+symphonia-adapter-libopus = "0.3.0"
 sha1 = "0.11"
 md-5 = "0.11"
 # 更新包 ed25519 签名校验（file_logger/更新链路）：ring 已由 rustls 带入依赖树，
@@ -86,25 +68,25 @@ rusqlite = { version = "0.44.0", features = ["bundled"] }
 notify = { version = "9.0.1", default-features = false, features = ["macos_fsevent"] }
 tauri-plugin-global-shortcut = "2.4.1"
 tauri-plugin-dialog = "2.9.0"
-# 单实例：第二个实例拉起时把已有主窗口带到前台（必须最先注册，见 lib.rs）
-tauri-plugin-single-instance = "2.5.5"
 # 开机自启（Windows 注册表 Run 键）
 tauri-plugin-autostart = "2"
-# 系统媒体控制（Windows SMTC / Linux MPRIS / macOS 正在播放）：系统媒体面板 +
-# 硬件媒体键 / 蓝牙耳机按键。Windows 后端走 windows crate，无需特性；
-# Linux 的 MPRIS 后端必须显式开 dbus 或 zbus 之一（souvlaki 源码
-# platform/mpris/mod.rs 对两者皆缺时 compile_error!），这里选 use_zbus：
-# 纯 Rust，不引入 libdbus-1 系统库依赖，容器/发行版适配面最广。
+# 系统媒体控制与硬件媒体键。Linux 在下方指定 MPRIS 后端。
 souvlaki = { version = "0.9.3", default-features = false }
 
 # 下载成品内嵌封面 / 歌词（embed.rs，「下载存储方式 = 音乐内嵌」，用户 2026-10）：
 # MP3 / FLAC / M4A / WAV / OGG 等标签读写（APIC/USLT、VORBIS_COMMENT、ilst covr/©lyr）。
 lofty = "0.26.0"
 
+# 这两个插件的 Linux 实现仍绑定 zbus 5。其他平台继续使用系统原生接口。
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+tauri-plugin-single-instance = "2.5.5"
+tauri-plugin-notification = "2.8.1"
+
 [target.'cfg(target_os = "linux")'.dependencies]
-souvlaki = { version = "0.9.3", default-features = false, features = ["use_zbus"] }
-# Astral 身份凭据走 Secret Service；复用现有依赖树，不引入明文回落（S03）
-zbus = { version = "=5.19.0", default-features = false, features = ["async-io", "blocking-api"] }
+# MPRIS 复用 tao 的 libdbus。单实例、系统通知与 Secret Service 共用 zbus 6 和 Tokio。
+souvlaki = { version = "0.9.3", default-features = false, features = ["use_dbus"] }
+zbus = { version = "=6.9.0", default-features = false, features = ["tokio", "proxy", "service"] }
+notify-rust = { version = "4.19.1", default-features = false, features = ["z-with-tokio"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Astral 身份凭据走 Keychain；钉住支持本项目 MSRV 的现有版本（S03）
@@ -112,19 +94,19 @@ security-framework = { version = "=3.7.0", default-features = false, features = 
 
 # Windows 任务栏缩略图工具栏（taskbar.rs）：ITaskbarList3::ThumbBarAddButtons +
 # GDI 现场生成图标 + 窗口过程替换接收按钮点击。
-# 版本与 tauri 2.13 链条锁定的 windows 0.62 对齐，避免引入第二份副本。
 [target.'cfg(windows)'.dependencies]
 # WebView2 的 ICoreWebView2_19::SetMemoryUsageTargetLevel（webview_mem.rs）。
 # 版本必须与 tauri 2.13.1 锁定的那份对齐（Cargo.lock 里已是 0.39.1），
 # 否则 PlatformWebview::controller() 返回的接口类型对不上、cast 失败。
 webview2-com = "0.39"
-windows = { version = "0.62", features = [
+windows-core-webview = { package = "windows-core", version = "=0.62.2" }
+windows = { version = "0.101.0", features = [
     "Win32_Foundation",
     "Win32_Devices_Properties",
     # Astral 身份凭据只进 Windows Credential Manager（S03）
     "Win32_Security_Credentials",
     "Win32_Graphics_Gdi",
-    # WASAPI 独占渲染（wasapi_exclusive.rs，与 cpal 0.18 复用同一份 windows 0.62 特性集）
+    # WASAPI 独占渲染（wasapi_exclusive.rs）
     "Win32_Media_Audio",
     "Win32_Media_KernelStreaming",
     "Win32_Media_Multimedia",
@@ -196,5 +178,7 @@ opt-level = 3
 opt-level = 3
 [profile.release.package.symphonia-format-riff]
 opt-level = 3
-[profile.release.package.symphonia-utils-xiph]
+[profile.release.package.symphonia-common]
+opt-level = 3
+[profile.release.package.rustfft]
 opt-level = 3

@@ -313,10 +313,10 @@ impl PreloadBinding {
             state.outer_eof = true;
             state.port.clone()
         };
-        if let Some(port) = port {
-            if port.is_ready() && !port.is_paused() && !port.retired.load(Ordering::Acquire) {
-                port.drained_eof.store(true, Ordering::Release);
-            }
+        if let Some(port) = port
+            && port.is_ready() && !port.is_paused() && !port.retired.load(Ordering::Acquire)
+        {
+            port.drained_eof.store(true, Ordering::Release);
         }
     }
 }

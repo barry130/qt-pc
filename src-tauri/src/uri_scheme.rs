@@ -15,7 +15,7 @@
 //! scheme 注册表，`supported` 直接报 false（与 `file_assoc` 一致）。
 //!
 //! 唤起路径复用既有单实例转发：第二个实例把参数交给已在运行的主实例
-//! （`lib.rs` 的 `tauri_plugin_single_instance` 回调），再由 [`dispatch`] 入队给前端打开
+//! （`lib.rs` 的 `single_instance` 回调），再由 [`dispatch`] 入队给前端打开
 //! —— 与「双击音频文件」是同一条链路，不另开一套进度/队列逻辑。
 
 use serde::Serialize;

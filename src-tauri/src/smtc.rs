@@ -4,7 +4,7 @@
 //! 媒体小部件 / 菜单栏正在播放），并接收键盘媒体键、蓝牙耳机按键、系统面板的
 //! 播放 / 暂停 / 上下曲。三平台后端统一由 souvlaki 抽象：
 //! - Windows：SMTC（需要窗口 HWND）；
-//! - Linux：MPRIS D-Bus（zbus，dbus_name 即总线路径 com.qt.quietmusic）；
+//! - Linux：MPRIS D-Bus（libdbus，服务名后缀 com.qt.quietmusic）；
 //! - macOS：MPNowPlayingInfoCenter（无需 HWND）。
 //!
 //! 线程模型：`MediaControls` 非 Send，只能在创建它的线程使用，因此这里开一条
@@ -270,9 +270,9 @@ fn seek_by(
 #[cfg(target_os = "windows")]
 unsafe fn co_initialize_mta() {
     #[link(name = "ole32")]
-    extern "system" {
+    unsafe extern "system" {
         fn CoInitializeEx(reserved: *const std::ffi::c_void, co_init: u32) -> i32;
     }
     // COINIT_MULTITHREADED = 0x0；返回值可能是 S_FALSE / RPC_E_CHANGED_MODE，均无需处理
-    let _ = CoInitializeEx(std::ptr::null(), 0);
+    let _ = unsafe { CoInitializeEx(std::ptr::null(), 0) };
 }

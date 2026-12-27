@@ -274,11 +274,11 @@ fn cover_target_px(query: Option<&str>) -> u32 {
         return COVER_THUMB_PX;
     };
     for pair in q.split('&') {
-        if let Some(v) = pair.strip_prefix("w=") {
-            if let Ok(px) = v.parse::<u32>() {
-                // 夹到合理区间：太小会糊，太大等于没优化
-                return px.clamp(64, 1200);
-            }
+        if let Some(v) = pair.strip_prefix("w=")
+            && let Ok(px) = v.parse::<u32>()
+        {
+            // 夹到合理区间：太小会糊，太大等于没优化
+            return px.clamp(64, 1200);
         }
     }
     COVER_THUMB_PX

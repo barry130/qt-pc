@@ -118,12 +118,12 @@ pub fn embed_tags(path: &Path, payload: &EmbedPayload) -> EmbedOutcome {
                 changed = true;
             }
         }
-        if let Some(lrc) = &payload.lyric {
-            if !lrc.trim().is_empty() {
-                let key = lyric_key_for(tag.tag_type());
-                tag.insert(TagItem::new(key, ItemValue::Text(lrc.clone())));
-                changed = true;
-            }
+        if let Some(lrc) = &payload.lyric
+            && !lrc.trim().is_empty()
+        {
+            let key = lyric_key_for(tag.tag_type());
+            tag.insert(TagItem::new(key, ItemValue::Text(lrc.clone())));
+            changed = true;
         }
         Ok(changed)
     })
@@ -448,13 +448,10 @@ pub(crate) mod tests {
 
     fn assert_aac_silence(path: &Path, stage: &str) {
         use symphonia::core::{
-            audio::SampleBuffer,
-            codecs::{DecoderOptions, CODEC_TYPE_AAC},
-            errors::Error,
-            formats::FormatOptions,
+            codecs::audio::{well_known::CODEC_ID_AAC, AudioDecoderOptions},
+            formats::{probe::Hint, FormatOptions, TrackType},
             io::{MediaSourceStream, MediaSourceStreamOptions},
             meta::MetadataOptions,
-            probe::Hint,
         };
         let stream = MediaSourceStream::new(
             Box::new(std::fs::File::open(path).unwrap()),
@@ -463,52 +460,45 @@ pub(crate) mod tests {
         let mut hint = Hint::new();
         hint.with_extension("m4a");
         let mut format = symphonia::default::get_probe()
-            .format(
+            .probe(
                 &hint,
                 stream,
-                &FormatOptions::default(),
-                &MetadataOptions::default(),
+                FormatOptions::default(),
+                MetadataOptions::default(),
             )
-            .unwrap()
-            .format;
+            .unwrap();
         let track = format
-            .default_track()
+            .default_track(TrackType::Audio)
             .expect("AAC fixture has no audio track");
-        assert_eq!(track.codec_params.codec, CODEC_TYPE_AAC);
-        assert_eq!(track.codec_params.sample_rate, Some(8_000));
+        let params = track.codec_params.as_ref().unwrap().audio().unwrap();
+        assert_eq!(params.codec, CODEC_ID_AAC);
+        assert_eq!(params.sample_rate, Some(8_000));
         // AAC channel layout is decoded from ASC; CodecParameters need not expose it.
         // The actual decoder AudioSpec below must still be exactly mono.
         let id = track.id;
         let mut decoder = symphonia::default::get_codecs()
-            .make(&track.codec_params, &DecoderOptions::default())
+            .make_audio_decoder(params, &AudioDecoderOptions::default())
             .unwrap();
         let mut count = 0;
         let mut packets = 0;
-        loop {
-            let packet = match format.next_packet() {
-                Ok(packet) => packet,
-                Err(Error::IoError(error)) if error.kind() == std::io::ErrorKind::UnexpectedEof => {
-                    break
-                }
-                Err(error) => panic!("invalid AAC container: {error}"),
-            };
-            assert_eq!(packet.track_id(), id);
+        let mut samples = Vec::<f32>::new();
+        while let Some(packet) = format.next_packet().expect("invalid audio container") {
+            assert_eq!(packet.track_id, id);
             assert_eq!(
                 packet.data.as_ref(),
                 &[0x00, 0xf0, 0x00, 0x07],
                 "AAC packet changed ({stage}) at {}",
                 path.display()
             );
-            assert_eq!(packet.ts(), packets * 1_024);
-            assert_eq!(packet.dur(), 1_024);
+            assert_eq!(packet.pts.get(), packets * 1_024);
+            assert_eq!(packet.dur.get(), 1_024);
             let decoded = decoder.decode(&packet).expect("invalid AAC bitstream");
-            assert_eq!(decoded.spec().rate, 8_000);
-            assert_eq!(decoded.spec().channels.count(), 1);
-            let mut samples = SampleBuffer::<f32>::new(decoded.capacity() as u64, *decoded.spec());
-            samples.copy_interleaved_ref(decoded);
-            assert_eq!(samples.samples().len(), 1_024);
-            assert!(samples.samples().iter().all(|sample| *sample == 0.0));
-            count += samples.samples().len();
+            assert_eq!(decoded.spec().rate(), 8_000);
+            assert_eq!(decoded.spec().channels().count(), 1);
+            decoded.copy_to_vec_interleaved(&mut samples);
+            assert_eq!(samples.len(), 1_024);
+            assert!(samples.iter().all(|sample| *sample == 0.0));
+            count += samples.len();
             packets += 1;
         }
         assert_eq!(packets, 3);
@@ -673,17 +663,14 @@ pub(crate) mod tests {
 
     fn assert_lossless_silence(
         path: &Path,
-        expected: symphonia::core::codecs::CodecType,
+        expected: symphonia::core::codecs::audio::AudioCodecId,
         stage: &str,
     ) {
         use symphonia::core::{
-            audio::SampleBuffer,
-            codecs::{DecoderOptions, CODEC_TYPE_FLAC},
-            errors::Error,
-            formats::FormatOptions,
+            codecs::audio::{well_known::CODEC_ID_FLAC, AudioDecoderOptions},
+            formats::{probe::Hint, FormatOptions, TrackType},
             io::{MediaSourceStream, MediaSourceStreamOptions},
             meta::MetadataOptions,
-            probe::Hint,
         };
         let stream = MediaSourceStream::new(
             Box::new(std::fs::File::open(path).unwrap()),
@@ -692,48 +679,41 @@ pub(crate) mod tests {
         let mut hint = Hint::new();
         hint.with_extension(path.extension().unwrap().to_str().unwrap());
         let mut format = symphonia::default::get_probe()
-            .format(
+            .probe(
                 &hint,
                 stream,
-                &FormatOptions::default(),
-                &MetadataOptions::default(),
+                FormatOptions::default(),
+                MetadataOptions::default(),
             )
-            .unwrap()
-            .format;
-        let track = format.default_track().expect("fixture has no audio track");
-        assert_eq!(track.codec_params.codec, expected, "wrong codec ({stage})");
-        assert_eq!(track.codec_params.sample_rate, Some(8_000));
+            .unwrap();
+        let track = format.default_track(TrackType::Audio).expect("fixture has no audio track");
+        let params = track.codec_params.as_ref().unwrap().audio().unwrap();
+        assert_eq!(params.codec, expected, "wrong codec ({stage})");
+        assert_eq!(params.sample_rate, Some(8_000));
         let id = track.id;
-        let options = DecoderOptions { verify: true };
+        let options = AudioDecoderOptions::default().verify(true);
         let mut decoder = symphonia::default::get_codecs()
-            .make(&track.codec_params, &options)
+            .make_audio_decoder(params, &options)
             .unwrap();
         let mut count = 0;
-        loop {
-            let packet = match format.next_packet() {
-                Ok(packet) => packet,
-                Err(Error::IoError(error)) if error.kind() == std::io::ErrorKind::UnexpectedEof => {
-                    break
-                }
-                Err(error) => panic!("invalid container ({stage}): {error}"),
-            };
-            assert_eq!(packet.track_id(), id);
-            assert_eq!(packet.ts(), count as u64);
+        let mut samples = Vec::<f32>::new();
+        while let Some(packet) = format.next_packet().expect("invalid audio container") {
+            assert_eq!(packet.track_id, id);
+            assert_eq!(packet.pts.get(), count as i64);
             let decoded = decoder.decode(&packet).expect("invalid lossless bitstream");
-            assert_eq!(decoded.spec().rate, 8_000);
-            assert_eq!(decoded.spec().channels.count(), 1);
-            let mut samples = SampleBuffer::<f32>::new(decoded.capacity() as u64, *decoded.spec());
-            samples.copy_interleaved_ref(decoded);
-            assert!(!samples.samples().is_empty());
-            assert_eq!(packet.dur(), samples.samples().len() as u64);
+            assert_eq!(decoded.spec().rate(), 8_000);
+            assert_eq!(decoded.spec().channels().count(), 1);
+            decoded.copy_to_vec_interleaved(&mut samples);
+            assert!(!samples.is_empty());
+            assert_eq!(packet.dur.get(), samples.len() as u64);
             assert!(
-                samples.samples().iter().all(|sample| *sample == 0.0),
+                samples.iter().all(|sample| *sample == 0.0),
                 "nonzero PCM ({stage})"
             );
-            count += samples.samples().len();
+            count += samples.len();
         }
         assert_eq!(count, 3_072, "wrong decoded sample count ({stage})");
-        if expected == CODEC_TYPE_FLAC {
+        if expected == CODEC_ID_FLAC {
             assert_eq!(decoder.finalize().verify_ok, Some(true));
         }
     }
@@ -741,28 +721,28 @@ pub(crate) mod tests {
     /// Real owned codecs, no runtime encoder or optional skip; all original tag assertions remain.
     #[test]
     fn flac_m4a_wav_roundtrip() {
-        use symphonia::core::codecs::{CODEC_TYPE_AAC, CODEC_TYPE_FLAC, CODEC_TYPE_PCM_S16LE};
+        use symphonia::core::codecs::audio::well_known::{CODEC_ID_AAC, CODEC_ID_FLAC, CODEC_ID_PCM_S16LE};
         for (name, bytes, codec) in [
             (
                 "t.flac",
                 &include_bytes!("../tests/fixtures/self-authored-silence.flac")[..],
-                CODEC_TYPE_FLAC,
+                CODEC_ID_FLAC,
             ),
             (
                 "t.m4a",
                 &include_bytes!("../tests/fixtures/self-authored-silence.m4a")[..],
-                CODEC_TYPE_AAC,
+                CODEC_ID_AAC,
             ),
             (
                 "t.wav",
                 &include_bytes!("../tests/fixtures/self-authored-silence.wav")[..],
-                CODEC_TYPE_PCM_S16LE,
+                CODEC_ID_PCM_S16LE,
             ),
         ] {
             let dir = tmp_dir(name.trim_start_matches('t').trim_start_matches('.'));
             let path = dir.join(name);
             std::fs::write(&path, bytes).unwrap();
-            if codec == CODEC_TYPE_AAC {
+            if codec == CODEC_ID_AAC {
                 assert_aac_silence(&path, "before");
             } else {
                 assert_lossless_silence(&path, codec, "before");
@@ -773,7 +753,7 @@ pub(crate) mod tests {
                 other => panic!("{name} 内嵌应成功: {other:?}"),
             }
             assert_embedded(&path, &payload);
-            if codec == CODEC_TYPE_AAC {
+            if codec == CODEC_ID_AAC {
                 assert_aac_silence(&path, "after");
             } else {
                 assert_lossless_silence(&path, codec, "after");

@@ -92,18 +92,27 @@ impl CredentialStore for PlatformCredentialStore {
 #[cfg(target_os = "windows")]
 mod platform {
     use super::{CredentialError, MAX_CREDENTIAL_BYTES};
-    use windows::core::{Error, HRESULT, PCWSTR, PWSTR};
+    use windows::core::{Error, PCWSTR, PWSTR};
+    use windows::Win32::Foundation::{
+        ERROR_ACCESS_DENIED, ERROR_NOT_FOUND, ERROR_NOT_SUPPORTED, ERROR_NO_SUCH_LOGON_SESSION,
+        ERROR_SERVICE_DISABLED, WIN32_ERROR,
+    };
     use windows::Win32::Security::Credentials::{CredDeleteW, CredFree, CredReadW, CredWriteW, CREDENTIALW, CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC};
 
     fn unavailable(error: &Error) -> CredentialError {
         // No logon session, unsupported/disabled credential service, or denied
         // access: these failures cannot have written a credential. Never expose
         // OS error strings (which may contain user/account information).
-        if [5, 50, 1058, 1312].into_iter().any(|code| error.code() == HRESULT::from_win32(code)) {
+        if matches!(
+            WIN32_ERROR::from_error(error),
+            Some(ERROR_ACCESS_DENIED | ERROR_NOT_SUPPORTED | ERROR_SERVICE_DISABLED | ERROR_NO_SUCH_LOGON_SESSION)
+        ) {
             CredentialError::Unavailable
         } else { CredentialError::Failed }
     }
-    fn not_found(error: &Error) -> bool { error.code() == HRESULT::from_win32(1168) }
+    fn not_found(error: &Error) -> bool {
+        WIN32_ERROR::from_error(error) == Some(ERROR_NOT_FOUND)
+    }
     struct CredentialAllocation(*mut CREDENTIALW);
     impl Drop for CredentialAllocation {
         fn drop(&mut self) { unsafe { CredFree(self.0.cast()) }; }
@@ -195,92 +204,148 @@ mod platform {
 mod platform {
     use super::CredentialError;
     use std::collections::HashMap;
-    use zbus::blocking::{Connection, Proxy};
-    use zbus::zvariant::{OwnedObjectPath, OwnedValue, Str, Value};
+    use zbus::{Connection, OwnedObjectPath, OwnedVariant, Proxy, Variant};
 
     const SERVICE: &str = "org.freedesktop.secrets";
     const SERVICE_PATH: &str = "/org/freedesktop/secrets";
     const SERVICE_INTERFACE: &str = "org.freedesktop.Secret.Service";
     type Secret = (OwnedObjectPath, Vec<u8>, Vec<u8>, String);
     fn classify(error: zbus::Error) -> CredentialError {
-        if let zbus::Error::MethodError(name, _, _) = &error {
-            if matches!(name.as_str(), "org.freedesktop.DBus.Error.ServiceUnknown" | "org.freedesktop.DBus.Error.NameHasNoOwner" | "org.freedesktop.DBus.Error.AccessDenied" | "org.freedesktop.DBus.Error.UnknownMethod" | "org.freedesktop.DBus.Error.UnknownInterface" | "org.freedesktop.Secret.Error.IsLocked") {
-                return CredentialError::Unavailable;
+        use zbus::fdo::Error as Fdo;
+
+        // zbus 6 将标准 D-Bus 错误转成 FDO，服务自定义错误仍保留原始名称。
+        match error {
+            zbus::Error::FDO(reason)
+                if matches!(
+                    *reason,
+                    Fdo::ServiceUnknown(_)
+                        | Fdo::NameHasNoOwner(_)
+                        | Fdo::AccessDenied(_)
+                        | Fdo::UnknownMethod(_)
+                        | Fdo::UnknownInterface(_)
+                ) => CredentialError::Unavailable,
+            zbus::Error::MethodError(name, _, _)
+                if name.as_str() == "org.freedesktop.Secret.Error.IsLocked" =>
+            {
+                CredentialError::Unavailable
             }
+            // 超时或连接中断时写操作可能已生效，保留已提交的凭据引用。
+            _ => CredentialError::Failed,
         }
-        // A method transport/timeout failure may have taken effect. Do not
-        // degrade it to memory-only or discard a previously committed token.
-        CredentialError::Failed
     }
-    fn connection() -> Result<Connection, CredentialError> {
-        zbus::blocking::connection::Builder::session().map_err(|_| CredentialError::Unavailable)?
-            .method_timeout(std::time::Duration::from_secs(3)).build().map_err(|_| CredentialError::Unavailable)
+
+    #[test]
+    fn absent_service_and_uncertain_write_have_distinct_outcomes() {
+        use zbus::fdo::Error as Fdo;
+
+        assert_eq!(classify(Fdo::ServiceUnknown(String::new()).into()), CredentialError::Unavailable);
+        assert_eq!(classify(Fdo::AccessDenied(String::new()).into()), CredentialError::Unavailable);
+        assert_eq!(classify(Fdo::NoReply(String::new()).into()), CredentialError::Failed);
     }
-    fn proxy<'a>(connection: &'a Connection, path: &'a str, interface: &'a str) -> Result<Proxy<'a>, CredentialError> {
-        Proxy::new(connection, SERVICE, path, interface).map_err(classify)
+
+    // SessionVault 的同步边界由 Astral 的阻塞线程池调用。一次操作共享一条
+    // D-Bus 连接和同一个异步上下文，不在运行时任务内嵌套 block_on。
+    async fn connection() -> Result<Connection, CredentialError> {
+        zbus::connection::Builder::session()
+            .method_timeout(std::time::Duration::from_secs(3))
+            .build().await.map_err(|_| CredentialError::Unavailable)
     }
+
+    async fn proxy<'a>(
+        connection: &Connection, path: &'a str, interface: &'static str,
+    ) -> Result<Proxy<'a>, CredentialError> {
+        Proxy::new(connection, SERVICE, path, interface).await.map_err(classify)
+    }
+
     fn attributes(target: &str) -> HashMap<&str, &str> {
         HashMap::from([("application", "qt-music"), ("credentialTarget", target)])
     }
-    fn find(connection: &Connection, target: &str) -> Result<Option<OwnedObjectPath>, CredentialError> {
-        let service = proxy(connection, SERVICE_PATH, SERVICE_INTERFACE)?;
-        let (unlocked, locked): (Vec<OwnedObjectPath>, Vec<OwnedObjectPath>) = service.call("SearchItems", &(attributes(target),)).map_err(classify)?;
+
+    async fn find(connection: &Connection, target: &str) -> Result<Option<OwnedObjectPath>, CredentialError> {
+        let service = proxy(connection, SERVICE_PATH, SERVICE_INTERFACE).await?;
+        let (unlocked, locked): (Vec<OwnedObjectPath>, Vec<OwnedObjectPath>) = service
+            .call("SearchItems", &(attributes(target),)).await.map_err(classify)?;
         if !locked.is_empty() { return Err(CredentialError::Unavailable); }
         if unlocked.len() > 1 { return Err(CredentialError::Failed); }
         Ok(unlocked.into_iter().next())
     }
-    fn session<T>(connection: &Connection, operation: impl FnOnce(&OwnedObjectPath) -> Result<T, CredentialError>) -> Result<T, CredentialError> {
-        let service = proxy(connection, SERVICE_PATH, SERVICE_INTERFACE)?;
-        let (_, session): (OwnedValue, OwnedObjectPath) = service.call("OpenSession", &("plain", OwnedValue::from(Str::from("")))).map_err(classify)?;
+
+    async fn session<T>(
+        connection: &Connection,
+        operation: impl AsyncFnOnce(&OwnedObjectPath) -> Result<T, CredentialError>,
+    ) -> Result<T, CredentialError> {
+        let service = proxy(connection, SERVICE_PATH, SERVICE_INTERFACE).await?;
+        let (_, session): (OwnedVariant, OwnedObjectPath) = service
+            .call("OpenSession", &("plain", Variant::from(""))).await.map_err(classify)?;
         if session.as_str() == "/" { return Err(CredentialError::Failed); }
-        let result = operation(&session);
-        if let Ok(session_proxy) = proxy(connection, session.as_str(), "org.freedesktop.Secret.Session") {
-            let _: Result<(), _> = session_proxy.call("Close", &());
+        let result = operation(&session).await;
+        if let Ok(proxy) = proxy(connection, session.as_str(), "org.freedesktop.Secret.Session").await {
+            let _: Result<(), _> = proxy.call("Close", &()).await;
         }
         result
     }
+
+    async fn unlocked(proxy: &Proxy<'_>) -> Result<(), CredentialError> {
+        if proxy.get_property::<bool>("Locked").await.map_err(classify)? {
+            return Err(CredentialError::Unavailable);
+        }
+        Ok(())
+    }
+
     pub(super) fn read(target: &str) -> Result<Option<Vec<u8>>, CredentialError> {
-        let connection = connection()?;
-        let Some(item) = find(&connection, target)? else { return Ok(None); };
-        session(&connection, |session| {
-            let item = proxy(&connection, item.as_str(), "org.freedesktop.Secret.Item")?;
-            if item.get_property::<bool>("Locked").map_err(classify)? { return Err(CredentialError::Unavailable); }
-            let (reply_session, parameters, secret, _content_type): Secret = item.call("GetSecret", &(session,)).map_err(classify)?;
-            if reply_session != *session || !parameters.is_empty() { return Err(CredentialError::Failed); }
-            Ok(Some(secret))
+        tauri::async_runtime::block_on(async {
+            let connection = connection().await?;
+            let Some(path) = find(&connection, target).await? else { return Ok(None); };
+            let item = proxy(&connection, path.as_str(), "org.freedesktop.Secret.Item").await?;
+            unlocked(&item).await?;
+            session(&connection, async |session| {
+                let (reply_session, parameters, secret, _content_type): Secret = item
+                    .call("GetSecret", &(session,)).await.map_err(classify)?;
+                if reply_session != *session || !parameters.is_empty() {
+                    return Err(CredentialError::Failed);
+                }
+                Ok(Some(secret))
+            }).await
         })
     }
+
     pub(super) fn write(target: &str, secret: &[u8]) -> Result<(), CredentialError> {
-        let connection = connection()?;
-        let service = proxy(&connection, SERVICE_PATH, SERVICE_INTERFACE)?;
-        let collection: OwnedObjectPath = service.call("ReadAlias", &("default",)).map_err(classify)?;
-        if collection.as_str() == "/" { return Err(CredentialError::Unavailable); }
-        let collection_proxy = proxy(&connection, collection.as_str(), "org.freedesktop.Secret.Collection")?;
-        if collection_proxy.get_property::<bool>("Locked").map_err(classify)? { return Err(CredentialError::Unavailable); }
-        session(&connection, |session| {
-            let properties = HashMap::from([
-                ("org.freedesktop.Secret.Item.Label", Value::from("qt-music Astral session")),
-                ("org.freedesktop.Secret.Item.Attributes", Value::from(attributes(target))),
-            ]);
-            let payload: Secret = (session.clone(), Vec::new(), secret.to_vec(), "text/plain; charset=utf-8".to_owned());
-            let (item, prompt): (OwnedObjectPath, OwnedObjectPath) = collection_proxy.call("CreateItem", &(properties, payload, true)).map_err(classify)?;
-            // Never call Prompt or Unlock. An item plus a prompt is an unknown
-            // effect (Failed); a prompt with no item cannot persist a token.
-            if prompt.as_str() != "/" {
-                return Err(if item.as_str() == "/" { CredentialError::Unavailable } else { CredentialError::Failed });
-            }
-            if item.as_str() == "/" { return Err(CredentialError::Failed); }
+        tauri::async_runtime::block_on(async {
+            let connection = connection().await?;
+            let service = proxy(&connection, SERVICE_PATH, SERVICE_INTERFACE).await?;
+            let path: OwnedObjectPath = service.call("ReadAlias", &("default",)).await.map_err(classify)?;
+            if path.as_str() == "/" { return Err(CredentialError::Unavailable); }
+            let collection = proxy(&connection, path.as_str(), "org.freedesktop.Secret.Collection").await?;
+            unlocked(&collection).await?;
+            session(&connection, async |session| {
+                let properties = HashMap::from([
+                    ("org.freedesktop.Secret.Item.Label", Variant::from("qt-music Astral session")),
+                    ("org.freedesktop.Secret.Item.Attributes", Variant::from(attributes(target))),
+                ]);
+                let payload: Secret = (session.clone(), Vec::new(), secret.to_vec(), "text/plain; charset=utf-8".to_owned());
+                let (item, prompt): (OwnedObjectPath, OwnedObjectPath) = collection
+                    .call("CreateItem", &(properties, payload, true)).await.map_err(classify)?;
+                // Never call Prompt or Unlock. An item plus a prompt is an unknown
+                // effect (Failed); a prompt with no item cannot persist a token.
+                if prompt.as_str() != "/" {
+                    return Err(if item.as_str() == "/" { CredentialError::Unavailable } else { CredentialError::Failed });
+                }
+                if item.as_str() == "/" { return Err(CredentialError::Failed); }
+                Ok(())
+            }).await
+        })
+    }
+
+    pub(super) fn delete(target: &str) -> Result<(), CredentialError> {
+        tauri::async_runtime::block_on(async {
+            let connection = connection().await?;
+            let Some(path) = find(&connection, target).await? else { return Ok(()); };
+            let item = proxy(&connection, path.as_str(), "org.freedesktop.Secret.Item").await?;
+            unlocked(&item).await?;
+            let prompt: OwnedObjectPath = item.call("Delete", &()).await.map_err(classify)?;
+            if prompt.as_str() != "/" { return Err(CredentialError::Unavailable); }
             Ok(())
         })
-    }
-    pub(super) fn delete(target: &str) -> Result<(), CredentialError> {
-        let connection = connection()?;
-        let Some(item) = find(&connection, target)? else { return Ok(()); };
-        let item = proxy(&connection, item.as_str(), "org.freedesktop.Secret.Item")?;
-        if item.get_property::<bool>("Locked").map_err(classify)? { return Err(CredentialError::Unavailable); }
-        let prompt: OwnedObjectPath = item.call("Delete", &()).map_err(classify)?;
-        if prompt.as_str() != "/" { return Err(CredentialError::Unavailable); }
-        Ok(())
     }
 }
 
@@ -521,11 +586,11 @@ impl SessionVault {
                 let legacy = serde_json::from_str::<serde_json::Value>(&raw).ok();
                 let token = legacy.as_ref().and_then(|value| value.get("token")).and_then(|value| value.as_str()).filter(|token| !token.is_empty());
                 let expires_at = legacy.as_ref().and_then(|value| value.get("expiresAt")).and_then(|value| value.as_i64());
-                if let (Some(token), Some(expires_at)) = (token, expires_at) {
-                    if expires_at > now.saturating_add(60_000) {
-                        let handle = self.persist_new(token, expires_at)?;
-                        return Ok(Some(RestoredSession { token: token.into(), handle }));
-                    }
+                if let (Some(token), Some(expires_at)) = (token, expires_at)
+                    && expires_at > now.saturating_add(60_000)
+                {
+                    let handle = self.persist_new(token, expires_at)?;
+                    return Ok(Some(RestoredSession { token: token.into(), handle }));
                 }
                 return Ok(None);
             }

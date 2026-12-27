@@ -1024,10 +1024,10 @@ impl AstralClient {
                 state.like_ready = false;
             }
             drop(state);
-            if let Some(vault) = &expected.vault {
-                if vault.retire(old.as_deref()).is_err() {
-                    log::warn!("旧会话凭据清理失败；数据库已解除旧引用");
-                }
+            if let Some(vault) = &expected.vault
+                && vault.retire(old.as_deref()).is_err()
+            {
+                log::warn!("旧会话凭据清理失败；数据库已解除旧引用");
             }
             // Return the view belonging to this successful ticket, even if a
             // newer login installs another session before the caller resumes.
@@ -2677,10 +2677,10 @@ impl AstralClient {
             }));
         }
         for handle in handles {
-            if let Ok((prefix, Some(latency))) = handle.await {
-                if best.as_ref().map(|(_, l)| latency < *l).unwrap_or(true) {
-                    best = Some((prefix, latency));
-                }
+            if let Ok((prefix, Some(latency))) = handle.await
+                && best.as_ref().map(|(_, l)| latency < *l).unwrap_or(true)
+            {
+                best = Some((prefix, latency));
             }
         }
         match best {

@@ -397,19 +397,19 @@ impl ListenLifecycle {
         duration_ms: u64,
         position_ms: u64,
     ) -> ListenMount {
-        if let Some(s) = self.session.as_mut() {
-            if s.track.same_identity(track) {
-                s.last_pos_ms = position_ms;
-                s.last_seen = self.clock.instant();
-                if duration_ms > 0 {
-                    s.duration_ms = duration_ms as i64;
-                }
-                return ListenMount {
-                    db: self.db.clone(),
-                    track: track.clone(),
-                    schedule: self.schedule,
-                };
+        if let Some(s) = self.session.as_mut()
+            && s.track.same_identity(track)
+        {
+            s.last_pos_ms = position_ms;
+            s.last_seen = self.clock.instant();
+            if duration_ms > 0 {
+                s.duration_ms = duration_ms as i64;
             }
+            return ListenMount {
+                db: self.db.clone(),
+                track: track.clone(),
+                schedule: self.schedule,
+            };
         }
         let started_at = self.clock.unix_seconds();
         let ctx = current_recommend_play_context();

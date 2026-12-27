@@ -173,7 +173,7 @@ fn decoded_mono_aac_preserves_pause_seek_and_explicit_speeds_after_music() {
     let mut playback = Playback::new(48_000, 2);
     playback.mount(pcm(44_100, 2, 4));
     playback.settle();
-    let decoder = rodio::Decoder::new(Cursor::new(
+    let decoder = crate::audio::decoder::Decoder::new(Cursor::new(
         include_bytes!("../../tests/fixtures/playback-speed-mono-32k.m4a").to_vec(),
     ))
     .unwrap();

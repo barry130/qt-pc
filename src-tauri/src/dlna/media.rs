@@ -550,13 +550,13 @@ fn serve(server: &Server, stream: &mut TcpStream) -> Result<(), String> {
             if !referer.is_empty() {
                 request = request.header("Referer", &referer);
             }
-            if method == "GET" {
-                if let Some(range) = range {
-                    if range.contains(',') || !range.starts_with("bytes=") {
-                        return simple(stream, 416, "Range Not Satisfiable", &[]);
-                    }
-                    request = request.header("Range", range);
+            if method == "GET"
+                && let Some(range) = range
+            {
+                if range.contains(',') || !range.starts_with("bytes=") {
+                    return simple(stream, 416, "Range Not Satisfiable", &[]);
                 }
+                request = request.header("Range", range);
             }
             let mut response = match request.send() {
                 Ok(response) => response,
@@ -686,7 +686,7 @@ pub fn mime(raw: &str, cover: bool) -> &'static str {
         "audio/mp4"
     } else if path.ends_with(".aac") {
         "audio/aac"
-    } else if path.ends_with(".ogg") {
+    } else if path.ends_with(".ogg") || path.ends_with(".oga") || path.ends_with(".opus") {
         "audio/ogg"
     } else {
         "audio/mpeg"
@@ -696,6 +696,13 @@ pub fn mime(raw: &str, cover: bool) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn ogg_audio_extensions_have_consistent_mime_types() {
+        for file in ["music.ogg", "music.oga", "music.OPUS?track=1"] {
+            assert_eq!(mime(file, false), "audio/ogg");
+        }
+    }
+
     #[test]
     fn ranges_cover_prefix_suffix_open_and_invalid() {
         assert_eq!(parse_range("bytes=0-4", 10).unwrap(), (0, 4));

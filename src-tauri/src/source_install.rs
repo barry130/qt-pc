@@ -396,15 +396,15 @@ fn validate_on_disk(dir: &Path, state: &mut SourceBundleState) {
         }
         ok
     });
-    if let Some(active) = &state.active_id {
-        if lost.contains(active) {
-            state.active_id = None;
-        }
+    if let Some(active) = &state.active_id
+        && lost.contains(active)
+    {
+        state.active_id = None;
     }
-    if let Some(active) = &state.active_meta_id {
-        if lost.contains(active) {
-            state.active_meta_id = None;
-        }
+    if let Some(active) = &state.active_meta_id
+        && lost.contains(active)
+    {
+        state.active_meta_id = None;
     }
     if !lost.is_empty() {
         log::warn!("[source-bundle] 状态校验：剔除产物缺失的包 {lost:?}");
@@ -581,18 +581,18 @@ fn validate_pack_text(dir: &Path, text: &str) -> Result<PackHeader, String> {
     // 规则与 qt-uniappx services/pack-safety.uts 逐条一致。
     let body_for_scan = crate::pack_signature::split_sign_block(text).0;
     crate::pack_safety::scan_pack_text(body_for_scan, is_official)?;
-    if let Some(old) = load_state(dir).pack(&header.id) {
-        if old.kind != header.kind {
-            return Err(format!(
-                "包 id 冲突：{} 已被{}音源包占用，请先卸载",
-                header.id,
-                if old.kind == PACK_KIND_META {
-                    "数据"
-                } else {
-                    "播放"
-                }
-            ));
-        }
+    if let Some(old) = load_state(dir).pack(&header.id)
+        && old.kind != header.kind
+    {
+        return Err(format!(
+            "包 id 冲突：{} 已被{}音源包占用，请先卸载",
+            header.id,
+            if old.kind == PACK_KIND_META {
+                "数据"
+            } else {
+                "播放"
+            }
+        ));
     }
     Ok(header)
 }
@@ -1461,11 +1461,11 @@ fn mark_pack_bad_at(dir: &Path, pack_id: &str, code: i64) {
         return;
     }
     let mut state = load_state(dir);
-    if let Some(p) = state.packs.iter_mut().find(|p| p.id == pack_id) {
-        if !p.skip_codes.contains(&code) {
-            p.skip_codes.push(code);
-            let _ = save_state(dir, &state);
-        }
+    if let Some(p) = state.packs.iter_mut().find(|p| p.id == pack_id)
+        && !p.skip_codes.contains(&code)
+    {
+        p.skip_codes.push(code);
+        let _ = save_state(dir, &state);
     }
 }
 
@@ -1860,10 +1860,10 @@ pub async fn cmd_source_pack_describe(
     let Some(pack) = state.packs.iter_mut().find(|p| p.id == pack_id) else {
         return Ok(json!({ "described": false }));
     };
-    if pack.name.trim().is_empty() {
-        if let Some(n) = name.filter(|v| !v.trim().is_empty()) {
-            pack.name = n;
-        }
+    if pack.name.trim().is_empty()
+        && let Some(n) = name.filter(|v| !v.trim().is_empty())
+    {
+        pack.name = n;
     }
     save_state(&dir, &state)?;
     Ok(json!({ "described": true }))

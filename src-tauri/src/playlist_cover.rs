@@ -95,22 +95,20 @@ pub fn replace_playlist_cover_with_copy(
         ));
     }
     let mut cleanup_warnings = Vec::new();
-    if let Some(backup) = previous.as_mut() {
-        if let Err(error) = fs::remove_file(&backup.0) {
-            if error.kind() != std::io::ErrorKind::NotFound {
-                backup.1 = true;
-                cleanup_warnings.push(cleanup_warning("旧封面备份", &backup.0, &error));
-            }
-        }
+    if let Some(backup) = previous.as_mut()
+        && let Err(error) = fs::remove_file(&backup.0)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        backup.1 = true;
+        cleanup_warnings.push(cleanup_warning("旧封面备份", &backup.0, &error));
     }
     for old_extension in COVER_EXTENSIONS {
         let old = directory.join(format!("{pid}.{old_extension}"));
-        if old != destination {
-            if let Err(error) = fs::remove_file(&old) {
-                if error.kind() != std::io::ErrorKind::NotFound {
-                    cleanup_warnings.push(cleanup_warning("旧封面", &old, &error));
-                }
-            }
+        if old != destination
+            && let Err(error) = fs::remove_file(&old)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            cleanup_warnings.push(cleanup_warning("旧封面", &old, &error));
         }
     }
     Ok(CoverReplacement {

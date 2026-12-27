@@ -53,11 +53,11 @@ where T: SizedSample + Sample, f32: FromSample<T> {
         for frame in data.chunks_exact(channels) {
             if buffer.completed >= WINDOW_COUNT { break; }
             let value = frame.iter().map(|sample| sample.to_sample::<f32>()).sum::<f32>() / channels as f32;
-            if let Some(window) = buffer.push(value) {
-                if sender.try_send(window).is_err() {
-                    capture_failed.store(true, Ordering::Release);
-                    break;
-                }
+            if let Some(window) = buffer.push(value)
+                && sender.try_send(window).is_err()
+            {
+                capture_failed.store(true, Ordering::Release);
+                break;
             }
         }
     }, move |_| { failed.store(true, Ordering::Release); }, None)

@@ -1326,7 +1326,7 @@ export async function relinkMissingFile(from: string, to: string, allowLegacy = 
 
 export async function pickLocalAudio(multiple = true, cue = false): Promise<string[]> {
   const result = await invoke<string | string[] | null>("plugin:dialog|open", {
-    options: { multiple, title: cue ? "重新定位到原 CUE 分轨文件" : multiple ? "添加本地音乐" : "重新定位到原音频文件", filters: [{ name: cue ? "CUE" : "音频", extensions: cue ? ["cue"] : ["mp3", "flac", "wav", "ogg", "oga", "m4a", "aac", "aiff", "aif", "caf", "mka", "mp1", "mp2", ...(multiple ? ["cue"] : [])] }] },
+    options: { multiple, title: cue ? "重新定位到原 CUE 分轨文件" : multiple ? "添加本地音乐" : "重新定位到原音频文件", filters: [{ name: cue ? "CUE" : "音频", extensions: cue ? ["cue"] : ["mp3", "flac", "wav", "ogg", "oga", "opus", "m4a", "aac", "aiff", "aif", "caf", "mka", "mp1", "mp2", ...(multiple ? ["cue"] : [])] }] },
   });
   return Array.isArray(result) ? result : result ? [result] : [];
 }

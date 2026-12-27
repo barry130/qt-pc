@@ -67,6 +67,23 @@ function cloudSettings() {
   store.setState({ preference: { ...api.DEFAULT_TRANSCRIBE, mode: "cloud", profileId: "crouter" } });
 }
 
+it("旧版离线翻译可继续使用，只有主动升级才下载组件", async () => {
+  cloudSettings();
+  vi.mocked(api.installLocalTranslation).mockResolvedValue(undefined);
+  const ready = { supported: true, ready: true, bytes: 123816638, problem: "", progress: null };
+  vi.mocked(api.localTranslationStatus).mockResolvedValue({ ...ready, updateAvailable: true });
+  render(<SubtitleSettings onClose={vi.fn()} />);
+  await waitFor(() => expect(api.podcastTranscriptionModels).toHaveBeenCalled());
+  fireEvent.change(screen.getByLabelText("中文翻译方式"), { target: { value: "local" } });
+  const upgrade = await screen.findByRole("button", { name: "升级离线翻译组件" });
+  expect(api.installLocalTranslation).not.toHaveBeenCalled();
+  vi.mocked(api.localTranslationStatus).mockResolvedValue({ ...ready, updateAvailable: false });
+  fireEvent.click(upgrade);
+  const installed = await screen.findByRole("button", { name: "英译中模型已就绪" });
+  expect((installed as HTMLButtonElement).disabled).toBe(true);
+  expect(api.installLocalTranslation).toHaveBeenCalledTimes(1);
+});
+
 it("可选轻量本地翻译，显式下载并展示进度，不依赖在线模型", async () => {
   cloudSettings();
   vi.mocked(api.installLocalTranslation).mockResolvedValue(undefined);

@@ -14,11 +14,30 @@ use std::{
 use tauri::{AppHandle, State};
 use tokio::io::AsyncWriteExt;
 
+const AUTO_INSTALL_SUPPORTED: bool = cfg!(all(
+    windows,
+    any(target_arch = "x86_64", target_arch = "x86", target_arch = "aarch64")
+));
+#[cfg(all(windows, target_arch = "aarch64"))]
+const ENGINE: Asset = Asset {
+    name: "whisper-bin-win-cpu-arm64.zip",
+    url: "https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-win-cpu-arm64.zip",
+    bytes: 4_379_517,
+    sha256: "4e522946827dcbc517d3cd7ee8d6cfe760e8143076924ac8513622694aa3ccfd",
+};
+#[cfg(all(windows, target_arch = "x86"))]
+const ENGINE: Asset = Asset {
+    name: "whisper-bin-Win32.zip",
+    url: "https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-Win32.zip",
+    bytes: 5_742_070,
+    sha256: "6758a64559eaf8a83e74b50040a234fb9a690c6e97190c1576216c90bbd8f7ec",
+};
+#[cfg(not(all(windows, any(target_arch = "x86", target_arch = "aarch64"))))]
 const ENGINE: Asset = Asset {
     name: "whisper-bin-x64.zip",
-    url: "https://github.com/ggml-org/whisper.cpp/releases/download/b5454/whisper-bin-x64.zip",
-    bytes: 8_928_640,
-    sha256: "6ba69e3482d7826214f90a6a9c84ca07782aec1e1d0c6a7c30c994fd5d816ccb",
+    url: "https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-x64.zip",
+    bytes: 9_168_428,
+    sha256: "ecca07b277d943e9b9f4712856a144b857271a6b333104e511e1988e80db582b",
 };
 #[derive(Clone, Copy)]
 pub(super) struct Asset {
@@ -153,7 +172,7 @@ fn progress(id: &str, phase: &str, label: &str, downloaded: u64, total: u64) {
 #[tauri::command(rename = "podcast_whisper_catalog")]
 pub fn cmd_podcast_whisper_catalog() -> DownloadCatalog {
     DownloadCatalog {
-        supported: cfg!(all(windows, target_arch = "x86_64")),
+        supported: AUTO_INSTALL_SUPPORTED,
         engine_bytes: ENGINE.bytes,
         models: MODELS
             .iter()
@@ -190,8 +209,8 @@ pub async fn cmd_podcast_whisper_install(
     state: State<'_, AppState>,
     model_id: String,
 ) -> Result<InstallProgress, String> {
-    if !cfg!(all(windows, target_arch = "x86_64")) {
-        return Err("自动安装目前支持 Windows x64；此系统请手动选择引擎与模型".into());
+    if !AUTO_INSTALL_SUPPORTED {
+        return Err("自动安装目前支持 Windows x64、x86 和 ARM64；此系统请手动选择引擎与模型".into());
     }
     let asset = MODELS
         .iter()
@@ -550,7 +569,8 @@ async fn install(
     let archive = asset_file(&stage.parent, &stage.path, ENGINE, cancel, id, "engine").await?;
     let model = asset_file(&stage.parent, &stage.path, model, cancel, id, "model").await?;
     progress(id, "install", "正在校验并安装引擎…", 0, 0);
-    let engine_dir = stage.parent.join("engine-b5454");
+    let dir_name = format!("engine-b5907-{}", std::env::consts::ARCH);
+    let engine_dir = stage.parent.join(&dir_name);
     let stop = cancel.clone();
     // The blocking worker owns staging so cancellation never deletes a directory in use.
     tokio::task::spawn_blocking(move || {
@@ -566,7 +586,7 @@ async fn install(
         let engine_dir = if engine_dir.exists() {
             stage
                 .parent
-                .join(format!("engine-b5454-{:016x}", fastrand::u64(..)))
+                .join(format!("{dir_name}-{:016x}", fastrand::u64(..)))
         } else {
             engine_dir
         };

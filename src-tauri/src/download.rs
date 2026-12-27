@@ -1047,15 +1047,15 @@ async fn save_sidecar_extras(
     save_cover: bool,
     save_lyric: bool,
 ) {
-    if save_cover {
-        if let Some(bytes) = fetch_cover_bytes(track).await {
-            write_cover_sidecar(final_path, &bytes);
-        }
+    if save_cover
+        && let Some(bytes) = fetch_cover_bytes(track).await
+    {
+        write_cover_sidecar(final_path, &bytes);
     }
-    if save_lyric {
-        if let Some((_embed_text, lrc)) = download_lyric_parts(db, track).await {
-            write_lyric_sidecar(final_path, &lrc);
-        }
+    if save_lyric
+        && let Some((_embed_text, lrc)) = download_lyric_parts(db, track).await
+    {
+        write_lyric_sidecar(final_path, &lrc);
     }
 }
 

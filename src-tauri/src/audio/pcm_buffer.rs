@@ -247,14 +247,14 @@ fn decoder_worker_loop(mut inner: Box<dyn Source + Send>, shared: Arc<BufferShar
                     break Action::Stop;
                 }
                 if let Some(req) = guard.pending_seek.take() {
-                    let gen = guard.generation;
-                    break Action::Seek(req, gen);
+                    let generation = guard.generation;
+                    break Action::Seek(req, generation);
                 }
                 if guard.format_transition {
                     if guard.ring.avail_frames == 0 {
                         if let Some((_, new_ch, new_rate)) = stashed_first {
-                            let gen = guard.generation;
-                            break Action::SwitchFormat(new_ch, new_rate, gen);
+                            let generation = guard.generation;
+                            break Action::SwitchFormat(new_ch, new_rate, generation);
                         }
                         guard.format_transition = false;
                     } else {
@@ -288,12 +288,12 @@ fn decoder_worker_loop(mut inner: Box<dyn Source + Send>, shared: Arc<BufferShar
 
         match action {
             Action::Stop => return,
-            Action::SwitchFormat(new_ch, new_rate, gen) => {
+            Action::SwitchFormat(new_ch, new_rate, generation) => {
                 let mut guard = shared.state.lock().unwrap_or_else(|e| e.into_inner());
                 if guard.stop {
                     return;
                 }
-                if guard.generation == gen && guard.ring.avail_frames == 0 {
+                if guard.generation == generation && guard.ring.avail_frames == 0 {
                     guard.channels = new_ch;
                     guard.sample_rate = new_rate;
                     let cap = ring_frames_for_rate(new_rate.get());
@@ -303,7 +303,7 @@ fn decoder_worker_loop(mut inner: Box<dyn Source + Send>, shared: Arc<BufferShar
                     shared.can_consume.notify_all();
                 }
             }
-            Action::Seek(req, gen) => {
+            Action::Seek(req, generation) => {
                 // 在锁外执行真实解码器 Seek，绝不阻塞实时线程的 try_lock。
                 stashed_first = None;
                 let seek_res = inner.try_seek(req.pos);
@@ -334,7 +334,7 @@ fn decoder_worker_loop(mut inner: Box<dyn Source + Send>, shared: Arc<BufferShar
                 if guard.stop {
                     return;
                 }
-                if guard.generation == gen {
+                if guard.generation == generation {
                     if seek_res.is_ok() {
                         if guard.channels != new_ch || guard.sample_rate != new_rate {
                             guard.channels = new_ch;
@@ -769,16 +769,16 @@ impl Source for PcmBufferSource {
 
         let deadline = std::time::Instant::now() + SEEK_WAIT_TIMEOUT;
         let (result, fmt) = loop {
-            if let Some((done_id, ref res)) = guard.completed_seek {
-                if done_id == req_id {
-                    let cloned = match res {
-                        Ok(()) => Ok(()),
-                        Err(err) => Err(err.clone()),
-                    };
-                    guard.completed_seek = None;
-                    let fmt = (guard.channels, guard.sample_rate, guard.total_duration);
-                    break (cloned, Some(fmt));
-                }
+            if let Some((done_id, ref res)) = guard.completed_seek
+                && done_id == req_id
+            {
+                let cloned = match res {
+                    Ok(()) => Ok(()),
+                    Err(err) => Err(err.clone()),
+                };
+                guard.completed_seek = None;
+                let fmt = (guard.channels, guard.sample_rate, guard.total_duration);
+                break (cloned, Some(fmt));
             }
             let now = std::time::Instant::now();
             if now >= deadline {

@@ -11,14 +11,13 @@
 //! tick 时以它为准并回写快照，避免自增累计漂移。
 
 use std::collections::{HashMap, HashSet};
-use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
-use rodio::{Decoder, Player, Source};
+use rodio::{Player, Source};
 
 // 设备枚举 / 名称查询都挂在 trait 上，必须显式引入
 use crate::db::store::{self, PlayState};
@@ -29,6 +28,7 @@ use cpal::traits::{DeviceTrait, HostTrait};
 use serde::{Deserialize, Serialize};
 use tauri::Emitter;
 
+use super::decoder::Decoder;
 use super::device_source::{DeviceSource, RealtimeAudioSource};
 use super::fx::{AudioFx, DspSource, EqParams, FadeParams, FxState};
 use super::pitch_setting::{PitchSettingPending, PitchSettingRequest};
@@ -122,9 +122,9 @@ pub enum AudioCmd {
         /// 只有取链侧这份探测结果，丢了就等于播放条永远不显示码率。
         size_bytes: Option<u64>,
         /// 加载代次：与引擎当前代次不一致说明等待期间用户又切了歌，结果丢弃
-        gen: u64,
+        load_generation: u64,
         /// gapless 预载回执（true = 这是预载的「下一首」，就绪后存进预载槽，
-        /// **不**直接挂载播放；gen 与发起时一致且开关仍开才会被接收）
+        /// **不**直接挂载播放；load_generation 与发起时一致且开关仍开才会被接收）
         preload: bool,
     },
     Play,
@@ -287,7 +287,7 @@ pub enum AudioCmd {
         /// 「等久了」不等于「这首歌坏了」。见 `ProviderError::is_stalled`。
         stalled: bool,
         /// 加载代次：过期的失败回执直接丢弃（用户早已切到别的歌）
-        gen: u64,
+        load_generation: u64,
     },
     /// 装配 / 卸载系统媒体控制（SMTC）。启动时由 lib.rs 注入。
     SetSmtc(Option<crate::smtc::SmtcHandle>),
@@ -296,12 +296,12 @@ pub enum AudioCmd {
     StalledRetry {
         track_id: String,
         /// 投递时的加载代次：不匹配说明期间用户已切歌/重载，直接丢弃
-        gen: u64,
+        load_generation: u64,
     },
     /// 恢复探测成功（`schedule_recovery_probe` 投递）：重开自动切歌并把
-    /// 当前曲重新拉起来。gen == 0 表示不校验代次（探测针对队列当前曲）。
+    /// 当前曲重新拉起来。load_generation == 0 表示不校验代次（探测针对队列当前曲）。
     Recovered {
-        gen: u64,
+        load_generation: u64,
     },
     /// 输出流/音频回调线程出事（cpal 流错误，或 panic 钩子捕获到 cpal 线程 panic）。
     ///
@@ -319,7 +319,7 @@ pub enum AudioCmd {
     ReloadDislikes,
     /// A failed speculative load must never change the current playback state.
     PreloadFailed {
-        gen: u64,
+        load_generation: u64,
     },
     Shutdown,
 }
@@ -332,7 +332,7 @@ pub struct SourceLoadRequest {
     pub track: Track,
     pub autoplay: bool,
     pub start_ms: u64,
-    pub gen: u64,
+    pub load_generation: u64,
 }
 
 impl SourceLoadRequest {
@@ -383,7 +383,7 @@ impl SourceLoadRequest {
             url_fetched_at: fetched_at,
             play_url,
             size_bytes,
-            gen: self.gen,
+            load_generation: self.load_generation,
             preload,
         }
     }
@@ -396,7 +396,7 @@ impl SourceLoadRequest {
             message,
             autoplay: self.autoplay,
             stalled,
-            gen: self.gen,
+            load_generation: self.load_generation,
         }
     }
 
@@ -405,7 +405,7 @@ impl SourceLoadRequest {
         &self,
         owner: &AudioEngine,
         path: &Path,
-    ) -> Result<Decoder<BufReader<std::fs::File>>, String> {
+    ) -> Result<Decoder, String> {
         decode_local_file(path).inspect_err(|detail| {
             let _ = owner.tx.send(self.failure_command(
                 "load",
@@ -432,7 +432,7 @@ pub struct SourceFailureInput {
     pub message: String,
     pub autoplay: bool,
     pub stalled: bool,
-    pub gen: u64,
+    pub load_generation: u64,
 }
 
 /// Raw actor recovery policy, not an authored failure result or replacement state machine.
@@ -539,13 +539,13 @@ impl AudioCommandInbox {
         let cmd = self.rx.recv_timeout(timeout)?;
         if let AudioCmd::LoadReady {
             target: Some(target),
-            gen,
+            load_generation,
             preload,
             ..
         } = &cmd
         {
             let eligible =
-                (*preload || *gen == *load_gen) && self.core.with_target(target, |_| ()).is_some();
+                (*preload || *load_generation == *load_gen) && self.core.with_target(target, |_| ()).is_some();
             if !eligible {
                 // Decoder/resource destruction occurs only after the short Gate read ends.
                 return Ok(AudioDelivery::Rejected);
@@ -576,7 +576,7 @@ impl AudioCommandInbox {
                 message,
                 autoplay,
                 stalled,
-                gen,
+                load_generation,
             } => Ok(AudioDelivery::SourceFailure(Box::new(SourceFailureInput {
                 original,
                 kind,
@@ -584,7 +584,7 @@ impl AudioCommandInbox {
                 message,
                 autoplay,
                 stalled,
-                gen,
+                load_generation,
             }))),
             AudioCmd::SourceFinished(original) => {
                 let Some((advance, port)) = self
@@ -1025,7 +1025,7 @@ impl AudioEngine {
         context: &mut SourceRecoveryContext,
         load_gen: &mut u64,
     ) -> Option<SourceFailureApplied> {
-        if input.gen != *load_gen {
+        if input.load_generation != *load_gen {
             return None;
         }
         let original = input.original.stamp().target.clone();
@@ -1059,69 +1059,69 @@ impl AudioEngine {
                 } else {
                     policy.failed_tracks.insert(input.track_id.clone());
                     let len = queue.len();
-                    if len > 1 {
-                        if let Some(current) = queue.index {
-                            let selected =
-                                (1..=len)
-                                    .map(|offset| (current + offset) % len)
-                                    .find(|index| {
-                                        queue.tracks.get(*index).is_some_and(|track| {
-                                            !policy.failed_tracks.contains(&track.id)
-                                        })
-                                    });
-                            if let Some(index) = selected {
-                                queue.commit_index(index);
-                                if let Some(track) = queue.current().cloned() {
-                                    let target = PlayTarget::new(
-                                        original.generation.checked_add(1)?,
-                                        &track,
-                                    );
-                                    state.queue_index = queue.index;
-                                    state.queue_len = queue.len();
-                                    super::playback_commit::set_loading_snapshot(
-                                        &mut state, &track, 0,
-                                    );
-                                    updates.push(state.clone());
-                                    let stamp = super::render_control::MountStamp {
-                                        target: target.clone(),
-                                        mount_nonce: self
-                                            .mount_nonce
-                                            .fetch_add(1, Ordering::Relaxed)
-                                            .wrapping_add(1),
-                                    };
-                                    let owner = SourceControlOwner {
-                                        core: self.core.clone(),
-                                        mounts: Arc::downgrade(&self.source_mounts),
-                                    };
-                                    let candidate = super::render_control::SourceSeekPort::reserved(
-                                        stamp,
-                                        self.core.gate().clone(),
-                                        owner,
-                                    );
-                                    // The same factory receives the exact candidate registered by the commit.
-                                    let request = self
-                                        .prepare_source_load(
-                                            track.clone(),
-                                            Some(target.clone()),
-                                            Some(candidate.clone()),
-                                            input.gen.wrapping_add(1),
-                                            true,
-                                            0,
-                                        )
-                                        .map(Box::new);
-                                    port = Some(candidate);
-                                    effect = SourceFailureEffect::Advance {
-                                        track: Box::new(track),
-                                        target,
-                                        request,
-                                    };
-                                }
-                            } else {
-                                state.error = Some(format!(
-                                    "队列内 {len} 首均无法播放，请检查音源或稍后重试",
-                                ));
+                    if len > 1
+                        && let Some(current) = queue.index
+                    {
+                        let selected =
+                            (1..=len)
+                                .map(|offset| (current + offset) % len)
+                                .find(|index| {
+                                    queue.tracks.get(*index).is_some_and(|track| {
+                                        !policy.failed_tracks.contains(&track.id)
+                                    })
+                                });
+                        if let Some(index) = selected {
+                            queue.commit_index(index);
+                            if let Some(track) = queue.current().cloned() {
+                                let target = PlayTarget::new(
+                                    original.generation.checked_add(1)?,
+                                    &track,
+                                );
+                                state.queue_index = queue.index;
+                                state.queue_len = queue.len();
+                                super::playback_commit::set_loading_snapshot(
+                                    &mut state, &track, 0,
+                                );
                                 updates.push(state.clone());
+                                let stamp = super::render_control::MountStamp {
+                                    target: target.clone(),
+                                    mount_nonce: self
+                                        .mount_nonce
+                                        .fetch_add(1, Ordering::Relaxed)
+                                        .wrapping_add(1),
+                                };
+                                let owner = SourceControlOwner {
+                                    core: self.core.clone(),
+                                    mounts: Arc::downgrade(&self.source_mounts),
+                                };
+                                let candidate = super::render_control::SourceSeekPort::reserved(
+                                    stamp,
+                                    self.core.gate().clone(),
+                                    owner,
+                                );
+                                // The same factory receives the exact candidate registered by the commit.
+                                let request = self
+                                    .prepare_source_load(
+                                        track.clone(),
+                                        Some(target.clone()),
+                                        Some(candidate.clone()),
+                                        input.load_generation.wrapping_add(1),
+                                        true,
+                                        0,
+                                    )
+                                    .map(Box::new);
+                                port = Some(candidate);
+                                effect = SourceFailureEffect::Advance {
+                                    track: Box::new(track),
+                                    target,
+                                    request,
+                                };
                             }
+                        } else {
+                            state.error = Some(format!(
+                                "队列内 {len} 首均无法播放，请检查音源或稍后重试",
+                            ));
+                            updates.push(state.clone());
                         }
                     }
                 }
@@ -1136,7 +1136,7 @@ impl AudioEngine {
         self.core
             .gate()
             .with_automatic(original.generation, has_next, |generation| {
-                if generation != target_generation || *load_gen != input.gen {
+                if generation != target_generation || *load_gen != input.load_generation {
                     return None;
                 }
                 // Lock order is Gate → Queue → State → Mounts. No IO or resource drops here.
@@ -1173,7 +1173,7 @@ impl AudioEngine {
                     retired = std::mem::replace(&mut mounts.reserved, registration.take());
                     std::mem::swap(&mut *current_queue, &mut queue);
                     std::mem::swap(&mut *current_state, &mut state);
-                    *load_gen = input.gen.wrapping_add(1);
+                    *load_gen = input.load_generation.wrapping_add(1);
                 } else {
                     // An error-only/retry/circuit receipt does not replace unrelated transport metadata.
                     current_state.status = PlaybackStatus::Error;
@@ -1340,7 +1340,7 @@ impl AudioEngine {
         track: Track,
         target: Option<PlayTarget>,
         original_port: Option<Arc<super::render_control::SourceSeekPort>>,
-        gen: u64,
+        load_generation: u64,
         autoplay: bool,
         start_ms: u64,
     ) -> Option<SourceLoadRequest> {
@@ -1358,7 +1358,7 @@ impl AudioEngine {
             track,
             autoplay,
             start_ms,
-            gen,
+            load_generation,
         })
     }
 
@@ -1415,11 +1415,11 @@ impl AudioEngine {
                 })
         };
         let (index, track, original_queue_track, original_queue_cursor) = candidate?;
-        p.gen = p.gen.wrapping_add(1);
-        let gen = p.gen;
+        p.load_generation = p.load_generation.wrapping_add(1);
+        let load_generation = p.load_generation;
         // Choose Random exactly once; the retained index is committed on activation.
         p.slot = Some(PreloadSlot {
-            gen,
+            load_generation,
             index,
             track: track.clone(),
             ready: None,
@@ -1444,7 +1444,7 @@ impl AudioEngine {
                 track,
                 autoplay: true,
                 start_ms: 0,
-                gen,
+                load_generation,
             },
             quality,
         })
@@ -1549,7 +1549,7 @@ impl AudioEngine {
             track: track.clone(),
             autoplay: false,
             start_ms: plan.start_ms,
-            gen: plan.load_gen,
+            load_generation: plan.load_gen,
         };
         let mut request = Some(request);
         let retired = self.core.with_target(target, |_| {
@@ -1584,7 +1584,7 @@ impl AudioEngine {
     fn take_restored_load(
         &self,
         original: &Arc<super::render_control::SourceSeekPort>,
-        gen: u64,
+        load_generation: u64,
     ) -> Option<SourceLoadRequest> {
         self.core
             .with_target(&original.stamp().target, |state| {
@@ -1595,7 +1595,7 @@ impl AudioEngine {
                         .as_ref()
                         .is_some_and(|port| Arc::ptr_eq(port, original))
                     || !mounts.restored.as_ref().is_some_and(|request| {
-                        request.gen == gen
+                        request.load_generation == load_generation
                             && request
                                 .port
                                 .as_ref()
@@ -2557,7 +2557,7 @@ impl AudioEngine {
 }
 
 struct PreloadSlot {
-    gen: u64,
+    load_generation: u64,
     index: usize,
     track: Track,
     ready: Option<PreparedTrack>,
@@ -2574,7 +2574,7 @@ struct PreloadSlot {
 /// The actor's single speculative-load state; its actual slot remains opaque.
 #[derive(Default)]
 pub struct PreloadState {
-    gen: u64,
+    load_generation: u64,
     /// 本曲内已用掉的预载失败重试次数（换曲/切歌边界归零，见 PRELOAD_RETRY_LIMIT）
     retries: u32,
     slot: Option<PreloadSlot>,
@@ -2634,10 +2634,10 @@ pub struct PreloadQuality<'a> {
 
 impl PreloadQuality<'_> {
     fn effective_for(&self, track: &Track) -> Quality {
-        if let Some((id, q)) = self.track_quality {
-            if *id == track.id {
-                return q.clone();
-            }
+        if let Some((id, q)) = self.track_quality
+            && *id == track.id
+        {
+            return q.clone();
         }
         if let Some(q) = self.source_qualities.get(track.platform.as_str()) {
             return q.clone();
@@ -2682,7 +2682,7 @@ impl PreloadRequest {
                     self.request.track.id
                 );
                 let _ = owner.tx.send(AudioCmd::PreloadFailed {
-                    gen: self.request.gen,
+                    load_generation: self.request.load_generation,
                 });
                 Err(detail)
             }
@@ -3048,42 +3048,42 @@ impl EngineInner {
         target_rate: Option<u32>,
     ) -> Result<(ActiveOutputStream, Player), String> {
         #[cfg(windows)]
-        if mode == OutputMode::Exclusive {
-            if let Some(rate) = target_rate {
-                // 独占模式要求先释放当前端点（尤其是已占用的独占流），避免同设备 AUDCLNT_E_DEVICE_IN_USE
-                self._stream = ActiveOutputStream::Idle;
-                match super::wasapi_exclusive::WasapiExclusiveStream::open(
-                    choice,
-                    rate,
-                    self.tx.clone(),
-                ) {
-                    Ok(mut exclusive) => {
-                        let (new_sink, output) = self.owner.player_channel();
-                        let realtime = RealtimeAudioSource::new(DeviceSource::new(
-                            output,
-                            exclusive.channels(),
-                            exclusive.sample_rate(),
-                        ));
-                        match exclusive.attach_source(Box::new(realtime)) {
-                            Ok(()) => {
-                                log::info!(
-                                    "[device] WASAPI 独占流已就绪：{}Hz / {}ch / {}",
-                                    exclusive.sample_rate(),
-                                    exclusive.channels(),
-                                    exclusive.sample_format().label(),
-                                );
-                                return Ok((ActiveOutputStream::Exclusive(exclusive), new_sink));
-                            }
-                            Err(err) => {
-                                log::warn!(
-                                    "[device] WASAPI 独占流绑定音频源失败（{err}），自动回退共享模式"
-                                );
-                            }
+        if mode == OutputMode::Exclusive
+            && let Some(rate) = target_rate
+        {
+            // 独占模式要求先释放当前端点（尤其是已占用的独占流），避免同设备 AUDCLNT_E_DEVICE_IN_USE
+            self._stream = ActiveOutputStream::Idle;
+            match super::wasapi_exclusive::WasapiExclusiveStream::open(
+                choice,
+                rate,
+                self.tx.clone(),
+            ) {
+                Ok(mut exclusive) => {
+                    let (new_sink, output) = self.owner.player_channel();
+                    let realtime = RealtimeAudioSource::new(DeviceSource::new(
+                        output,
+                        exclusive.channels(),
+                        exclusive.sample_rate(),
+                    ));
+                    match exclusive.attach_source(Box::new(realtime)) {
+                        Ok(()) => {
+                            log::info!(
+                                "[device] WASAPI 独占流已就绪：{}Hz / {}ch / {}",
+                                exclusive.sample_rate(),
+                                exclusive.channels(),
+                                exclusive.sample_format().label(),
+                            );
+                            return Ok((ActiveOutputStream::Exclusive(exclusive), new_sink));
+                        }
+                        Err(err) => {
+                            log::warn!(
+                                "[device] WASAPI 独占流绑定音频源失败（{err}），自动回退共享模式"
+                            );
                         }
                     }
-                    Err(err) => {
-                        log::warn!("[device] WASAPI 独占打开失败（{err}），自动回退共享模式");
-                    }
+                }
+                Err(err) => {
+                    log::warn!("[device] WASAPI 独占打开失败（{err}），自动回退共享模式");
                 }
             }
         }
@@ -3100,21 +3100,21 @@ impl EngineInner {
             Ok(stream) => stream,
             Err(err) => {
                 // 若此前已释放独占流且指定设备打开失败，尽量保底恢复默认共享流避免悬空 Idle
-                if matches!(self._stream, ActiveOutputStream::Idle) {
-                    if let Ok(fallback) = open_default_stream(self.tx.clone()) {
-                        let (fallback_sink, fallback_out) = self.owner.player_channel();
-                        fallback
-                            .mixer()
-                            .add(RealtimeAudioSource::new(DeviceSource::new(
-                                fallback_out,
-                                fallback.config().channel_count(),
-                                fallback.config().sample_rate(),
-                            )));
-                        fallback_sink.pause();
-                        self._stream = ActiveOutputStream::Shared(fallback);
-                        self.sink = fallback_sink;
-                        self.sink.set_volume(self.effective_sink_volume());
-                    }
+                if matches!(self._stream, ActiveOutputStream::Idle)
+                    && let Ok(fallback) = open_default_stream(self.tx.clone())
+                {
+                    let (fallback_sink, fallback_out) = self.owner.player_channel();
+                    fallback
+                        .mixer()
+                        .add(RealtimeAudioSource::new(DeviceSource::new(
+                            fallback_out,
+                            fallback.config().channel_count(),
+                            fallback.config().sample_rate(),
+                        )));
+                    fallback_sink.pause();
+                    self._stream = ActiveOutputStream::Shared(fallback);
+                    self.sink = fallback_sink;
+                    self.sink.set_volume(self.effective_sink_volume());
                 }
                 return Err(err);
             }
@@ -3505,18 +3505,15 @@ fn open_shared_stream(
                     })
                     .ok_or_else(|| format!("找不到输出设备：{name}"))
             };
-            if let Some(rate) = rate_nz {
-                if let Ok(device) = find_device() {
-                    if let Ok(builder) = rodio::DeviceSinkBuilder::from_device(device) {
-                        if let Ok(stream) = builder
-                            .with_sample_rate(rate)
-                            .with_error_callback(stream_error_callback(tx.clone()))
-                            .open_stream()
-                        {
-                            return Ok(stream);
-                        }
-                    }
-                }
+            if let Some(rate) = rate_nz
+                && let Ok(device) = find_device()
+                && let Ok(builder) = rodio::DeviceSinkBuilder::from_device(device)
+                && let Ok(stream) = builder
+                    .with_sample_rate(rate)
+                    .with_error_callback(stream_error_callback(tx.clone()))
+                    .open_stream()
+            {
+                return Ok(stream);
             }
             let device = find_device()?;
             rodio::DeviceSinkBuilder::from_device(device)
@@ -3526,16 +3523,14 @@ fn open_shared_stream(
                 .map_err(|e| e.to_string())
         }
         None => {
-            if let Some(rate) = rate_nz {
-                if let Ok(builder) = rodio::DeviceSinkBuilder::from_default_device() {
-                    if let Ok(stream) = builder
-                        .with_sample_rate(rate)
-                        .with_error_callback(stream_error_callback(tx.clone()))
-                        .open_stream()
-                    {
-                        return Ok(stream);
-                    }
-                }
+            if let Some(rate) = rate_nz
+                && let Ok(builder) = rodio::DeviceSinkBuilder::from_default_device()
+                && let Ok(stream) = builder
+                    .with_sample_rate(rate)
+                    .with_error_callback(stream_error_callback(tx.clone()))
+                    .open_stream()
+            {
+                return Ok(stream);
             }
             open_default_stream(tx)
         }
@@ -3644,39 +3639,36 @@ fn run_engine(deps: EngineDeps) {
 
     let mut inner = inner;
     // 恢复用户上次选择的输出设备（存 settings：audio.outputDevice，空 = 跟随默认）
-    if let Some(db) = &inner.db {
-        if let Ok(saved) =
+    if let Some(db) = &inner.db
+        && let Ok(saved) =
             db.with(|c| store::get_setting(c, crate::settings_keys::SETTING_OUTPUT_DEVICE))
-        {
-            match saved.as_deref() {
-                Some(name) if !name.is_empty() => {
-                    if let Err(e) = inner.rebuild_output(Some(name)) {
-                        log::warn!("[device] 恢复上次输出设备「{name}」失败，跟随系统默认: {e}");
-                    }
+    {
+        match saved.as_deref() {
+            Some(name) if !name.is_empty() => {
+                if let Err(e) = inner.rebuild_output(Some(name)) {
+                    log::warn!("[device] 恢复上次输出设备「{name}」失败，跟随系统默认: {e}");
                 }
-                _ => {
-                    // 记下当前默认设备名，后续插拔靠它对比
-                    inner.current_device = cpal::default_host()
-                        .default_output_device()
-                        .and_then(|d| d.description().ok().map(|desc| desc.name().to_string()))
-                        .unwrap_or_default();
-                    {
-                        let mut st = inner.state.write().unwrap_or_else(|e| e.into_inner());
-                        st.output_device = inner.current_device.clone();
-                    }
+            }
+            _ => {
+                // 记下当前默认设备名，后续插拔靠它对比
+                inner.current_device = cpal::default_host()
+                    .default_output_device()
+                    .and_then(|d| d.description().ok().map(|desc| desc.name().to_string()))
+                    .unwrap_or_default();
+                {
+                    let mut st = inner.state.write().unwrap_or_else(|e| e.into_inner());
+                    st.output_device = inner.current_device.clone();
                 }
             }
         }
     }
     // 恢复设置里的默认播放音质（settings["quality"]：128 / 320 / flac）
-    if let Some(db) = &inner.db {
-        if let Ok(saved) = db.with(|c| store::get_setting(c, crate::settings_keys::SETTING_QUALITY))
-        {
-            if let Some(q) = saved.as_deref().and_then(parse_quality) {
-                inner.default_quality = q.clone();
-                inner.mutate(|st| st.quality = q);
-            }
-        }
+    if let Some(db) = &inner.db
+        && let Ok(saved) = db.with(|c| store::get_setting(c, crate::settings_keys::SETTING_QUALITY))
+        && let Some(q) = saved.as_deref().and_then(parse_quality)
+    {
+        inner.default_quality = q.clone();
+        inner.mutate(|st| st.quality = q);
     }
     // 恢复倍速与音效设置（settings：playback.speed / fx.eq / fx.loudnorm / fx.fade）
     if let Some(db) = &inner.db {
@@ -3688,20 +3680,20 @@ fn run_engine(deps: EngineDeps) {
         if load(SETTING_GAPLESS).is_none() {
             let _ = db.with(|c| store::set_setting(c, SETTING_GAPLESS, "false"));
         }
-        if let Some(raw) = load(SETTING_OUTPUT_MODE) {
-            if let Some(mode) = OutputMode::parse(&raw) {
-                inner.output_mode = mode;
-            }
+        if let Some(raw) = load(SETTING_OUTPUT_MODE)
+            && let Some(mode) = OutputMode::parse(&raw)
+        {
+            inner.output_mode = mode;
         }
         if let Err(error) = inner.owner.restore_pitch_setting(db) {
             log::warn!("[fx] 升降调设置恢复失败，沿用原调: {error}");
         }
-        if let Some(raw) = load(SETTING_SPEED) {
-            if let Ok(v) = raw.parse::<f32>() {
-                let v = v.clamp(SPEED_MIN, SPEED_MAX);
-                inner.speed = v;
-                inner.mutate(|st| st.speed = v);
-            }
+        if let Some(raw) = load(SETTING_SPEED)
+            && let Ok(v) = raw.parse::<f32>()
+        {
+            let v = v.clamp(SPEED_MIN, SPEED_MAX);
+            inner.speed = v;
+            inner.mutate(|st| st.speed = v);
         }
         if let Some(raw) = load(SETTING_FX_EQ) {
             match serde_json::from_str::<EqParams>(&raw) {
@@ -3793,7 +3785,7 @@ fn run_engine(deps: EngineDeps) {
                     request.track,
                     request.autoplay,
                     request.start_ms,
-                    request.gen,
+                    request.load_generation,
                 );
             }
             Ok(AudioDelivery::Playback(plan)) => handle_committed_queue(&mut inner, *plan),
@@ -3853,20 +3845,20 @@ fn run_engine(deps: EngineDeps) {
 fn apply_expired_deadlines(inner: &mut EngineInner) {
     // 淡出暂停到期：Pause 命令只发起淡出（增益拉到 0），状态仍是 Playing，
     // 到点这里才真正 pause。期间用户 Play/Seek/换曲都会撤销 deadline。
-    if let Some(deadline) = inner.pause_deadline {
-        if std::time::Instant::now() >= deadline {
-            inner.pause_deadline = None;
-            inner.fx.clear_fade();
-            finish_pause(inner);
-        }
+    if let Some(deadline) = inner.pause_deadline
+        && std::time::Instant::now() >= deadline
+    {
+        inner.pause_deadline = None;
+        inner.fx.clear_fade();
+        finish_pause(inner);
     }
     // 睡眠定时到期：暂停播放并清空定时状态（播完当前歌停止的模式
     // 走 advance(auto) 里的分支，不经过这里）
-    if let Some(deadline) = inner.sleep_deadline {
-        if std::time::Instant::now() >= deadline {
-            inner.sleep_deadline = None;
-            fire_sleep_timer(inner);
-        }
+    if let Some(deadline) = inner.sleep_deadline
+        && std::time::Instant::now() >= deadline
+    {
+        inner.sleep_deadline = None;
+        fire_sleep_timer(inner);
     }
 }
 
@@ -4449,14 +4441,14 @@ fn handle_cmd(inner: &mut EngineInner, cmd: AudioCmd) -> bool {
             let _ = reply.send(QueueCommitReply::rejected());
         }
         cmd @ AudioCmd::LoadReady { preload: true, .. } => {
-            if inner.output_mode != OutputMode::Shared {
-                if let AudioCmd::LoadReady { decoder, .. } = &cmd {
-                    let next_rate = decoder.sample_rate().get();
-                    if inner._stream.sample_rate() != Some(next_rate) {
-                        invalidate_preload(inner);
-                        inner.preload.retries = PRELOAD_RETRY_LIMIT;
-                        return false;
-                    }
+            if inner.output_mode != OutputMode::Shared
+                && let AudioCmd::LoadReady { decoder, .. } = &cmd
+            {
+                let next_rate = decoder.sample_rate().get();
+                if inner._stream.sample_rate() != Some(next_rate) {
+                    invalidate_preload(inner);
+                    inner.preload.retries = PRELOAD_RETRY_LIMIT;
+                    return false;
                 }
             }
             let app = &inner.app;
@@ -4490,13 +4482,13 @@ fn handle_cmd(inner: &mut EngineInner, cmd: AudioCmd) -> bool {
             url_fetched_at,
             play_url,
             size_bytes,
-            gen,
+            load_generation,
             preload: _,
         } => {
             // 过期结果丢弃：等待取址/构建期间用户又切了歌，这条是旧歌的
-            if gen != inner.load_gen {
+            if load_generation != inner.load_gen {
                 log::debug!(
-                    "[queue] 丢弃过期的加载结果 track={} (gen={gen} != {})",
+                    "[queue] 丢弃过期的加载结果 track={} (gen={load_generation} != {})",
                     track.id,
                     inner.load_gen
                 );
@@ -4928,12 +4920,11 @@ fn handle_cmd(inner: &mut EngineInner, cmd: AudioCmd) -> bool {
             }
         }
         AudioCmd::SetOutputMode { mode } => {
-            if let Some(db) = &inner.db {
-                if let Err(e) =
+            if let Some(db) = &inner.db
+                && let Err(e) =
                     db.with(|c| store::set_setting(c, SETTING_OUTPUT_MODE, mode.as_str()))
-                {
-                    log::warn!("[db] 音频输出模式入库失败: {e}");
-                }
+            {
+                log::warn!("[db] 音频输出模式入库失败: {e}");
             }
             if inner.output_mode == mode {
                 return false;
@@ -4952,16 +4943,16 @@ fn handle_cmd(inner: &mut EngineInner, cmd: AudioCmd) -> bool {
         }
         AudioCmd::SetDefaultQuality { quality } => {
             // 默认音质（设置页）：写 settings 以便重启保持，并对当前这首立即生效
-            if let Some(db) = &inner.db {
-                if let Err(e) = db.with(|c| {
+            if let Some(db) = &inner.db
+                && let Err(e) = db.with(|c| {
                     store::set_setting(
                         c,
                         crate::settings_keys::SETTING_QUALITY,
                         &quality_key(&quality),
                     )
-                }) {
-                    log::warn!("[db] 默认音质入库失败: {e}");
-                }
+                })
+            {
+                log::warn!("[db] 默认音质入库失败: {e}");
             }
             inner.default_quality = quality;
             let current = inner
@@ -4970,11 +4961,11 @@ fn handle_cmd(inner: &mut EngineInner, cmd: AudioCmd) -> bool {
                 .unwrap_or_else(|e| e.into_inner())
                 .current()
                 .cloned();
-            if inner.track_quality.is_none() {
-                if let Some(track) = current {
-                    let (autoplay, pos) = playback_resume_point(inner);
-                    load_queue_track(inner, track, autoplay, pos);
-                }
+            if inner.track_quality.is_none()
+                && let Some(track) = current
+            {
+                let (autoplay, pos) = playback_resume_point(inner);
+                load_queue_track(inner, track, autoplay, pos);
             }
             inner.persist_state();
         }
@@ -5020,10 +5011,10 @@ fn handle_cmd(inner: &mut EngineInner, cmd: AudioCmd) -> bool {
             inner.speed = v;
             inner.sink.set_speed(if bound { 1.0 } else { v });
             // Only legacy unbound decoders still need Player-domain reanchoring.
-            if !bound && pos > 0 {
-                if let Err(e) = sink_seek_content(inner, pos) {
-                    log::warn!("[audio] legacy speed seek failed: {e}");
-                }
+            if !bound && pos > 0
+                && let Err(e) = sink_seek_content(inner, pos)
+            {
+                log::warn!("[audio] legacy speed seek failed: {e}");
             }
             // Requalify after any decoder work and after the DB mutex wait.
             if let Err(e) =
@@ -5094,12 +5085,11 @@ fn handle_cmd(inner: &mut EngineInner, cmd: AudioCmd) -> bool {
                 Some(track) => apply_replay_gain(inner, &track),
                 None => inner.fx.set_static_gain(1.0),
             }
-            if let Some(db) = &inner.db {
-                if let Err(e) =
+            if let Some(db) = &inner.db
+                && let Err(e) =
                     db.with(|c| store::set_setting(c, SETTING_FX_REPLAYGAIN, mode.as_setting()))
-                {
-                    log::warn!("[db] ReplayGain 模式入库失败: {e}");
-                }
+            {
+                log::warn!("[db] ReplayGain 模式入库失败: {e}");
             }
         }
         AudioCmd::SetSpectrum(on) => {
@@ -5126,7 +5116,7 @@ fn handle_cmd(inner: &mut EngineInner, cmd: AudioCmd) -> bool {
             // Resume speculative work on the next real track transition, after policy application.
             inner.preload.retries = PRELOAD_RETRY_LIMIT;
         }
-        AudioCmd::PreloadFailed { gen } => {
+        AudioCmd::PreloadFailed { load_generation } => {
             // 预载失败立刻作废槽位并记一次重试：下一圈预热会重新选目标
             // （随机模式重新掷骰），不必再死等到曲末才由 advance() 现场取链。
             // 次数上限见 PRELOAD_RETRY_LIMIT —— 连续失败时不再反复拉流。
@@ -5134,10 +5124,10 @@ fn handle_cmd(inner: &mut EngineInner, cmd: AudioCmd) -> bool {
                 .preload
                 .slot
                 .as_ref()
-                .is_some_and(|slot| slot.gen == gen)
+                .is_some_and(|slot| slot.load_generation == load_generation)
             {
                 inner.preload.slot = None;
-                inner.preload.gen = inner.preload.gen.wrapping_add(1);
+                inner.preload.load_generation = inner.preload.load_generation.wrapping_add(1);
                 inner.preload.retries = inner.preload.retries.saturating_add(1);
                 log::debug!(
                     "[gapless] 预热失败，换目标重试（{}/{}）",
@@ -5163,16 +5153,16 @@ fn handle_cmd(inner: &mut EngineInner, cmd: AudioCmd) -> bool {
         }
         AudioCmd::SetCacheLimit(mb) => {
             inner.cache_limit_mb = mb;
-            if let Some(db) = &inner.db {
-                if let Err(e) = db.with(|c| {
+            if let Some(db) = &inner.db
+                && let Err(e) = db.with(|c| {
                     store::set_setting(
                         c,
                         crate::cache::SETTING_AUDIO_CACHE_LIMIT_MB,
                         &mb.to_string(),
                     )
-                }) {
-                    log::warn!("[db] 播放缓存上限入库失败: {e}");
-                }
+                })
+            {
+                log::warn!("[db] 播放缓存上限入库失败: {e}");
             }
             // 调低上限立即生效：后台修剪到新上限以内
             spawn_cache_prune(inner);
@@ -5196,9 +5186,9 @@ fn handle_cmd(inner: &mut EngineInner, cmd: AudioCmd) -> bool {
             message,
             autoplay,
             stalled,
-            gen,
+            load_generation,
         } => {
-            if gen != inner.load_gen {
+            if load_generation != inner.load_gen {
                 // 过期的失败回执：用户已切到别的歌，不能把当前状态置错
                 log::debug!("[queue] 丢弃过期的失败回执 track={track_id}");
             } else {
@@ -5237,8 +5227,8 @@ fn handle_cmd(inner: &mut EngineInner, cmd: AudioCmd) -> bool {
                 }
             }
         }
-        AudioCmd::StalledRetry { track_id, gen } => {
-            if gen != inner.load_gen {
+        AudioCmd::StalledRetry { track_id, load_generation } => {
+            if load_generation != inner.load_gen {
                 log::debug!("[queue] 丢弃过期的弱网重试 track={track_id}");
             } else {
                 // 只在仍是当前曲时才重试（用户在延迟期间手动切了别的歌就不动）
@@ -5266,8 +5256,8 @@ fn handle_cmd(inner: &mut EngineInner, cmd: AudioCmd) -> bool {
                 }
             }
         }
-        AudioCmd::Recovered { gen } => {
-            if gen != 0 && gen != inner.load_gen {
+        AudioCmd::Recovered { load_generation } => {
+            if load_generation != 0 && load_generation != inner.load_gen {
                 log::debug!("[queue] 丢弃过期的恢复探测回执");
             } else {
                 // 网络/音源已恢复：重开自动切歌并把当前曲重新拉起来。
@@ -5412,7 +5402,7 @@ fn load_queue_track_for_generation(
     track: Track,
     autoplay: bool,
     start_ms: u64,
-    gen: u64,
+    load_generation: u64,
 ) {
     let start_ms = inner.owner.release_restored_position().unwrap_or(start_ms);
     invalidate_preload(inner);
@@ -5427,7 +5417,7 @@ fn load_queue_track_for_generation(
         st.quality = quality;
         super::playback_commit::set_loading_snapshot(st, &track, start_ms);
     });
-    spawn_resolve_and_load(inner, track, autoplay, start_ms, gen);
+    spawn_resolve_and_load(inner, track, autoplay, start_ms, load_generation);
 }
 
 /// 按播放模式切到下一首。`auto` = 自然播完触发。
@@ -5474,15 +5464,15 @@ fn advance(inner: &mut EngineInner, auto: bool) {
     // 切歌即这次收听的结束：先按真实收听结算（auto = 自然播完，算一次完播）。
     // 放在最前面，睡眠定时「播完停止」那条提前 return 的路径才不会被漏掉。
     inner.settle_listen(auto, true);
-    if auto {
-        if let Some(original) = &inner.current_mount {
-            if !inner.eof_queued {
-                inner.eof_queued = true;
-                inner.owner.source_finished(original.clone());
-            }
-            // Retain the original even on rejection: never fall back on a later tick.
-            return;
+    if auto
+        && let Some(original) = &inner.current_mount
+    {
+        if !inner.eof_queued {
+            inner.eof_queued = true;
+            inner.owner.source_finished(original.clone());
         }
+        // Retain the original even on rejection: never fall back on a later tick.
+        return;
     }
     // 睡眠定时「播完当前曲目后停止」：只在自然播完时消费，手动切歌不受影响
     if auto && inner.sleep_after_track {
@@ -5691,13 +5681,13 @@ fn schedule_stalled_retry(inner: &mut EngineInner, track_id: &str) {
     );
 
     // 重试要走引擎命令通道（load_queue_track 需要 &mut EngineInner），
-    // 且必须带代次：延迟期间用户可能已切歌/暂停，到时由 gen 不匹配丢弃。
+    // 且必须带代次：延迟期间用户可能已切歌/暂停，到时由 load_generation 不匹配丢弃。
     let tx = inner.tx.clone();
     let id = track_id.to_string();
-    let gen = inner.load_gen;
+    let load_generation = inner.load_gen;
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
-        let _ = tx.send(AudioCmd::StalledRetry { track_id: id, gen });
+        let _ = tx.send(AudioCmd::StalledRetry { track_id: id, load_generation });
     });
 }
 
@@ -5741,7 +5731,7 @@ fn schedule_recovery_probe(inner: &EngineInner) {
             // 探测：真取一次链。成功说明网络与音源都回来了。
             let probe = crate::resolve_play_url_script(&app, &cache, &track, quality.clone()).await;
             if probe.is_ok() {
-                let _ = tx.send(AudioCmd::Recovered { gen: 0 });
+                let _ = tx.send(AudioCmd::Recovered { load_generation: 0 });
                 log::debug!("[queue] 第{attempt}次恢复探测成功，重开自动切歌");
                 return;
             }
@@ -5752,10 +5742,25 @@ fn schedule_recovery_probe(inner: &EngineInner) {
 }
 
 /// 发系统通知（Windows toast 等）。自动切歌熔断发生在后台，应用内错误条看不到。
-/// 未安装/未初始化通知插件时 show() 返回 Err，静默忽略即可。
+#[cfg(not(target_os = "linux"))]
 fn notify_failure(app: &tauri::AppHandle, body: &str) {
     use tauri_plugin_notification::NotificationExt;
     let _ = app.notification().builder().title("轻听").body(body).show();
+}
+
+#[cfg(target_os = "linux")]
+fn notify_failure(_app: &tauri::AppHandle, body: &str) {
+    // 通知服务可能未启动。等待桌面回复的过程放在音频线程之外。
+    let body = body.to_owned();
+    tauri::async_runtime::spawn(async move {
+        let _ = notify_rust::Notification::new()
+            .appname("轻听")
+            .summary("轻听")
+            .body(&body)
+            .auto_icon()
+            .show_async()
+            .await;
+    });
 }
 
 /// 播放失败后的恢复策略：仍处于「应当继续播放」的语义（自动切歌 / 在播时换曲）
@@ -5788,11 +5793,11 @@ fn skip_if_recoverable(inner: &mut EngineInner, track_id: &str, autoplay: bool) 
             .tracks
             .get(i)
             .map(|t| t.id.clone());
-        if let Some(id) = id {
-            if !inner.failed_tracks.contains(&id) {
-                target = Some(i);
-                break;
-            }
+        if let Some(id) = id
+            && !inner.failed_tracks.contains(&id)
+        {
+            target = Some(i);
+            break;
         }
     }
 
@@ -5972,13 +5977,13 @@ fn spawn_resolve_and_load(
     track: Track,
     autoplay: bool,
     start_ms: u64,
-    gen: u64,
+    load_generation: u64,
 ) {
     let Some(request) = inner.owner.prepare_source_load(
         track,
         inner.play_target.clone(),
         inner.play_mount.take(),
-        gen,
+        load_generation,
         autoplay,
         start_ms,
     ) else {
@@ -5989,7 +5994,7 @@ fn spawn_resolve_and_load(
 
 fn spawn_prepared_source_load(inner: &mut EngineInner, request: SourceLoadRequest) {
     if let Some(remote) = &mut inner.remote {
-        remote.connection.begin_load(request.gen, request.autoplay);
+        remote.connection.begin_load(request.load_generation, request.autoplay);
         remote.invalidate_playback_sample();
         remote.loaded = false;
         if let Some(request) = remote.pending_seek.take() {
@@ -6020,7 +6025,7 @@ fn spawn_prepared_source_load(inner: &mut EngineInner, request: SourceLoadReques
         track: request.track,
         autoplay: request.autoplay,
         start_ms: request.start_ms,
-        gen: request.gen,
+        load_generation: request.load_generation,
         preload: false,
         remote: inner
             .remote
@@ -6043,7 +6048,7 @@ struct LoadJob {
     track: Track,
     autoplay: bool,
     start_ms: u64,
-    gen: u64,
+    load_generation: u64,
     preload: bool,
     remote: Option<crate::dlna::Connection>,
 }
@@ -6064,19 +6069,19 @@ impl LoadJob {
         };
         let session_id = connection.id;
         let track = self.track.clone();
-        let gen = self.gen;
+        let load_generation = self.load_generation;
         let start_ms = self.start_ms;
         let retryable =
             matches!(&source, PlaySource::Online { .. }) && !self.track.platform.is_podcast();
         let first_connection = connection.clone();
         let mut result = tauri::async_runtime::spawn_blocking(move || {
-            first_connection.load(gen, source, &track, start_ms)
+            first_connection.load(load_generation, source, &track, start_ms)
         })
         .await
         .map_err(|error| error.to_string())
         .and_then(|result| result);
         if retryable
-            && connection.matches(session_id, gen)
+            && connection.matches(session_id, load_generation)
             && result
                 .as_ref()
                 .is_err_and(|error| error.starts_with("媒体地址不可读取"))
@@ -6102,7 +6107,7 @@ impl LoadJob {
                     };
                     let track = self.track.clone();
                     result = tauri::async_runtime::spawn_blocking(move || {
-                        connection.load(gen, source, &track, start_ms)
+                        connection.load(load_generation, source, &track, start_ms)
                     })
                     .await
                     .map_err(|error| error.to_string())
@@ -6117,7 +6122,7 @@ impl LoadJob {
             track: self.track,
             autoplay: self.autoplay,
             start_ms: self.start_ms,
-            gen: self.gen,
+            load_generation: self.load_generation,
         };
         let _ = self
             .tx
@@ -6166,60 +6171,60 @@ impl LoadJob {
                 return;
             }
             log::warn!("[queue] 本地文件不存在，尝试替身链: {path}");
-            if let Some(db) = self.history_db.clone() {
-                if !self.preload {
-                    match crate::local_first::find_local_substitute(&self.app, &db, &self.track)
-                        .await
-                    {
-                        Some(crate::local_first::Substitute::Local { track, kind }) => {
-                            log::info!(
-                                "[queue] 替身链命中（{kind}）：{} -> {}",
-                                self.track.id,
-                                track.id
-                            );
-                            // 只换本次播放，不改收藏（用户定案 2026-10-28）。
-                            let file = track.id.clone();
-                            self.build_and_dispatch(PlaySource::Local { path: file }, true, None)
-                                .await;
-                            return;
-                        }
-                        Some(crate::local_first::Substitute::Online { track }) => {
-                            log::info!(
-                                "[queue] 替身链命中在线替身：{} -> {}:{}",
-                                self.track.title,
-                                track.platform.as_str(),
-                                track.id
-                            );
-                            // 在线替身按一次新的 LoadJob 走完整在线链
-                            //（取链→构建→回发，失败提示也复用）；gen/tx 对引擎
-                            // 侧就是同一次换歌，行为与原曲目在线播完全一致。
-                            // 必须经 spawn_load_job 间接递归：run() 里直接
-                            // spawn(job.run()) 是异步自递归，匿名 future 类型
-                            // 无限自嵌，rustc 证不出 Send（E0283）；经同步
-                            // 函数转一道后，Send 检查脱离生成器作用域，
-                            // 环被断开。
-                            let job = LoadJob {
-                                app: self.app.clone(),
-                                tx: self.tx.clone(),
-                                cache: Arc::clone(&self.cache),
-                                cache_dir: self.cache_dir.clone(),
-                                history_db: self.history_db.clone(),
-                                quality: self.quality.clone(),
-                                target: self.target.clone(),
-                                port: self.port.clone(),
-                                track,
-                                autoplay: self.autoplay,
-                                start_ms: 0,
-                                gen: self.gen,
-                                preload: self.preload,
-                                remote: self.remote.clone(),
-                            };
-                            spawn_load_job(job);
-                            return;
-                        }
-                        None => {
-                            log::info!("[queue] 替身链无替身，按本地文件缺失失败: {path}");
-                        }
+            if let Some(db) = self.history_db.clone()
+                && !self.preload
+            {
+                match crate::local_first::find_local_substitute(&self.app, &db, &self.track)
+                    .await
+                {
+                    Some(crate::local_first::Substitute::Local { track, kind }) => {
+                        log::info!(
+                            "[queue] 替身链命中（{kind}）：{} -> {}",
+                            self.track.id,
+                            track.id
+                        );
+                        // 只换本次播放，不改收藏（用户定案 2026-10-28）。
+                        let file = track.id.clone();
+                        self.build_and_dispatch(PlaySource::Local { path: file }, true, None)
+                            .await;
+                        return;
+                    }
+                    Some(crate::local_first::Substitute::Online { track }) => {
+                        log::info!(
+                            "[queue] 替身链命中在线替身：{} -> {}:{}",
+                            self.track.title,
+                            track.platform.as_str(),
+                            track.id
+                        );
+                        // 在线替身按一次新的 LoadJob 走完整在线链
+                        //（取链→构建→回发，失败提示也复用）；load_generation/tx 对引擎
+                        // 侧就是同一次换歌，行为与原曲目在线播完全一致。
+                        // 必须经 spawn_load_job 间接递归：run() 里直接
+                        // spawn(job.run()) 是异步自递归，匿名 future 类型
+                        // 无限自嵌，rustc 证不出 Send（E0283）；经同步
+                        // 函数转一道后，Send 检查脱离生成器作用域，
+                        // 环被断开。
+                        let job = LoadJob {
+                            app: self.app.clone(),
+                            tx: self.tx.clone(),
+                            cache: Arc::clone(&self.cache),
+                            cache_dir: self.cache_dir.clone(),
+                            history_db: self.history_db.clone(),
+                            quality: self.quality.clone(),
+                            target: self.target.clone(),
+                            port: self.port.clone(),
+                            track,
+                            autoplay: self.autoplay,
+                            start_ms: 0,
+                            load_generation: self.load_generation,
+                            preload: self.preload,
+                            remote: self.remote.clone(),
+                        };
+                        spawn_load_job(job);
+                        return;
+                    }
+                    None => {
+                        log::info!("[queue] 替身链无替身，按本地文件缺失失败: {path}");
                     }
                 }
             }
@@ -6234,18 +6239,18 @@ impl LoadJob {
         // 总开关 `play.localFirst=false` 时整段跳过（find_online_local_file
         // 内部查库）：用户要在线高音质时不能被本地文件截和（连老的
         // 「已下载文件离线播」一起关）。
-        if let Some(db) = self.history_db.clone() {
-            if let Some(hit) = crate::local_first::find_online_local_file(&db, &self.track).await {
-                log::debug!(
-                    "[queue] 本地优先解析链命中（{}）：{} -> {}",
-                    hit.kind,
-                    self.track.id,
-                    hit.path
-                );
-                self.build_and_dispatch(PlaySource::Local { path: hit.path }, true, None)
-                    .await;
-                return;
-            }
+        if let Some(db) = self.history_db.clone()
+            && let Some(hit) = crate::local_first::find_online_local_file(&db, &self.track).await
+        {
+            log::debug!(
+                "[queue] 本地优先解析链命中（{}）：{} -> {}",
+                hit.kind,
+                self.track.id,
+                hit.path
+            );
+            self.build_and_dispatch(PlaySource::Local { path: hit.path }, true, None)
+                .await;
+            return;
         }
 
         // 取链（脚本线路）：缓存命中直接用（前端切歌时预解析回填）；未命中经
@@ -6430,7 +6435,7 @@ impl LoadJob {
         }
     }
 
-    /// 回发构建好的解码器。gen 与引擎当前代次不一致时引擎侧丢弃。
+    /// 回发构建好的解码器。load_generation 与引擎当前代次不一致时引擎侧丢弃。
     fn dispatch_ready(
         self,
         built: BuiltDecoder,
@@ -6445,7 +6450,7 @@ impl LoadJob {
             track: self.track,
             autoplay: self.autoplay,
             start_ms: self.start_ms,
-            gen: self.gen,
+            load_generation: self.load_generation,
         };
         let _ = self.tx.send(request.ready_command(
             self.preload,
@@ -6481,7 +6486,7 @@ impl LoadJob {
                 track: self.track,
                 autoplay: self.autoplay,
                 start_ms: self.start_ms,
-                gen: self.gen,
+                load_generation: self.load_generation,
             };
             let _ = self
                 .tx
@@ -6497,7 +6502,7 @@ impl LoadJob {
                 "[gapless] speculative load failed for {}: {message}",
                 self.track.id
             );
-            let _ = self.tx.send(AudioCmd::PreloadFailed { gen: self.gen });
+            let _ = self.tx.send(AudioCmd::PreloadFailed { load_generation: self.load_generation });
             return;
         }
         // Original source receipts publish only after the actor's shared admission.
@@ -6519,7 +6524,7 @@ impl LoadJob {
             track: self.track.clone(),
             autoplay: self.autoplay,
             start_ms: self.start_ms,
-            gen: self.gen,
+            load_generation: self.load_generation,
         };
         let _ = self
             .tx
@@ -6541,10 +6546,10 @@ fn spawn_cache_prune(inner: &EngineInner) {
     }
     {
         let mut last = LAST_PRUNE.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(t) = *last {
-            if t.elapsed() < std::time::Duration::from_millis(PRUNE_MIN_INTERVAL_MS) {
-                return;
-            }
+        if let Some(t) = *last
+            && t.elapsed() < std::time::Duration::from_millis(PRUNE_MIN_INTERVAL_MS)
+        {
+            return;
         }
         *last = Some(std::time::Instant::now());
     }
@@ -6580,17 +6585,17 @@ fn invalidate_preload(inner: &mut EngineInner) {
         .as_ref()
         .and_then(|slot| slot.ready.as_ref())
         .map(|ready| Arc::clone(&ready.progress));
-    if let Some(progress) = progress {
-        if !progress.cancel_pending() {
-            sync_gapless_transition(inner);
-        }
+    if let Some(progress) = progress
+        && !progress.cancel_pending()
+    {
+        sync_gapless_transition(inner);
     }
     let retired = inner.preload.slot.take();
     if let Some(ready) = retired.as_ref().and_then(|slot| slot.ready.as_ref()) {
         ready.binding.cancel();
     }
     drop(retired);
-    inner.preload.gen = inner.preload.gen.wrapping_add(1);
+    inner.preload.load_generation = inner.preload.load_generation.wrapping_add(1);
 }
 
 /// 同一首曲目内预载失败的容忍次数：失败即作废槽位换目标重试（见
@@ -6686,7 +6691,7 @@ fn maybe_preload(inner: &mut EngineInner) {
         track: request.track,
         autoplay: request.autoplay,
         start_ms: request.start_ms,
-        gen: request.gen,
+        load_generation: request.load_generation,
         preload: true,
         remote: None,
     };
@@ -6744,7 +6749,7 @@ impl AudioEngine {
                     let state = self.state.write().unwrap_or_else(|e| e.into_inner());
                     let mut mounts = self.source_mounts.lock().unwrap_or_else(|e| e.into_inner());
                     let candidate = pending.as_ref().expect("one original started preload");
-                    if preload.gen != candidate.slot.gen
+                    if preload.load_generation != candidate.slot.load_generation
                         || preload.slot.is_some()
                         || *load_gen != original_load_gen
                         || !current_progress
@@ -6870,7 +6875,7 @@ impl AudioEngine {
             url_fetched_at,
             play_url,
             size_bytes,
-            gen,
+            load_generation,
         ) = match cmd {
             AudioCmd::LoadReady {
                 track,
@@ -6881,7 +6886,7 @@ impl AudioEngine {
                 url_fetched_at,
                 play_url,
                 size_bytes,
-                gen,
+                load_generation,
                 preload: true,
                 ..
             } => (
@@ -6893,7 +6898,7 @@ impl AudioEngine {
                 url_fetched_at,
                 play_url,
                 size_bytes,
-                gen,
+                load_generation,
             ),
             cmd => return Err(Box::new(cmd)),
         };
@@ -6903,7 +6908,7 @@ impl AudioEngine {
         let Some(slot) = preload.slot.as_ref() else {
             return Ok(false);
         };
-        if slot.gen != gen
+        if slot.load_generation != load_generation
             || slot.track.id != track.id
             || slot.track.platform != track.platform
             || slot.ready.is_some()
@@ -7474,15 +7479,11 @@ struct BuiltDecoder {
     physical_duration_ms: u64,
 }
 
-/// 构建 Decoder：在线走 HttpRangeReader（磁盘缓冲 + Range 下载线程），
 /// 播放总时长（毫秒）：以解码器为准 —— 它才是真正在播的那条流。
 /// 解码器拿不到时长（流式 / 缺头部信息）时才回落到曲目元数据；
 /// 元数据单位在部分平台不可靠（酷狗曾出现毫秒被当秒用 → 时长暴涨成几十小时），
 /// 超过 6 小时的一律当脏数据丢弃：宁可显示 0（进度条按未知处理）也不让时长爆表。
-fn resolve_duration_ms<R: std::io::Read + std::io::Seek>(
-    decoder: &Decoder<R>,
-    track: &Track,
-) -> u64 {
+fn resolve_duration_ms(decoder: &Decoder, track: &Track) -> u64 {
     let decoded = decoder
         .total_duration()
         .map(|d| d.as_millis() as u64)
@@ -7531,10 +7532,10 @@ fn measured_bitrate_kbps(size_bytes: Option<u64>, duration_ms: u64) -> Option<u3
 }
 
 /// The production local decoder branch, without constructing HTTP or device state.
-pub fn decode_local_file(path: &Path) -> Result<Decoder<BufReader<std::fs::File>>, String> {
+pub fn decode_local_file(path: &Path) -> Result<Decoder, String> {
     let file = std::fs::File::open(path).map_err(|e| format!("打开本地文件失败: {e}"))?;
     // File length remains available to the actual decoder and FLAC seeking.
-    Decoder::try_from(file).map_err(|e| format!("解码失败: {e}"))
+    Decoder::new(file).map_err(|e| format!("解码失败: {e}"))
 }
 
 fn build_local_decoder(path: &Path, track: &Track) -> Result<BuiltDecoder, String> {
@@ -7545,7 +7546,7 @@ fn build_local_decoder(path: &Path, track: &Track) -> Result<BuiltDecoder, Strin
 
 /// 本地直接 File::open。返回 (boxed source, range_shared, duration_ms)。
 /// 只允许在 blocking 线程池里调用 —— HTTP open 最多阻塞一个请求超时，
-/// Decoder::build 探针首包最多再阻塞 FIRST_PACKET_TIMEOUT(8s)。
+/// Decoder 探针首包最多再阻塞 FIRST_PACKET_TIMEOUT(8s)。
 fn build_decoder(
     source: &PlaySource,
     http: &reqwest::blocking::Client,
@@ -7559,15 +7560,7 @@ fn build_decoder(
             let (reader, shared) = range_reader::open(url, referer, http, cache_dir, move |stream| {
                 let _ = sender.send(AudioCmd::StreamCacheComplete(stream));
             }).map_err(|error| error.to_string())?;
-            // 总字节数（Content-Length）是 symphonia FLAC 二分定位的必要输入：
-            // 缺了它 demuxer 会直接判 Unseekable。注意 with_byte_len 同时置 seekable=true；
-            // 服务端没给长度时保持默认不可 seek（前向仍可线性扫描，回退才会失败）。
-            let builder = Decoder::builder().with_data(BufReader::new(reader));
-            let builder = match shared.total_len() {
-                Some(len) => builder.with_byte_len(len),
-                None => builder,
-            };
-            let decoder = builder.build().map_err(|e| format!("解码失败: {e}"))?;
+            let decoder = Decoder::online(reader).map_err(|e| format!("解码失败: {e}"))?;
             let duration = resolve_duration_ms(&decoder, track);
             track_interval(
                 maybe_downmix(Box::new(decoder)),
@@ -7627,10 +7620,10 @@ fn track_interval(
 /// 250ms 节流 tick：position-changed { positionMs, durationMs, bufferedMs, monotonicMs }（§7.11）
 fn emit_position_tick(inner: &mut EngineInner) {
     let now = std::time::Instant::now();
-    if let Some(t) = inner.tick_anchor {
-        if now.duration_since(t) < Duration::from_millis(250) {
-            return;
-        }
+    if let Some(t) = inner.tick_anchor
+        && now.duration_since(t) < Duration::from_millis(250)
+    {
+        return;
     }
 
     // rodio 的真实播放位置（暂停时冻结）。它走「真实时间」口径（见
@@ -8008,7 +8001,7 @@ mod device_action_tests {
 
 #[cfg(test)]
 mod command_channel_tests {
-    use super::{AudioDelivery, AudioEngine};
+    use super::{AudioDelivery, AudioEngine, Decoder};
     use crate::provider::types::{SourceId, Track};
     use std::time::Duration;
 
@@ -8195,7 +8188,7 @@ mod command_channel_tests {
         assert!(request_c.request.autoplay && request_c.request.start_ms == 0);
         assert_eq!(request_c.quality, Quality::new("flac"));
         let selected_quality = request_c.quality.clone();
-        let preload_gen = request_c.request.gen;
+        let preload_gen = request_c.request.load_generation;
         assert!(Arc::ptr_eq(preload.original_mount().unwrap(), &port_a));
         assert_eq!(preload.original_stamp(), Some(&original_stamp));
         assert_eq!(preload.original_load_gen(), Some(original_load_gen));
@@ -8226,7 +8219,7 @@ mod command_channel_tests {
                 url_fetched_at,
                 play_url,
                 size_bytes,
-                gen,
+                load_generation,
                 preload: true,
                 ..
             } => {
@@ -8240,7 +8233,7 @@ mod command_channel_tests {
                 assert!(start_at.is_none() && *autoplay && *is_local);
                 assert!(url_fetched_at.is_none() && play_url.is_none());
                 assert_eq!(*size_bytes, Some(wav.len() as u64));
-                assert_eq!(*gen, preload_gen);
+                assert_eq!(*load_generation, preload_gen);
             }
             _ => panic!("dispatch_local must produce the actual preload:true LoadReady receipt"),
         }
@@ -8580,7 +8573,7 @@ mod command_channel_tests {
         let z = z_reply.try_recv().unwrap().target.unwrap();
         let port_z = z_plan.port.clone().unwrap();
         let wav = include_bytes!("../../tests/fixtures/self-authored-silence.wav");
-        let decoder = rodio::Decoder::new(Cursor::new(wav.to_vec())).unwrap();
+        let decoder = Decoder::new(Cursor::new(wav.to_vec())).unwrap();
         player.append(engine.bind_source(
             port_z.clone(),
             Box::new(decoder),
@@ -8664,7 +8657,7 @@ mod command_channel_tests {
             (
                 input.kind,
                 input.track_id.as_str(),
-                input.gen,
+                input.load_generation,
                 input.autoplay,
                 input.stalled
             ),
@@ -8717,7 +8710,7 @@ mod command_channel_tests {
             &engine.current_source_mount().unwrap(),
             &port_z
         ));
-        let decoder = rodio::Decoder::new(Cursor::new(wav.to_vec())).unwrap();
+        let decoder = Decoder::new(Cursor::new(wav.to_vec())).unwrap();
         player.append(engine.bind_source(
             port_c.clone(),
             Box::new(decoder),
@@ -8813,7 +8806,7 @@ mod command_channel_tests {
             panic!("consume the actual original failure packet while B is still pending");
         };
         assert!(Arc::ptr_eq(&input.original, &port_a));
-        assert_eq!(input.gen, before_gen);
+        assert_eq!(input.load_generation, before_gen);
         assert!(engine
             .apply_source_failure(*input, &mut recovery, &mut load_gen)
             .is_none());
@@ -8921,7 +8914,7 @@ mod command_channel_tests {
             panic!("receive the same A failure after original B begins");
         };
         assert!(Arc::ptr_eq(&input.original, &port_a));
-        assert_eq!(input.gen, before_gen);
+        assert_eq!(input.load_generation, before_gen);
         assert!(engine
             .apply_source_failure(*input, &mut recovery, &mut load_gen)
             .is_none());
@@ -9019,7 +9012,7 @@ mod command_channel_tests {
         );
         assert!(!Arc::ptr_eq(&replacement, &old_port));
         let wav = include_bytes!("../../tests/fixtures/self-authored-silence.wav");
-        let decoder = rodio::Decoder::new(Cursor::new(wav.to_vec())).unwrap();
+        let decoder = Decoder::new(Cursor::new(wav.to_vec())).unwrap();
         player.append(engine.bind_source(
             replacement.clone(),
             Box::new(decoder),
@@ -9060,7 +9053,7 @@ mod command_channel_tests {
         };
         assert!(Arc::ptr_eq(&input.original, &old_port));
         assert_eq!(
-            input.gen, before_gen,
+            input.load_generation, before_gen,
             "a loading-generation mismatch must not conceal physical ABA"
         );
         assert!(engine
@@ -9129,7 +9122,7 @@ mod command_channel_tests {
         let a = reply.try_recv().unwrap().target.unwrap();
         let port_a = plan.port.clone().unwrap();
         let wav = include_bytes!("../../tests/fixtures/self-authored-silence.wav");
-        let decoder = rodio::Decoder::new(Cursor::new(wav.to_vec())).unwrap();
+        let decoder = Decoder::new(Cursor::new(wav.to_vec())).unwrap();
         player.append(engine.bind_source(
             port_a.clone(),
             Box::new(decoder),
@@ -9205,7 +9198,7 @@ mod command_channel_tests {
         let port_b = request.port.clone().unwrap();
         assert_ne!(port_b.stamp().mount_nonce, port_a.stamp().mount_nonce);
         assert_eq!(port_b.stamp().target, advance.target);
-        let decoder = rodio::Decoder::new(Cursor::new(wav.to_vec())).unwrap();
+        let decoder = Decoder::new(Cursor::new(wav.to_vec())).unwrap();
         player.append(engine.bind_source(
             port_b.clone(),
             Box::new(decoder),
@@ -9262,7 +9255,7 @@ mod command_channel_tests {
         let a = reply.try_recv().unwrap().target.unwrap();
         let port_a = plan.port.clone().unwrap();
         let wav = include_bytes!("../../tests/fixtures/self-authored-silence.wav");
-        let decoder = rodio::Decoder::new(Cursor::new(wav.to_vec())).unwrap();
+        let decoder = Decoder::new(Cursor::new(wav.to_vec())).unwrap();
         player.append(engine.bind_source(
             port_a.clone(),
             Box::new(decoder),
@@ -9337,7 +9330,7 @@ mod command_channel_tests {
         let port_b = request.port.clone().unwrap();
         assert_ne!(port_b.stamp().mount_nonce, port_a.stamp().mount_nonce);
         assert_eq!(port_b.stamp().target, advance.target);
-        let decoder = rodio::Decoder::new(Cursor::new(wav.to_vec())).unwrap();
+        let decoder = Decoder::new(Cursor::new(wav.to_vec())).unwrap();
         player.append(engine.bind_source(
             port_b.clone(),
             Box::new(decoder),
@@ -9388,7 +9381,7 @@ mod command_channel_tests {
             .clone()
             .expect("A's actual reserved physical incarnation");
         let wav = include_bytes!("../../tests/fixtures/self-authored-silence.wav");
-        let decoder = rodio::Decoder::new(Cursor::new(wav.to_vec())).unwrap();
+        let decoder = Decoder::new(Cursor::new(wav.to_vec())).unwrap();
         player.append(engine.bind_source(
             port_a.clone(),
             Box::new(decoder),
@@ -9446,7 +9439,7 @@ mod command_channel_tests {
         assert_eq!(port_c.stamp().target, c);
         assert_ne!(port_c.stamp().mount_nonce, port_a.stamp().mount_nonce);
         assert!(!Arc::ptr_eq(&port_a, &port_c));
-        let decoder = rodio::Decoder::new(Cursor::new(wav.to_vec())).unwrap();
+        let decoder = Decoder::new(Cursor::new(wav.to_vec())).unwrap();
         player.append(engine.bind_source(
             port_c.clone(),
             Box::new(decoder),
@@ -9503,7 +9496,7 @@ mod command_channel_tests {
         };
         assert_eq!(a_reply.try_recv().unwrap().target.unwrap().generation, a);
         let port = a_plan.port.clone().unwrap();
-        let decoder = rodio::Decoder::new(Cursor::new(
+        let decoder = Decoder::new(Cursor::new(
             include_bytes!("../../tests/fixtures/self-authored-silence.wav").to_vec(),
         ))
         .unwrap();
@@ -12071,7 +12064,7 @@ mod command_channel_tests {
             url_fetched_at: None,
             play_url: None,
             size_bytes: None,
-            gen: load_gen,
+            load_generation: load_gen,
             preload: false,
         });
         let delivery = inbox
@@ -13190,7 +13183,7 @@ mod command_channel_tests {
         assert_eq!(request.target.as_ref(), Some(&target));
         assert!(Arc::ptr_eq(request.port.as_ref().unwrap(), &original));
         assert_eq!(
-            (request.gen, request.start_ms, request.autoplay),
+            (request.load_generation, request.start_ms, request.autoplay),
             (load_gen, 23_456, true)
         );
         assert_eq!(engine.snapshot().status, PlaybackStatus::Loading);

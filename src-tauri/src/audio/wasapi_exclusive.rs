@@ -204,7 +204,7 @@ mod platform {
     use windows::Win32::System::Variant::VT_LPWSTR;
     use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
 
-    /// `HANDLE` 在 `windows 0.62` 中不是 `Send`，显式封装供主线程触发停止事件。
+    /// `HANDLE` 未实现 `Send`，显式封装供主线程触发停止事件。
     struct SendHandle(HANDLE);
     unsafe impl Send for SendHandle {}
 
@@ -362,66 +362,70 @@ mod platform {
         store: &IPropertyStore,
         key: *const PROPERTYKEY,
     ) -> Option<String> {
-        let mut value = store.GetValue(key).ok()?;
-        let inner = &value.Anonymous.Anonymous;
+        let mut value = unsafe { store.GetValue(key) }.ok()?;
+        let inner = unsafe { &value.Anonymous.Anonymous };
         if inner.vt != VT_LPWSTR {
-            let _ = StructuredStorage::PropVariantClear(&mut value);
+            let _ = unsafe { StructuredStorage::PropVariantClear(&mut value) };
             return None;
         }
-        let ptr_utf16 = *(&inner.Anonymous as *const _ as *const *const u16);
+        // VT_LPWSTR 对应 COM 所有的宽字符串，复制完成后再清理 PROPVARIANT。
+        let ptr_utf16 = unsafe { *(&inner.Anonymous as *const _ as *const *const u16) };
         if ptr_utf16.is_null() {
-            let _ = StructuredStorage::PropVariantClear(&mut value);
+            let _ = unsafe { StructuredStorage::PropVariantClear(&mut value) };
             return None;
         }
         const MAX_LEN: usize = 32_768;
         let mut len = 0usize;
-        while len < MAX_LEN && *ptr_utf16.add(len) != 0 {
+        while len < MAX_LEN && unsafe { *ptr_utf16.add(len) } != 0 {
             len += 1;
         }
         let result = if len < MAX_LEN {
-            let wide = slice::from_raw_parts(ptr_utf16, len);
+            let wide = unsafe { slice::from_raw_parts(ptr_utf16, len) };
             let os_string = OsString::from_wide(wide);
             Some(os_string.to_string_lossy().into_owned())
         } else {
             None
         };
-        let _ = StructuredStorage::PropVariantClear(&mut value);
+        let _ = unsafe { StructuredStorage::PropVariantClear(&mut value) };
         result
     }
 
     unsafe fn select_endpoint(device_name: Option<&str>) -> Result<Audio::IMMDevice, String> {
         let enumerator: Audio::IMMDeviceEnumerator =
-            Com::CoCreateInstance(&Audio::MMDeviceEnumerator, None, Com::CLSCTX_ALL)
+            unsafe { Com::CoCreateInstance(&Audio::MMDeviceEnumerator, None, Com::CLSCTX_ALL) }
                 .map_err(|err| format!("创建 WASAPI 设备枚举器失败: {err}"))?;
 
         let Some(target_name) = device_name.filter(|name| !name.is_empty()) else {
-            return enumerator
-                .GetDefaultAudioEndpoint(Audio::eRender, Audio::eConsole)
+            return unsafe { enumerator.GetDefaultAudioEndpoint(Audio::eRender, Audio::eConsole) }
                 .map_err(|err| format!("获取默认音频输出端点失败: {err}"));
         };
 
-        let collection = enumerator
-            .EnumAudioEndpoints(Audio::eRender, Audio::DEVICE_STATE_ACTIVE)
+        let collection = unsafe {
+            enumerator.EnumAudioEndpoints(Audio::eRender, Audio::DEVICE_STATE_ACTIVE)
+        }
             .map_err(|err| format!("枚举 WASAPI 输出端点失败: {err}"))?;
-        let count = collection
-            .GetCount()
+        let count = unsafe { collection.GetCount() }
             .map_err(|err| format!("读取 WASAPI 输出端点数量失败: {err}"))?;
 
         for idx in 0..count {
-            let Ok(device) = collection.Item(idx) else {
+            let Ok(device) = (unsafe { collection.Item(idx) }) else {
                 continue;
             };
-            let Ok(store) = device.OpenPropertyStore(STGM_READ) else {
+            let Ok(store) = (unsafe { device.OpenPropertyStore(STGM_READ) }) else {
                 continue;
             };
-            let device_desc = read_property_string(
-                &store,
-                &Properties::DEVPKEY_Device_DeviceDesc as *const _ as *const _,
-            );
-            let friendly_name = read_property_string(
-                &store,
-                &Properties::DEVPKEY_Device_FriendlyName as *const _ as *const _,
-            );
+            let device_desc = unsafe {
+                read_property_string(
+                    &store,
+                    &Properties::DEVPKEY_Device_DeviceDesc as *const _ as *const _,
+                )
+            };
+            let friendly_name = unsafe {
+                read_property_string(
+                    &store,
+                    &Properties::DEVPKEY_Device_FriendlyName as *const _ as *const _,
+                )
+            };
             if device_desc.as_deref() == Some(target_name)
                 || friendly_name.as_deref() == Some(target_name)
             {
@@ -500,11 +504,13 @@ mod platform {
     ) -> Result<(Audio::WAVEFORMATEXTENSIBLE, u16, u32, ExclusiveSampleFormat), String> {
         let mut mix_rate = 48_000u32;
         let mut mix_channels = 2u16;
-        if let Ok(raw_mix) = audio_client.GetMixFormat() {
+        if let Ok(raw_mix) = unsafe { audio_client.GetMixFormat() } {
             let mix_guard = WaveFormatExPtr(raw_mix);
             if !mix_guard.0.is_null() {
-                mix_rate = (*mix_guard.0).nSamplesPerSec.max(8_000);
-                mix_channels = (*mix_guard.0).nChannels.clamp(1, 8);
+                // GetMixFormat 的内存由 mix_guard 持有，取值后随 guard 释放。
+                let mix = unsafe { *mix_guard.0 };
+                mix_rate = mix.nSamplesPerSec.max(8_000);
+                mix_channels = mix.nChannels.clamp(1, 8);
             }
         }
 
@@ -540,23 +546,27 @@ mod platform {
                     for &mask in masks {
                         let candidate =
                             build_wave_format(channels, sample_rate, format, mask, false);
-                        if audio_client.IsFormatSupported(
-                            Audio::AUDCLNT_SHAREMODE_EXCLUSIVE,
-                            &candidate.Format,
-                            None,
-                        ) == Foundation::S_OK
-                        {
+                        let supported = unsafe {
+                            audio_client.IsFormatSupported(
+                                Audio::AUDCLNT_SHAREMODE_EXCLUSIVE,
+                                &candidate.Format,
+                                None,
+                            )
+                        };
+                        if supported == Foundation::S_OK {
                             return Ok((candidate, channels, sample_rate, format));
                         }
                     }
                     if format == ExclusiveSampleFormat::I16 {
                         let legacy = build_wave_format(channels, sample_rate, format, 0, true);
-                        if audio_client.IsFormatSupported(
-                            Audio::AUDCLNT_SHAREMODE_EXCLUSIVE,
-                            &legacy.Format,
-                            None,
-                        ) == Foundation::S_OK
-                        {
+                        let supported = unsafe {
+                            audio_client.IsFormatSupported(
+                                Audio::AUDCLNT_SHAREMODE_EXCLUSIVE,
+                                &legacy.Format,
+                                None,
+                            )
+                        };
+                        if supported == Foundation::S_OK {
                             return Ok((legacy, channels, sample_rate, format));
                         }
                     }
@@ -577,41 +587,36 @@ mod platform {
     ) -> Result<(Audio::IAudioClient, u32), String> {
         let mut default_period = 0i64;
         let mut min_period = 0i64;
-        audio_client
-            .GetDevicePeriod(Some(&mut default_period), Some(&mut min_period))
+        unsafe { audio_client.GetDevicePeriod(Some(&mut default_period), Some(&mut min_period)) }
             .map_err(|err| format!("获取设备硬件周期失败: {err}"))?;
         let mut period = default_period.max(min_period).max(100_000);
 
-        let first_attempt = audio_client.Initialize(
-            Audio::AUDCLNT_SHAREMODE_EXCLUSIVE,
-            Audio::AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
-            period,
-            period,
-            &wfx.Format,
-            None,
-        );
+        // 独占事件流要求缓冲区时长与周期一致。对齐重试复用相同的格式。
+        let initialize = |client: &Audio::IAudioClient, period| unsafe {
+            client.Initialize(
+                Audio::AUDCLNT_SHAREMODE_EXCLUSIVE,
+                Audio::AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+                period,
+                period,
+                &wfx.Format,
+                None,
+            )
+        };
+        let first_attempt = initialize(&audio_client, period);
 
         match first_attempt {
             Ok(()) => {}
             Err(err) if err.code() == Audio::AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED => {
-                let aligned_frames = audio_client
-                    .GetBufferSize()
+                let aligned_frames = unsafe { audio_client.GetBufferSize() }
                     .map_err(|size_err| format!("读取对齐缓冲区大小失败: {size_err}"))?;
                 drop(audio_client);
-                audio_client = device
-                    .Activate::<Audio::IAudioClient>(Com::CLSCTX_ALL, None)
+                audio_client = unsafe {
+                    device.Activate::<Audio::IAudioClient>(Com::CLSCTX_ALL, None)
+                }
                     .map_err(|act_err| format!("重新激活 WASAPI 音频客户端失败: {act_err}"))?;
                 period = ((10_000_000.0 * f64::from(aligned_frames) / f64::from(sample_rate)) + 0.5)
                     as i64;
-                audio_client
-                    .Initialize(
-                        Audio::AUDCLNT_SHAREMODE_EXCLUSIVE,
-                        Audio::AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
-                        period,
-                        period,
-                        &wfx.Format,
-                        None,
-                    )
+                initialize(&audio_client, period)
                     .map_err(|init_err| format!("对齐后初始化 WASAPI 独占流失败: {init_err}"))?;
             }
             Err(err) => {
@@ -619,8 +624,7 @@ mod platform {
             }
         }
 
-        let buffer_frames = audio_client
-            .GetBufferSize()
+        let buffer_frames = unsafe { audio_client.GetBufferSize() }
             .map_err(|err| format!("获取 WASAPI 独占缓冲区帧数失败: {err}"))?;
         if buffer_frames == 0 {
             return Err("WASAPI 独占缓冲区帧数为 0".into());

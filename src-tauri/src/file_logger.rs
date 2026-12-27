@@ -620,7 +620,7 @@ pub fn default_level() -> log::LevelFilter {
 pub(crate) fn local_ts() -> String {
     use windows::Win32::Foundation::SYSTEMTIME;
     use windows::Win32::System::SystemInformation::GetLocalTime;
-    // windows 0.62 的 GetLocalTime 直接返回 SYSTEMTIME（Foundation 里定义）
+    // GetLocalTime 直接返回 SYSTEMTIME（Foundation 里定义）
     let st: SYSTEMTIME = unsafe { GetLocalTime() };
     format!(
         "{:04}-{:02}-{:02} {:02}:{:02}:{:02}.{:03}",

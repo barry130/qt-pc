@@ -19,8 +19,8 @@
 //! 渐进式直播流对 Range 请求回 200（服务器忽略 Range），且无 Content-Length——
 //! 引擎的 range_reader 200 退化是「先下完再播」，无限直播流永远等不完。所以这里
 //! 自建最小直播管线：下载线程把响应体持续追加到临时 spool 文件；解码线程用
-//! 「阻塞尾巴 Read+Seek」（读到达写入尾巴时等待新数据，超时判中断）包住该文件，
-//! 交给 rodio Decoder -> Sink。OutputStream/Sink 都锁在解码线程内（OutputStream
+//! 「阻塞尾读」（读到达写入尾巴时等待新数据，超时判中断）包住该文件，
+//! 交给 Symphonia -> Rodio。OutputStream/Sink 都锁在解码线程内（OutputStream
 //! 非 Send），控制经 channel 下发。广播与音乐队列/统计口径完全隔离。
 //!
 //! HLS 清单与分片由 hls 模块读取，音频送入相同的独立直播音路。
@@ -362,28 +362,24 @@ fn province_label(code: i64) -> String {
     if code == 0 {
         return "全国".into();
     }
-    if let Some(cell) = YT_PROVINCES.get() {
-        if let Ok(guard) = cell.lock() {
-            if let Some((_, provinces)) = guard.as_ref() {
-                if let Some(p) = provinces.iter().find(|p| p.code == code) {
-                    return p.name.clone();
-                }
-            }
-        }
+    if let Some(cell) = YT_PROVINCES.get()
+        && let Ok(guard) = cell.lock()
+        && let Some((_, provinces)) = guard.as_ref()
+        && let Some(p) = provinces.iter().find(|p| p.code == code)
+    {
+        return p.name.clone();
     }
     format!("{}", code)
 }
 
 async fn fetch_categories_cached(force: bool) -> Result<Vec<BroadcastCategory>, String> {
     let cell = YT_CATEGORIES.get_or_init(|| Mutex::new(None));
-    if !force {
-        if let Ok(guard) = cell.lock() {
-            if let Some((at, list)) = guard.as_ref() {
-                if at.elapsed() < YT_CACHE_TTL {
-                    return Ok(list.clone());
-                }
-            }
-        }
+    if !force
+        && let Ok(guard) = cell.lock()
+        && let Some((at, list)) = guard.as_ref()
+        && at.elapsed() < YT_CACHE_TTL
+    {
+        return Ok(list.clone());
     }
     let raw: Vec<YtCategory> = yt_get("/appCategory/list/all", &[]).await?;
     let list: Vec<BroadcastCategory> = raw
@@ -403,14 +399,12 @@ async fn fetch_categories_cached(force: bool) -> Result<Vec<BroadcastCategory>, 
 
 async fn fetch_provinces_cached(force: bool) -> Result<Vec<BroadcastProvince>, String> {
     let cell = YT_PROVINCES.get_or_init(|| Mutex::new(None));
-    if !force {
-        if let Ok(guard) = cell.lock() {
-            if let Some((at, list)) = guard.as_ref() {
-                if at.elapsed() < YT_CACHE_TTL {
-                    return Ok(list.clone());
-                }
-            }
-        }
+    if !force
+        && let Ok(guard) = cell.lock()
+        && let Some((at, list)) = guard.as_ref()
+        && at.elapsed() < YT_CACHE_TTL
+    {
+        return Ok(list.clone());
     }
     let raw: Vec<YtProvince> = yt_get("/appProvince/list/all", &[]).await?;
     let list: Vec<BroadcastProvince> = raw
@@ -433,21 +427,19 @@ async fn fetch_stations_cached(
     force: bool,
 ) -> Result<Vec<BroadcastStation>, String> {
     let cache = YT_STATIONS.get_or_init(|| Mutex::new(HashMap::new()));
-    if !force {
-        if let Ok(guard) = cache.lock() {
-            if let Some((at, list)) = guard.get(&(category_id, province_code)) {
-                if at.elapsed() < YT_CACHE_TTL {
-                    // 复用前提：列表首台主线地址未过期（LX-FM 同款判定）
-                    let fresh = list
-                        .first()
-                        .and_then(|s| s.lines.first())
-                        .map(|l| !is_stream_url_expired(&l.url))
-                        .unwrap_or(true);
-                    if fresh {
-                        return Ok(list.clone());
-                    }
-                }
-            }
+    if !force
+        && let Ok(guard) = cache.lock()
+        && let Some((at, list)) = guard.get(&(category_id, province_code))
+        && at.elapsed() < YT_CACHE_TTL
+    {
+        // 复用前提：列表首台主线地址未过期（LX-FM 同款判定）
+        let fresh = list
+            .first()
+            .and_then(|s| s.lines.first())
+            .map(|l| !is_stream_url_expired(&l.url))
+            .unwrap_or(true);
+        if fresh {
+            return Ok(list.clone());
         }
     }
     let params = vec![
@@ -870,10 +862,10 @@ impl LiveCore {
     }
 
     fn set_error(&self, message: String) {
-        if let Ok(mut g) = self.error.lock() {
-            if g.is_none() {
-                *g = Some(message);
-            }
+        if let Ok(mut g) = self.error.lock()
+            && g.is_none()
+        {
+            *g = Some(message);
         }
     }
 
@@ -954,10 +946,10 @@ fn live_cell() -> &'static Mutex<Option<LiveHandle>> {
 }
 
 fn emit_status(app: &AppHandle, core: &Arc<LiveCore>) {
-    if let Ok(handle) = live_cell().lock() {
-        if handle.as_ref().is_some_and(|live| Arc::ptr_eq(&live.core, core)) {
-            let _ = app.emit("broadcast://status", core.snapshot());
-        }
+    if let Ok(handle) = live_cell().lock()
+        && handle.as_ref().is_some_and(|live| Arc::ptr_eq(&live.core, core))
+    {
+        let _ = app.emit("broadcast://status", core.snapshot());
     }
 }
 
@@ -1009,7 +1001,7 @@ fn spawn_download(core: Arc<LiveCore>, url: String, mut file: tempfile::NamedTem
     })
 }
 
-/// 阻塞尾巴 Read+Seek：读到达 spool 写入尾巴时等新数据（直播流永不 EOF），
+/// 阻塞尾读：读到达 spool 写入尾巴时等新数据（直播流永不 EOF），
 /// 停止标志让解码自然结束；下载报错或长时间无新数据则以 IO 错误中断解码。
 struct TailReader {
     file: std::fs::File,
@@ -1113,12 +1105,6 @@ impl Read for TailReader {
     }
 }
 
-impl std::io::Seek for TailReader {
-    fn seek(&mut self, pos: std::io::SeekFrom) -> std::io::Result<u64> {
-        self.file.seek(pos)
-    }
-}
-
 /// 解码线程：OutputStream/Sink 全部留在线程内（OutputStream 非 Send），
 /// 控制命令经 channel 下发；解码结束（下载断流/超时）后进入 error 并上报。
 fn spawn_decode(
@@ -1164,7 +1150,8 @@ fn spawn_decode(
         ));
         sink.set_volume(volume.clamp(0.0, 1.0));
         let reader = TailReader { file, core: core.clone(), last_data: Instant::now() };
-        let decoder = match rodio::Decoder::new(reader) {
+        let stream_reader = symphonia::core::io::ReadOnlySource::new(reader);
+        let decoder = match crate::audio::decoder::Decoder::new(stream_reader) {
             Ok(d) => d,
             Err(e) => {
                 core.set_error(format!(

@@ -208,12 +208,12 @@ fn register(key: String, tx: tokio::sync::oneshot::Sender<BridgeReply>) -> Optio
     if !table.by_key.contains_key(&key) && table.by_key.len() >= MAX_INFLIGHT {
         evict_oldest(table);
     }
-    if let Some(flight) = table.by_key.get_mut(&key) {
-        if flight.started_at.elapsed() < ASK_TIMEOUT {
-            // 搭车：共享同一次前端应答
-            flight.waiters.push(tx);
-            return Some((flight.request_id, false));
-        }
+    if let Some(flight) = table.by_key.get_mut(&key)
+        && flight.started_at.elapsed() < ASK_TIMEOUT
+    {
+        // 搭车：共享同一次前端应答
+        flight.waiters.push(tx);
+        return Some((flight.request_id, false));
     }
     // 走到这里：要么本来没有在途请求，要么是一条死条目
     //（持有它的那次 ask 任务被取消，没人来清理）。死条目不能永久挡住这个键，

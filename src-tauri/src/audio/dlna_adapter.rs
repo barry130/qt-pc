@@ -370,7 +370,7 @@ pub(super) fn route(inner: &mut EngineInner, cmd: AudioCmd) -> Option<AudioCmd> 
                 request,
                 result,
             } = *result;
-            if !current(inner, session_id, request.gen) {
+            if !current(inner, session_id, request.load_generation) {
                 if let Some(port) = request.port {
                     port.retire();
                 }
@@ -676,16 +676,16 @@ pub(super) fn route(inner: &mut EngineInner, cmd: AudioCmd) -> Option<AudioCmd> 
                     }
                 }
                 Err(error) => {
-                    if let Some(remote) = &mut inner.remote {
-                        if restore_failed_transport_intent(
+                    if let Some(remote) = &mut inner.remote
+                        && restore_failed_transport_intent(
                             &remote.connection,
                             generation,
                             revision,
                             operation,
                             previous_playing,
-                        ) {
-                            remote.last_poll = Instant::now() - Duration::from_secs(2);
-                        }
+                        )
+                    {
+                        remote.last_poll = Instant::now() - Duration::from_secs(2);
                     }
                     inner.mutate(|state| state.error = Some(error));
                 }
@@ -1022,10 +1022,10 @@ mod tests {
                 if line == "\r\n" {
                     break;
                 }
-                if let Some((name, value)) = line.split_once(':') {
-                    if name.eq_ignore_ascii_case("content-length") {
-                        content_length = value.trim().parse::<usize>().unwrap();
-                    }
+                if let Some((name, value)) = line.split_once(':')
+                    && name.eq_ignore_ascii_case("content-length")
+                {
+                    content_length = value.trim().parse::<usize>().unwrap();
                 }
                 headers.push_str(&line);
             }
@@ -1441,12 +1441,12 @@ mod tests {
             panic!("missing next source load request");
         };
         assert_eq!(request.track.id, second.id);
-        assert_eq!(request.gen, generation);
+        assert_eq!(request.load_generation, generation);
         assert!(request.autoplay);
-        connection.begin_load(request.gen, request.autoplay);
+        connection.begin_load(request.load_generation, request.autoplay);
         let next = connection
             .load(
-                request.gen,
+                request.load_generation,
                 PlaySource::Local {
                     path: request.track.id.clone(),
                 },
@@ -1469,7 +1469,7 @@ mod tests {
             received.as_ref(),
             std::fs::read(&second.id).unwrap().as_slice()
         );
-        let next_poll = connection.poll(request.gen, 60_000).unwrap();
+        let next_poll = connection.poll(request.load_generation, 60_000).unwrap();
         assert_eq!(next_poll.phase, "PLAYING");
         assert_eq!(next_poll.uri, next.uri);
         let next_port = request.port.as_ref().unwrap();
