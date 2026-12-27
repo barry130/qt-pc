@@ -121,13 +121,14 @@ import {
 } from "@/lib/ai-mode";
 import { askServerForPicks } from "@/lib/ai-server-picks";
 import { canShowServerRecommendations } from "@/lib/recommend-permissions";
-import { isAdmin, isSessionValid, useAuthStore } from "@/stores/auth";
+import { isAdmin, useAuthStore } from "@/stores/auth";
 import {
   resolveRecommendationOrigin,
   useRecommendationSourceStore,
 } from "@/stores/recommendation-source";
 import { currentAccountId, useSongStyleStore } from "@/stores/song-style";
 import {
+  captureRecommendAccount,
   enabledServerRecommendPlatforms,
   fetchServerDailyRecommend,
   readServerDailyCache,
@@ -808,7 +809,6 @@ export async function loadTodayResult(
 ): Promise<DailyRecommendResult | null> {
   await waitSourcePolicy();
   await useRecommendationSourceStore.getState().load();
-  const auth = useAuthStore.getState();
   const effectiveOrigin = resolveRecommendationOrigin(
     useRecommendationSourceStore.getState().daily.origin,
     canShowServerRecommendations(useSongStyleStore.getState().styleAnalysisEnabled),
@@ -826,14 +826,15 @@ export async function loadTodayResult(
     return cached ? accountDailyResult(context, cached) : null;
   }
   if (effectiveOrigin === "server") {
-    if (!isSessionValid(auth.session)) return null;
+    const isCurrent = serverDailySelectionIsCurrent();
     const resolvedTaste = taste ?? (await readTaste());
+    if (!isCurrent()) return null;
     const cached = await readServerDailyCache({
       accountId: currentAccountId(),
       taste: resolvedTaste,
       platforms: enabledServerRecommendPlatforms(),
     });
-    return cached ? serverDailyResult(cached) : null;
+    return cached && isCurrent() ? serverDailyResult(cached) : null;
   }
   const cache = await readDailyCache();
   const today = cache.today;
@@ -2466,6 +2467,16 @@ function accountDailyResult(context: AccountRecommendationContext, value: Accoun
 
 let accountDailyGeneration = 0;
 
+function serverDailySelectionIsCurrent(): () => boolean {
+  const { dailyRevision } = useRecommendationSourceStore.getState();
+  const sameAccount = captureRecommendAccount();
+  return () => {
+    const state = useRecommendationSourceStore.getState();
+    return state.dailyRevision === dailyRevision && state.daily.origin === "server" &&
+      sameAccount() && canShowServerRecommendations(useSongStyleStore.getState().styleAnalysisEnabled);
+  };
+}
+
 /** Freeze selection/day before the first context await, not after it. */
 function accountDailySelectionIsCurrent(generation = accountDailyGeneration): () => boolean {
   const revision = useRecommendationSourceStore.getState().dailyRevision;
@@ -2529,7 +2540,6 @@ export async function generateDailyRecommend(
   assertDailyCallerCurrent(options);
   // Account recommendations are an independent provider, not another AI mode.
   // Branch before app settings/preferences/history/seeds/search/ranking/AI.
-  const auth = useAuthStore.getState();
   const effectiveOrigin = resolveRecommendationOrigin(
     useRecommendationSourceStore.getState().daily.origin,
     canShowServerRecommendations(useSongStyleStore.getState().styleAnalysisEnabled),
@@ -2568,38 +2578,40 @@ export async function generateDailyRecommend(
     return accountDailyResult(context, value);
   }
   if (effectiveOrigin === "server") {
-    if (!isSessionValid(auth.session)) {
-      throw new Error(t("serverRecommend.loginRequiredError"));
-    }
+    const selectionIsCurrent = serverDailySelectionIsCurrent();
+    const isCurrent = (): boolean => selectionIsCurrent() && options.isCurrent?.() !== false;
     const resolvedTaste = options.taste ?? (await readTaste());
-    assertDailyCallerCurrent(options);
+    assertDailyCallerCurrent({ isCurrent });
     const platforms = enabledServerRecommendPlatforms();
     const accountId = currentAccountId();
     if (!options.force) {
       options.onProgress?.(t("serverRecommend.daily.loadingCache"));
+      assertDailyCallerCurrent({ isCurrent });
       const cached = await readServerDailyCache({
         accountId,
         taste: resolvedTaste,
         platforms,
       });
-      assertDailyCallerCurrent(options);
+      assertDailyCallerCurrent({ isCurrent });
       if (cached) return serverDailyResult(cached);
     }
     options.onProgress?.(t("serverRecommend.daily.fetching"));
+    assertDailyCallerCurrent({ isCurrent });
     const payload = await fetchServerDailyRecommend({
       taste: resolvedTaste,
       platforms,
       limit: 30,
     });
-    assertDailyCallerCurrent(options);
+    assertDailyCallerCurrent({ isCurrent });
     if (payload.tracks.length > 0) {
       await writeServerDailyCache({
         accountId,
         taste: resolvedTaste,
         platforms,
         payload,
+        isCurrent,
       });
-      assertDailyCallerCurrent(options);
+      assertDailyCallerCurrent({ isCurrent });
     }
     return serverDailyResult(payload);
   }

@@ -10,7 +10,6 @@ import { RefreshCw, SlidersHorizontal } from "lucide-react";
 import type { Track } from "@/types";
 import { usePlayerStore } from "@/stores/player";
 import { useAuthStore } from "@/stores/auth";
-import { useRecommendationSession } from "@/hooks/useRecommendationSession";
 import {
   resolveRecommendationOrigin,
   useRecommendationSourceStore,
@@ -83,7 +82,7 @@ export function DailyRecommendPage(): React.JSX.Element {
   const tr = useT();
   const active = useKeepAliveActive();
   const playQueue = usePlayerStore((s) => s.playQueue);
-  const authSession = useRecommendationSession();
+  const authSession = useAuthStore((state) => state.session);
   const styleAnalysisEnabled = useSongStyleStore((state) => state.styleAnalysisEnabled);
   const serverAllowed = canShowServerRecommendations(styleAnalysisEnabled, authSession);
   const loggedIn = authSession !== null;

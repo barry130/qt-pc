@@ -5,7 +5,7 @@ export function canShowServerRecommendations(
   styleAnalysisEnabled = true,
   session: AuthSession | null = useAuthStore.getState().session,
 ): boolean {
-  return styleAnalysisEnabled && isSessionValid(session);
+  return styleAnalysisEnabled && Boolean(session);
 }
 
 export function canReadServerRecommendations(

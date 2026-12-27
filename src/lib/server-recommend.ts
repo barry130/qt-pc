@@ -88,7 +88,14 @@ export function normalizeServerTaste(raw: string | null | undefined): ServerReco
 }
 
 export function isServerRecommendLoggedIn(session: AuthSession | null): boolean {
-  return isSessionValid(session);
+  return Boolean(session);
+}
+
+/** 跨异步操作核对发起时的会话和账号，允许同一账号刷新资料。 */
+export function captureRecommendAccount(): () => boolean {
+  const { session } = useAuthStore.getState();
+  const accountId = profileAccountId();
+  return () => useAuthStore.getState().session === session && profileAccountId() === accountId;
 }
 
 export function canUseServerRecommend(
@@ -808,9 +815,11 @@ export async function writeServerDailyCache(options: {
   taste: ServerRecommendTaste;
   platforms: string[];
   payload: ServerRecommendPayload;
+  isCurrent?: () => boolean;
 }): Promise<void> {
   if (!options.accountId || options.payload.tracks.length === 0) return;
   const all = await readAllServerDailyCache();
+  if (options.isCurrent?.() === false) return;
   all[dailyCacheSlotKey(options.accountId, options.taste)] = {
     ...options.payload,
     platformsKey: platformsCacheKey(options.platforms),

@@ -4688,7 +4688,7 @@ qt-pc/
 | 本地运行 | `pnpm tauri dev`（本机 CLI 的 argv[0] 问题见 `docs/PACKAGING.md`） |
 | 出包 | `pnpm tauri build`（产物：`src-tauri/target/release/bundle/nsis/*.exe`） |
 
-CI（GitHub Actions，`windows-latest`）：`checkout → setup node/pnpm → setup rust(msvc) → 缓存 cargo/pnpm → 类型检查 + clippy + 测试 → tauri build → 计算 MD5/大小 → 上传 artifact`。Release 环节保持人工确认，避免自动发布未验证的包。
+GitHub Actions 在普通分支和 PR 上执行前端检查、依赖审计及 Windows、Linux、macOS 的 Clippy 和原生测试。手动运行 Release 或推送 `ci/package-*` 分支可试打六个安装包。维护者确认版本后推送与配置一致的 `vX.Y.Z` 标签，工作流通过检查、构建、验签和九个草稿附件的 SHA-256 校验后自动公开发布。详见[打包文档](docs/PACKAGING.md)。
 
 ### 24.4 代码签名与 SmartScreen（发布必须提前决策）
 

@@ -16,8 +16,7 @@ import {
   subscribeActivePlayAttribution,
 } from "@/lib/server-recommend";
 import * as ipc from "@/services/ipc";
-import { useAuthStore } from "@/stores/auth";
-import { useRecommendationSession } from "@/hooks/useRecommendationSession";
+import { sessionValidForMs, useAuthStore } from "@/stores/auth";
 import { usePlayerStore } from "@/stores/player";
 import { useRadioStore } from "@/stores/radio";
 import type { Track } from "@/types";
@@ -53,7 +52,7 @@ export function useSongStyleCoordinator(): void {
   const cachedWhilePaused = usePlayerStore((player) => player.state?.status === "paused" && player.state.streamCacheComplete === true);
   const casting = usePlayerStore((player) => Boolean(player.state?.cast));
   const currentStyleRecord = useSongStyleStore((s) => s.records[trackKey] ?? null);
-  const session = useRecommendationSession();
+  const session = useAuthStore((s) => s.session);
   const profile = useAuthStore((s) => s.profile);
   const radioActive = useRadioStore((s) => s.active);
   const radioRecommendationId = useRadioStore((s) => s.serverRecommendationId);
@@ -157,7 +156,7 @@ export function useSongStyleCoordinator(): void {
           .recommendSetPlayContext({
             playSource,
             recommendationId,
-            accountId: recommendAccountId,
+            accountId: currentRecommendAccountId(),
           })
           .catch(() => {});
       } catch {
@@ -165,7 +164,27 @@ export function useSongStyleCoordinator(): void {
       }
     };
     pushContext();
-    return subscribeActivePlayAttribution(pushContext);
+    const unsubscribe = subscribeActivePlayAttribution(pushContext);
+    // 播放上报仍受会话写入时限约束。页面可继续读取推荐，原生结算器需及时切换归属。
+    if (!sessionValidForMs(session)) return unsubscribe;
+    let timer: number;
+    const checkExpiry = (): void => {
+      window.clearTimeout(timer);
+      const remaining = sessionValidForMs(session);
+      if (remaining > 0) {
+        timer = window.setTimeout(checkExpiry, Math.min(remaining, 2_147_483_647));
+      } else {
+        window.removeEventListener("focus", checkExpiry);
+        pushContext();
+      }
+    };
+    window.addEventListener("focus", checkExpiry);
+    checkExpiry();
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("focus", checkExpiry);
+      unsubscribe();
+    };
   }, [recommendAccountId, radioActive, radioRecommendationId, session, profile]);
 
   useEffect(() => {

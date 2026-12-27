@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import * as ipc from "@/services/ipc";
-import { syncServerRecommendPreference } from "@/lib/server-recommend";
+import { captureRecommendAccount, syncServerRecommendPreference } from "@/lib/server-recommend";
 import { trackDbId } from "@/stores/downloads";
 import type { DislikeRule, Track } from "@/types";
 
@@ -91,13 +91,14 @@ export const useDislikesStore = create<DislikesStore>((set, get) => ({
   },
 
   banSong: async (track) => {
+    const sameAccount = captureRecommendAccount();
     const id = await ipc.addDislikeSong(track);
     if (id > 0) {
       set((s) => ({
         songRuleIds: { ...s.songRuleIds, [trackDbId(track)]: id },
       }));
       await get().refresh();
-      void syncServerRecommendPreference(track, "block");
+      if (sameAccount()) void syncServerRecommendPreference(track, "block");
     }
     return id > 0;
   },
@@ -139,6 +140,7 @@ export const useDislikesStore = create<DislikesStore>((set, get) => ({
   unbanSong: async (track) => {
     const id = get().ruleIdForSong(track);
     if (id === null) return false;
+    const sameAccount = captureRecommendAccount();
     await ipc.removeDislikeRule(id);
     set((s) => {
       const songRuleIds = { ...s.songRuleIds };
@@ -146,7 +148,7 @@ export const useDislikesStore = create<DislikesStore>((set, get) => ({
       return { songRuleIds };
     });
     await get().refresh();
-    void syncServerRecommendPreference(track, "neutral");
+    if (sameAccount()) void syncServerRecommendPreference(track, "neutral");
     return true;
   },
 

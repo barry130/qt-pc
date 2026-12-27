@@ -717,6 +717,7 @@ pub struct AstralClient {
     transport: Arc<dyn AstralHttpTransport>,
     metadata: Option<ClientMetadata>,
     session: Arc<RwLock<NativeSessionState>>,
+    on_session_revoked: Option<Arc<dyn Fn() + Send + Sync>>,
     mutations: tokio::sync::Mutex<()>,
     like_writes: tokio::sync::Mutex<()>,
     /// Refresh requests are single-flight; OS work never holds an async executor.
@@ -753,10 +754,16 @@ impl AstralClient {
             transport: Arc::new(ReqwestAstralTransport),
             metadata: None,
             session: Arc::new(RwLock::new(NativeSessionState::default())),
+            on_session_revoked: None,
             mutations: tokio::sync::Mutex::new(()),
             like_writes: tokio::sync::Mutex::new(()),
             refresh_lock: tokio::sync::Mutex::new(()),
         }
+    }
+
+    pub fn with_session_revoked_handler(mut self, handler: impl Fn() + Send + Sync + 'static) -> Self {
+        self.on_session_revoked = Some(Arc::new(handler));
+        self
     }
 
     pub fn new_with_transport(base_url: &str, transport: Arc<dyn AstralHttpTransport>) -> Self {
@@ -1080,6 +1087,7 @@ impl AstralClient {
     ) -> Result<(), String> {
         let _mutation = self.mutations.lock().await;
         let session = self.session.clone();
+        let on_revoked = self.on_session_revoked.clone();
         tokio::task::spawn_blocking(move || {
             let mut state = session
                 .write()
@@ -1104,6 +1112,10 @@ impl AstralClient {
                 .as_ref()
                 .map_or(Ok(None), |vault| vault.clear_reference());
             drop(state);
+            // 只有服务端明确拒绝且匹配当前会话的撤销才通知主窗口。主动退出由调用方收尾。
+            if let (Some(_), Some(notify)) = (revision, on_revoked) {
+                notify();
+            }
             if let Some(vault) = vault {
                 let old = result
                     .as_ref()
@@ -4013,6 +4025,33 @@ mod tests {
         assert!(!is_definitive_refresh_rejection(
             "Astral 响应解析失败(502): expected value"
         ));
+    }
+
+    #[test]
+    fn only_current_server_revocation_notifies_the_window() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let notifications = Arc::new(AtomicUsize::new(0));
+        let observed = Arc::clone(&notifications);
+        let server = OwnedHttp::new(401, "", br#"{"code":401}"#);
+        let client = AstralClient::new_with_transport_and_metadata(
+            &format!("http://{}/api/v1", server.addr),
+            Arc::new(AstralRequester::owned_loopback(server.addr).unwrap()),
+            synthetic_metadata(),
+        ).with_session_revoked_handler(move || {
+            observed.fetch_add(1, Ordering::SeqCst);
+        });
+        client.set_session(&AuthSession { token: "fixture".into(), expires_at: now_ms() + 600_000 });
+        let old = client.snapshot();
+        client.set_session(&AuthSession { token: "current".into(), expires_at: now_ms() + 600_000 });
+        tauri::async_runtime::block_on(async {
+            assert!(client.clear_session_for_stamp(old.epoch, old.revision).await.is_err());
+            assert_eq!(notifications.load(Ordering::SeqCst), 0);
+            assert!(client.refresh().await.is_err());
+            assert!(client.session_status().is_none());
+            assert_eq!(notifications.load(Ordering::SeqCst), 1);
+            client.clear_session().await.unwrap();
+            assert_eq!(notifications.load(Ordering::SeqCst), 1);
+        });
     }
 
     #[test]

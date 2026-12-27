@@ -306,7 +306,12 @@ pub fn run() {
             };
 
             // 打开与迁移不生成快照：必须先擦除旧会话，再允许任何新备份/CLI 导出。
-            let astral = Arc::new(astral::AstralClient::new(runtime_config::base_url()));
+            let auth_window = handle.clone();
+            let astral = Arc::new(
+                astral::AstralClient::new(runtime_config::base_url()).with_session_revoked_handler(move || {
+                    let _ = auth_window.emit_to(MAIN_WINDOW_LABEL, "astral-session-revoked", ());
+                }),
+            );
             astral.set_session_store(
                 db.clone(),
                 &db_root,

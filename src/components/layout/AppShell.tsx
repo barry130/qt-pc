@@ -3,7 +3,7 @@ import { Outlet, useNavigate, useRouterState } from "@tanstack/react-router";
 import * as ipc from "@/services/ipc";
 import { ONBOARDING_KEY } from "@/lib/storageKeys";
 import { loadLocale, useT } from "@/lib/i18n";
-import { useAuthStore } from "@/stores/auth";
+import { reconcileRevokedSession, useAuthStore } from "@/stores/auth";
 import { TitleBar } from "@/components/TitleBar";
 import { Sidebar } from "@/components/layout/Sidebar";
 import { KeepAliveOutlet, isKeepAlivePath } from "@/components/layout/KeepAliveOutlet";
@@ -47,7 +47,7 @@ import { useDisclaimerStore } from "@/stores/disclaimer";
 import { syncDownloadLyricSidecars } from "@/lib/downloadSidecars";
 import { qtresCoverUrl } from "@/lib/lrc";
 import { initStat, trackStatPage } from "@/lib/stat";
-import { syncLogLevel } from "@/lib/logger";
+import { log, syncLogLevel } from "@/lib/logger";
 import { UpdateDialog } from "@/components/update/UpdateDialog";
 import { QtNoticeDialog } from "@/components/notice/qt-NoticeDialog";
 import { ErrorBoundary } from "@/components/common/ErrorBoundary";
@@ -202,10 +202,22 @@ export function AppShell(): React.JSX.Element {
     })();
   }, [disclaimerSettled, navigate]);
 
-  // 启动恢复登录态（读 Rust 侧保存的会话并拉用户信息）
+  // 运行中 Rust 也可能在自动续期时撤销会话。
   const initAuth = useAuthStore((s) => s.init);
   useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void ipc.onAstralSessionRevoked(() => {
+      if (!disposed) void reconcileRevokedSession();
+    }).then((stop) => {
+      if (disposed) stop();
+      else unlisten = stop;
+    }).catch((error) => log.warn("[auth] 监听会话撤销失败", error));
     void initAuth();
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
   }, [initAuth]);
 
   // 使用统计（STATS_DESIGN §4.1/§7）：冷启动 launcher+show，路由变化记 page

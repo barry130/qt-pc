@@ -242,6 +242,7 @@ import {
   canUseServerRecommend,
   collectAckedItemIds,
   flushRecommendQueue,
+  isServerRecommendLoggedIn,
   resetRecommendUploadBackoff,
   syncServerRecommendPreference,
 } from "@/lib/server-recommend";
@@ -258,8 +259,11 @@ import {
   useRecommendationSourceStore,
 } from "@/stores/recommendation-source";
 import { useAuthStore } from "@/stores/auth";
+import { useDislikesStore } from "@/stores/dislikes";
 import { usePlayerStore } from "@/stores/player";
-import { useRadioStore } from "@/stores/radio";
+import { beginFmRestore, reconnectLiveFm, useRadioStore } from "@/stores/radio";
+import { readResumeFlag } from "@/lib/fm-resume-flag";
+import { SERVER_DAILY_CACHE_KEY } from "@/lib/storageKeys";
 import { useSourceRegistryStore } from "@/stores/sourceRegistry";
 import { deriveAccountId, useSongStyleStore } from "@/stores/song-style";
 import { readRecommendUploadState } from "@/lib/recommend-upload-recovery";
@@ -1098,16 +1102,15 @@ describe("App recommendation read/write permissions", () => {
 });
 
 describe("RecommendationSourceControl read permission & downgrade", () => {
-  it("hides a selected server source when the session expires while the page is idle", async () => {
+  it("keeps the selected server source past the local expiry while still signed in", async () => {
     useRecommendationSourceStore.setState({ daily: { origin: "server", sourceId: "" } });
     await renderSourceControl("daily");
     vi.useFakeTimers();
     try {
       act(() => useAuthStore.setState({ session: { ...makeValidSession(), expiresAt: Date.now() + 61_000 } }));
       expect(screen.getByRole("radio", { name: /轻听服务端/ })).toBeTruthy();
-      act(() => vi.advanceTimersByTime(1_000));
-      expect(screen.queryByRole("radio", { name: /轻听服务端/ })).toBeNull();
-      expect(screen.getByRole("radio", { name: "应用推荐" }).getAttribute("aria-checked")).toBe("true");
+      act(() => vi.advanceTimersByTime(62_000));
+      expect(screen.getByRole("radio", { name: /轻听服务端/ }).getAttribute("aria-checked")).toBe("true");
     } finally {
       vi.useRealTimers();
     }
@@ -1122,16 +1125,13 @@ describe("RecommendationSourceControl read permission & downgrade", () => {
     expect(screen.getByRole("radio", { name: "应用推荐" }).getAttribute("aria-checked")).toBe("true");
     expect(useRecommendationSourceStore.getState()[feature].origin).toBe("server");
     act(() => useAuthStore.setState({ session: { ...makeValidSession(), expiresAt: 0 } }));
-    expect(screen.queryByRole("radio", { name: /轻听服务端/ })).toBeNull();
-    act(() => useAuthStore.setState({ session: makeValidSession(), profile: makeNormalProfile("user-1") }));
     expect(screen.getByRole("radio", { name: /轻听服务端/ }).getAttribute("aria-checked")).toBe("true");
   });
 
   it("shows 轻听服务端 with Beta badge for normal users without admin permission and saves origin=server on click", async () => {
-    useAuthStore.setState({
-      session: makeValidSession(),
-      profile: makeNormalProfile("user-1"),
-    });
+    const session = { ...makeValidSession(), expiresAt: 0 };
+    useAuthStore.setState({ session, profile: makeNormalProfile("user-1") });
+    expect(isServerRecommendLoggedIn(session)).toBe(true);
     await renderSourceControl("daily");
     const serverTab = screen.getByRole("radio", { name: /轻听服务端/ });
     expect(serverTab).toBeTruthy();
@@ -1166,7 +1166,30 @@ describe("RecommendationSourceControl read permission & downgrade", () => {
 });
 
 describe("Daily recommend server origin with taste & account cache isolation", () => {
+  it.each(["fetch", "cache"])("在日推 %s 期间换号，旧结果不返回也不写入缓存", async (phase) => {
+    useRecommendationSourceStore.setState({ daily: { origin: "server", sourceId: "" }, loaded: true });
+    const switchAccount = () => useAuthStore.setState({ session: makeValidSession(), profile: makeAdminProfile("admin-2") });
+    vi.spyOn(ipc, "astralRecommendDaily").mockImplementationOnce(async () => {
+      if (phase === "fetch") switchAccount();
+      return {
+        recommendationId: "rec-old", mode: "daily", taste: "heart", date: shanghaiToday(),
+        ruleVersion: 1, coldStart: false, status: "ready", expiresAt: Date.now() + 3_600_000,
+        items: [{
+          songId: "123", platform: "qq", trackId: "old", title: "旧账号推荐", artists: ["歌手"],
+          durationMs: 180_000, score: 0.8, reason: "taste",
+        }],
+      };
+    });
+    vi.spyOn(ipc, "getSetting").mockImplementation(async (key) => {
+      if (phase === "cache" && key === SERVER_DAILY_CACHE_KEY) switchAccount();
+      return boundary.settings.get(key) ?? null;
+    });
+    await expect(generateDailyRecommend({ force: true, taste: "heart" })).rejects.toMatchObject({ code: "STALE_CONTEXT" });
+    expect(boundary.settings.has(SERVER_DAILY_CACHE_KEY)).toBe(false);
+  });
+
   it("fetches with taste and enabled platforms, and isolates cache by accountId:taste", async () => {
+    useAuthStore.setState({ session: { ...makeValidSession(), expiresAt: 0 }, profile: makeNormalProfile() });
     useRecommendationSourceStore.setState({
       daily: { origin: "server", sourceId: "" },
       loaded: true,
@@ -1296,6 +1319,75 @@ describe("Private FM server origin flow", () => {
       }],
     });
   }
+
+  it("本地到期时间已过但仍登录时可以启动和补歌，退出登录后停止", async () => {
+    useAuthStore.setState({ session: { ...makeValidSession(), expiresAt: 0 }, profile: makeNormalProfile() });
+    prepareFm();
+    await useRadioStore.getState().start();
+    expect(useRadioStore.getState().origin).toBe("server");
+    useAuthStore.setState({ profile: makeNormalProfile() });
+    await useRadioStore.getState().refill();
+    expect(boundary.fmCalls).toHaveLength(2);
+    expect(useRadioStore.getState().active).toBe(true);
+    useAuthStore.setState({ session: null, profile: null });
+    expect(useRadioStore.getState().active).toBe(false);
+  });
+
+  it.each([
+    ["退出登录", () => useAuthStore.setState({ session: null, profile: null }), false],
+    ["同账号重新登录", () => useAuthStore.setState({ session: makeValidSession() }), false],
+    ["账号资料变更为另一用户", () => useAuthStore.setState({ profile: makeAdminProfile("admin-2") }), false],
+    ["关闭曲风识别", () => useSongStyleStore.setState({ styleAnalysisEnabled: false }), false],
+    ["同账号刷新资料", () => useAuthStore.setState({ profile: makeAdminProfile() }), true],
+  ] as const)("读取原生队列期间%s，按最新身份决定是否续播", async (_label, change, resume) => {
+    useAuthStore.setState({ session: { ...makeValidSession(), expiresAt: 0 } });
+    prepareFm();
+    await useRadioStore.getState().start();
+    const tracks = usePlayerStore.getState().queue;
+    expect(readResumeFlag()).toBe(true);
+    useRadioStore.setState(useRadioStore.getInitialState());
+    const readQueue = vi.spyOn(ipc, "getQueue").mockImplementationOnce(async () => {
+      change();
+      return { tracks, index: 0, queueRevision: 1 };
+    });
+    const controller = new AbortController();
+    const finish = beginFmRestore(controller);
+    await reconnectLiveFm(() => !controller.signal.aborted).finally(finish);
+    expect(readQueue).toHaveBeenCalledOnce();
+    expect(useRadioStore.getState()).toMatchObject({ active: resume, queueClaimed: resume, restoring: false });
+    expect(readResumeFlag()).toBe(resume);
+    expect(usePlayerStore.getState().queue).toBe(tracks);
+  });
+
+  it("本地屏蔽写入期间换号，旧 FM 不向新账号同步屏蔽偏好", async () => {
+    prepareFm();
+    await useRadioStore.getState().start();
+    const track = usePlayerStore.getState().queue[0];
+    const pending = useRadioStore.getState().dislike(track);
+    expect(boundary.dislikedTracks).toEqual([track]);
+    useAuthStore.setState({ session: makeValidSession(), profile: makeAdminProfile("admin-2") });
+    await pending;
+    expect(boundary.preferenceCalls).toEqual([]);
+  });
+
+  it("屏蔽列表写入和撤销期间换号，本地规则生效且不向新账号写入偏好", async () => {
+    const track: Track = {
+      platform: "qq", id: "feedback", title: "屏蔽测试", singer: "歌手", album: "", picUrl: "", duration: 180,
+    };
+    vi.spyOn(ipc, "addDislikeSong").mockResolvedValue(7);
+    vi.spyOn(ipc, "removeDislikeRule").mockResolvedValue(true);
+    vi.spyOn(ipc, "listDislikes").mockResolvedValue([]);
+    const store = useDislikesStore.getState();
+    const ban = store.banSong(track);
+    useAuthStore.setState({ profile: makeAdminProfile("admin-2") });
+    expect(await ban).toBe(true);
+    expect(store.ruleIdForSong(track)).toBe(7);
+    const unban = store.unbanSong(track);
+    useAuthStore.setState({ session: makeValidSession(), profile: makeAdminProfile() });
+    expect(await unban).toBe(true);
+    expect(store.ruleIdForSong(track)).toBeNull();
+    expect(boundary.preferenceCalls).toEqual([]);
+  });
 
   it("补批失败仅原请求重试沿用 ID，成功或切换口味后换 ID", async () => {
     prepareFm();

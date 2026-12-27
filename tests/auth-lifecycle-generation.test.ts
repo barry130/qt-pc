@@ -30,7 +30,7 @@ vi.mock("@/services/ipc", () => ({
 }));
 
 import * as ipc from "@/services/ipc";
-import { useAuthStore } from "@/stores/auth";
+import { reconcileRevokedSession, useAuthStore } from "@/stores/auth";
 import type { AuthSession } from "@/types";
 
 const ipcMock = vi.mocked(ipc);
@@ -73,6 +73,47 @@ beforeEach(() => {
   ipcMock.astralMe.mockResolvedValue({ id: "account-1", nickname: "轻听用户" });
   ipcMock.likeSessionEpoch.mockResolvedValue(7);
   ipcMock.getSetting.mockResolvedValue("1");
+});
+
+describe("原生层撤销运行中的会话", () => {
+  it("原生已清空会话时退出旧账号并停止同步，无需再次发起登出", async () => {
+    await loginAs("account-A");
+    await reconcileRevokedSession();
+    expect(useAuthStore.getState()).toMatchObject({ session: null, profile: null, loading: false });
+    expect(ipcMock.astralLogout).not.toHaveBeenCalled();
+  });
+
+  it("迟到的通知和状态读取失败都不能清除仍在使用的会话", async () => {
+    await loginAs("account-A");
+    const { session } = useAuthStore.getState();
+    ipcMock.astralSession.mockResolvedValueOnce(validSession()).mockRejectedValueOnce(new Error("offline"));
+    await reconcileRevokedSession();
+    await reconcileRevokedSession();
+    expect(useAuthStore.getState().session).toBe(session);
+    expect(useAuthStore.getState().profile?.id).toBe("account-A");
+  });
+
+  it("查询原生会话期间切换账号，旧通知不能清掉新账号", async () => {
+    await loginAs("account-A");
+    const late = deferred<AuthSession | null>();
+    ipcMock.astralSession.mockReturnValueOnce(late.promise);
+    const pending = reconcileRevokedSession();
+    await loginAs("account-B");
+    late.resolve(null);
+    await pending;
+    expect(useAuthStore.getState().profile?.id).toBe("account-B");
+  });
+
+  it.each(["login", "register"])("%s 确认身份时被明确撤销，不能把旧会话写回", async (action) => {
+    ipcMock.astralLogin.mockResolvedValue(validSession());
+    ipcMock.astralRegister.mockResolvedValue(validSession());
+    ipcMock.astralMe.mockRejectedValueOnce(new Error("401"));
+    const store = useAuthStore.getState();
+    const pending = action === "login" ? store.login("account-A", "pw") : store.register("account-A", "pw", "pw");
+    await expect(pending).rejects.toThrow("登录状态已失效");
+    expect(useAuthStore.getState()).toMatchObject({ session: null, profile: null, loading: false });
+    expect(ipcMock.likeFlushPending).not.toHaveBeenCalled();
+  });
 });
 
 describe("init 与后发登录的竞态", () => {

@@ -1413,6 +1413,10 @@ export async function astralSession(): Promise<AuthSession | null> {
   return invoke("astral_session");
 }
 
+export function onAstralSessionRevoked(handler: () => void): Promise<() => void> {
+  return listen("astral-session-revoked", () => handler());
+}
+
 // ---------- 统一音源包管理（v3；类型与流程见 source-scripts/source-update.ts） ----------
 
 export async function sourceState(): Promise<unknown> {

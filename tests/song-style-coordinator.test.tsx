@@ -40,7 +40,7 @@ vi.mock("@/stores/radio", async () => {
 });
 vi.mock("@/lib/server-recommend", () => ({
   flushRecommendQueue: vi.fn(async () => 0),
-  currentRecommendAccountId: () => null,
+  currentRecommendAccountId: vi.fn(() => "anonymous"),
   getActivePlayAttribution: () => ({ playSource: "other", recommendationId: null }),
   resetRecommendUploadBackoff: vi.fn(),
   subscribeActivePlayAttribution: () => () => {},
@@ -68,6 +68,7 @@ vi.mock("@/lib/quality-fallback", () => ({
 }));
 
 import { useSongStyleCoordinator } from "@/hooks/useSongStyleCoordinator";
+import { currentRecommendAccountId } from "@/lib/server-recommend";
 import { usePlayerStore } from "@/stores/player";
 import { useSongStyleStore } from "@/stores/song-style";
 import { useAuthStore } from "@/stores/auth";
@@ -150,6 +151,23 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.useRealTimers(); });
 
 describe("song style capture lifecycle", () => {
+  it("上报时限到达时更新原生播放归属，保留个人中心登录状态", async () => {
+    const session = { expiresAt: Date.now() + 61_000, persistence: "memory-only" as const };
+    useAuthStore.setState({ session });
+    const account = vi.mocked(currentRecommendAccountId);
+    account.mockImplementation(() => Date.now() < session.expiresAt - 60_000 ? "account-A" : "anonymous");
+    try {
+      renderHook(useSongStyleCoordinator);
+      await act(async () => {});
+      expect(native.recommendSetPlayContext).toHaveBeenLastCalledWith(expect.objectContaining({ accountId: "account-A" }));
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_001); });
+      expect(native.recommendSetPlayContext).toHaveBeenLastCalledWith(expect.objectContaining({ accountId: "anonymous" }));
+      expect(useAuthStore.getState().session).toBe(session);
+    } finally {
+      account.mockReset();
+    }
+  });
+
   it("starts once after first target even when the same playing track gets a fresh snapshot every 5s", async () => {
     renderHook(useSongStyleCoordinator);
     await act(async () => {});

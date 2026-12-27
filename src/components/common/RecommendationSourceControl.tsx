@@ -6,7 +6,7 @@ import { Button, IconButton, Segmented, Select } from "@/components/ui";
 import { cn } from "@/lib/utils";
 import { useT } from "@/lib/i18n";
 import { onSourceMetaAuthChange, prepareSourceMetaAuth, sourceMetaAuthSnapshotIsCurrent, type SourceMetaAuthSnapshot } from "@/lib/source-auth";
-import { useRecommendationSession } from "@/hooks/useRecommendationSession";
+import { useAuthStore } from "@/stores/auth";
 import {
   resolveRecommendationOrigin,
   useRecommendationSourceStore,
@@ -26,7 +26,7 @@ const BASE_ORIGIN_OPTIONS: { value: RecommendationOrigin; label: React.ReactNode
 export function RecommendationSourceControl(props: { feature: RecommendationFeature; value?: RecommendationSelection; className?: string; children?: React.ReactNode }): React.JSX.Element {
   const navigate = useNavigate();
   const tr = useT();
-  const session = useRecommendationSession();
+  const session = useAuthStore((state) => state.session);
   const styleAnalysisEnabled = useSongStyleStore((state) => state.styleAnalysisEnabled);
   const serverAllowed = canShowServerRecommendations(styleAnalysisEnabled, session);
   const storedSelection = useRecommendationSourceStore((s) => s[props.feature]);

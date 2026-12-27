@@ -59,12 +59,15 @@ beforeEach(() => {
 
 describe("C01 换号隔离失败时暂停收藏同步", () => {
   it("登录成功但 /me 拿不到身份：不改归属、不 flush/pull/reconcile", async () => {
+    ipcMock.astralSession.mockResolvedValue(validSession());
     ipcMock.astralMe.mockRejectedValue(new Error("synthetic /me failure"));
 
     await useAuthStore.getState().login("account-B", "synthetic");
     await drain();
 
     expect(ipcMock.astralLogin).toHaveBeenCalled();
+    expect(useAuthStore.getState().session).not.toBeNull();
+    expect(useAuthStore.getState().profile).toBeNull();
     expect(ipcMock.likeClearLocal).not.toHaveBeenCalled();
     expect(
       ipcMock.setSetting.mock.calls.filter(

@@ -11,7 +11,7 @@ import { useSourceRegistryStore } from "@/stores/sourceRegistry";
 import { readAccountFmSelection } from "@/lib/account-fm-selection";
 import { usePlayerStore } from "@/stores/player";
 import { useSongStyleStore } from "@/stores/song-style";
-import { useRecommendationSession } from "@/hooks/useRecommendationSession";
+import { useAuthStore } from "@/stores/auth";
 import {
   resolveRecommendationOrigin,
   useRecommendationSourceStore,
@@ -67,7 +67,7 @@ export function RadioPage(): React.JSX.Element {
   const playing = usePlayerStore((s) => s.state?.status === "playing");
   const toggle = usePlayerStore((s) => s.toggle);
   const styleAnalysisEnabled = useSongStyleStore((state) => state.styleAnalysisEnabled);
-  const session = useRecommendationSession();
+  const session = useAuthStore((state) => state.session);
   const fmSource = useRecommendationSourceStore((s) => s.fm);
   const effectiveOrigin = resolveRecommendationOrigin(
     fmSource.origin,

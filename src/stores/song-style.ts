@@ -16,7 +16,7 @@ import {
 } from "@/lib/song-style";
 import * as ipc from "@/services/ipc";
 import { resolvePlayUrlDetailed } from "@/source-scripts";
-import { isSessionValid, useAuthStore } from "@/stores/auth";
+import { useAuthStore } from "@/stores/auth";
 import { usePlayerStore } from "@/stores/player";
 import type { AuthSession, PlaybackState, Quality, Track } from "@/types";
 import { log } from "@/lib/logger";
@@ -25,7 +25,7 @@ export function deriveAccountId(
   session: AuthSession | null,
   profile: Record<string, unknown> | null,
 ): string {
-  if (!isSessionValid(session) || !profile) return "";
+  if (!session || !profile) return "";
   const user = profile.user as Record<string, unknown> | null | undefined;
   for (const candidate of [profile.id, profile.uid, user?.id, user?.uid]) {
     if (typeof candidate === "number" && Number.isFinite(candidate) && candidate > 0) {

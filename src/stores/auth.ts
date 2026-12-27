@@ -586,6 +586,37 @@ async function confirmSession(
   }
 }
 
+/** 过期通知可能晚于换号。只在原生会话确已清空且前端仍是原账号时撤销。 */
+export async function reconcileRevokedSession(): Promise<void> {
+  const { session, loading } = useAuthStore.getState();
+  if (!session || loading) return;
+  const generation = authRuntime.sessionGeneration;
+  const native = await ipc.astralSession().catch(() => session);
+  if (native !== null || generation !== authRuntime.sessionGeneration || useAuthStore.getState().session !== session) return;
+  authRuntime.sessionGeneration += 1;
+  authRuntime.likeSyncTrusted = false;
+  useAuthStore.setState({ session: null, profile: null, error: null });
+}
+
+/** 登录或注册后，资料读取失败可离线保留会话，原生明确撤销时则终止登录。 */
+async function finishSignIn(session: AuthSession, generation: number, phase: string): Promise<void> {
+  if (generation !== authRuntime.sessionGeneration) return;
+  const epoch = await fetchLikeSessionEpochFor(generation);
+  if (generation !== authRuntime.sessionGeneration) return;
+  if (epoch === null) {
+    useAuthStore.setState({ session, profile: null, loading: false });
+    return;
+  }
+  const profile = await confirmSession(session, epoch).catch(() => undefined);
+  if (generation !== authRuntime.sessionGeneration) return;
+  if (profile === null) {
+    useAuthStore.setState({ session: null, profile: null, loading: false });
+    throw new Error("登录状态已失效，请重新登录");
+  }
+  useAuthStore.setState({ session, profile: profile ?? null, loading: false });
+  await resumeLikeSync(profile ?? null, generation, phase, epoch);
+}
+
 const createAuthState: StateCreator<AuthStore> = (set, get) => ({
   session: null,
   profile: null,
@@ -642,22 +673,7 @@ const createAuthState: StateCreator<AuthStore> = (set, get) => ({
     set({ loading: true, error: null });
     try {
       const session = await ipc.astralLogin(username, password);
-      // 登录请求也是 await：期间用户可能又发起登录 / 登出，旧链路一律作废，
-      // 不能把旧账号的会话与资料写回当前账号（task-9）。
-      if (generation !== authRuntime.sessionGeneration) return;
-      // 先取宿主 epoch 再确认身份；取不到就只落地会话、暂停同步（fail-closed）。
-      const epoch = await fetchLikeSessionEpochFor(generation);
-      if (generation !== authRuntime.sessionGeneration) return;
-      if (epoch === null) {
-        set({ session, profile: null, loading: false });
-        return;
-      }
-      const profile = await ipc.astralMe(epoch).catch(() => null);
-      if (generation !== authRuntime.sessionGeneration) return;
-      set({ session, profile, loading: false });
-      // 收藏归属检查（换号清库）+ 新账号的收藏同步：身份与隔离都通过才同步，
-      // 失败保持原 owner 并暂停同步（C01）。
-      await resumeLikeSync(profile, generation, "登录后", epoch);
+      await finishSignIn(session, generation, "登录后");
     } catch (err) {
       // 过期链路的失败（网络错误 / 旧账号密码错）与当前会话无关，
       // 不能写进新会话的 error / loading（task-9）。
@@ -682,18 +698,7 @@ const createAuthState: StateCreator<AuthStore> = (set, get) => ({
         email,
         nickname,
       );
-      // 注册同样是多段 await，过期链路的结果不能落到新会话上（task-9）。
-      if (generation !== authRuntime.sessionGeneration) return;
-      const epoch = await fetchLikeSessionEpochFor(generation);
-      if (generation !== authRuntime.sessionGeneration) return;
-      if (epoch === null) {
-        set({ session, profile: null, loading: false });
-        return;
-      }
-      const profile = await ipc.astralMe(epoch).catch(() => null);
-      if (generation !== authRuntime.sessionGeneration) return;
-      set({ session, profile, loading: false });
-      await resumeLikeSync(profile, generation, "注册后", epoch);
+      await finishSignIn(session, generation, "注册后");
     } catch (err) {
       if (generation !== authRuntime.sessionGeneration) return;
       set({
