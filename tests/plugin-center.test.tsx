@@ -94,7 +94,7 @@ it("保存后重开时仅下载 320 改变顺序，只借用所选 QQ 线路，�
   fireEvent.change(dialog.getByLabelText("所有音质"), { target: { value: "320" } });
   fireEvent.click(dialog.getByRole("button", { name: "下移 a" }));
   fireEvent.click(dialog.getByText("跨平台换源"));
-  fireEvent.click(dialog.getByLabelText(/kw\/kw-core/));
+  fireEvent.click(dialog.getByRole("checkbox", { name: /kw\/kw-core/ }));
   fireEvent.click(dialog.getByLabelText("qq · b"));
   fireEvent.click(dialog.getByText("数据源"));
   fireEvent.click(dialog.getByLabelText("搜索"));
