@@ -33,7 +33,7 @@ async function restore(): Promise<void> {
   const initial = await getSourceState();
   store.setLocal(initial);
   if (!initial.legacyPending?.length) return;
-  useSourceUpdateStore.setState({ migration: "running" });
+  useSourceUpdateStore.setState({ migration: "running", failedPlatforms: [] });
   try {
     // The old pack counter and third-party directories have no authority over an official plugin.
     const { local, entries, errors } = await discoverPlugins(initial, true);
@@ -41,14 +41,19 @@ async function restore(): Promise<void> {
     if (!local.repositories.length) store.setCatalog(local.revision, entries, errors);
     const offers = candidates(local, entries);
     const tokens: string[] = [];
+    const failedPlatforms: string[] = [];
     // Bound concurrent downloads, then commit once so that the engine sees a consistent catalog.
     for (let i = 0; i < offers.length; i += 2) {
       if (useSourceUpdateStore.getState().local?.revision !== local.revision) return;
-      const batch = await Promise.allSettled(offers.slice(i, i + 2).map(verifiedToken));
-      for (const item of batch) {
+      const providers = offers.slice(i, i + 2);
+      const batch = await Promise.allSettled(providers.map(verifiedToken));
+      batch.forEach((item, index) => {
         if (item.status === "fulfilled" && item.value) tokens.push(item.value);
-      }
+        else failedPlatforms.push(providers[index]!.platform);
+      });
     }
+    if (useSourceUpdateStore.getState().local?.revision !== local.revision) return;
+    useSourceUpdateStore.setState({ failedPlatforms });
     if (tokens.length) await applyLegacyMigration(local.revision, tokens, false);
   } finally {
     try { store.setLocal(await getSourceState()); }

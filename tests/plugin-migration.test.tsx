@@ -61,13 +61,35 @@ it("coalesces startup and manual retry, commits verified first versions together
   expect(migrateLegacyPlugins()).toBe(first);
   await Promise.all([first, waitForMigratingPlatform("qq")]);
   expect(installedIds).toEqual([["wyy", "qq"]]);
+  expect(useSourceUpdateStore.getState().failedPlatforms).toEqual(["kw", "bd"]);
   expect(useSourceUpdateStore.getState().migration).toBe("incomplete");
   expect(invoke.mock.calls.filter(([name]) => name === "source_plugin_catalog")).toHaveLength(1);
   expect(invoke.mock.calls.some(([, args]) => args.sha256 === files[1]?.sha256)).toBe(false);
   offline = false;
   await migrateLegacyPlugins();
   expect(installedIds).toEqual([["wyy", "qq"], ["kw"]]);
+  expect(useSourceUpdateStore.getState().failedPlatforms).toEqual(["bd"]);
   expect(useSourceUpdateStore.getState().local?.legacyPending).toEqual(["bd", "other"]);
+});
+
+it("migrates pending platforms from signed local files without a backend or third-party request", async () => {
+  current = { ...current, repositories: [] };
+  const files = [entry("wyy", 1), entry("qq", 1)].map((item, i) => ({ ...item, url: "", sha256: String(i).repeat(64) }));
+  invoke.mockImplementation(async (command: string, request: Record<string, unknown>) => {
+    if (command === "source_plugin_catalog") return { offline: true, plugins: files };
+    if (command === "source_plugin_stage") {
+      if (request.url !== "" || typeof request.offlinePlatform !== "string") throw new Error("remote request");
+      return { ...installed(request.offlinePlatform), installed: false, token: request.offlinePlatform };
+    }
+    if (command !== "source_plugin_migrate") throw new Error("unexpected operation");
+    expect(request.tokens).toEqual(["wyy", "qq"]);
+    current = { ...current, revision: 13, plugins: [installed(), installed("qq")], legacyPending: [], migrated: true };
+    return 13;
+  });
+  await migrateLegacyPlugins();
+  expect(current.migrated).toBe(true);
+  expect(useSourceUpdateStore.getState().migration).toBe("idle");
+  expect(invoke).toHaveBeenCalledTimes(4);
 });
 
 it("retries when connectivity returns and permanently respects a manual stop", async () => {

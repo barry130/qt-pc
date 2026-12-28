@@ -42,9 +42,21 @@ beforeEach(() => {
   useMusicSourceStore.setState({ activeSourceId: "wyy" });
   useSourceRegistryStore.setState({ sources: [] });
   const local = pluginState();
-  useSourceUpdateStore.setState({ local, offers: [], entries: [], errors: [] });
+  useSourceUpdateStore.setState({ ...useSourceUpdateStore.getInitialState(), local }, true);
   vi.mocked(source.getSourceState).mockResolvedValue(local);
   vi.mocked(source.changePlugin).mockResolvedValue(13);
+});
+
+it("shows the catalog problem next to the recovery action without suggesting a reconnect", async () => {
+  const local = { ...pluginState(), plugins: [], legacyDetected: true, migrated: false, legacyPending: ["qq"] };
+  vi.mocked(source.getSourceState).mockResolvedValue(local);
+  const reason = "此版本未配置官方插件服务";
+  vi.mocked(source.discoverPlugins).mockResolvedValueOnce({ local, entries: [], offers: [], errors: [reason] });
+  render(<PluginCenter />);
+  const section = (await screen.findByText(reason)).closest("section")!;
+  expect(within(section).getByRole("button", { name: "继续迁移" })).toBeTruthy();
+  expect(screen.getAllByText(reason)).toHaveLength(1);
+  expect(screen.queryByText(/联网后会重试/)).toBeNull();
 });
 
 // Use the engine's route validator and planner with in-memory plugins, including after a reload.

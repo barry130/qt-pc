@@ -528,12 +528,24 @@ impl AstralRequester {
         if let Some(body) = request.json_body {
             req = req.json(&body);
         }
-        let response = req
-            .send()
-            .await
-            .map_err(|_| "Astral 请求失败，请检查网络连接".to_owned())?;
+        let response = req.send().await.map_err(|err| {
+            if !plugin_catalog {
+                "Astral 请求失败，请检查网络连接"
+            } else if err.is_timeout() {
+                "官方插件目录请求超时，请稍后刷新或从文件安装"
+            } else {
+                "无法连接官方插件目录，请检查服务地址或网络连接"
+            }
+            .to_owned()
+        })?;
         let status = response.status().as_u16();
         let body = if plugin_catalog {
+            match status {
+                200..=299 | 401 => {}
+                404 | 405 | 410 => return Err("当前服务器未提供新版插件目录，请更新服务端或从文件安装".into()),
+                403 => return Err("当前账号无权访问插件目录".into()),
+                _ => return Err(format!("官方插件目录暂不可用（HTTP {status}）")),
+            }
             let bytes = crate::commands::read_source_body(response, 4 * 1024 * 1024).await?;
             String::from_utf8(bytes).map_err(|_| "插件目录响应编码无效".to_owned())?
         } else {
