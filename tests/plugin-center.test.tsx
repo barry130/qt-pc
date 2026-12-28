@@ -23,6 +23,9 @@ vi.mock("@/source-scripts/source-update", async (original) => ({
   getSourceState: vi.fn(),
   saveRoutes: vi.fn(),
   previewPlugin: vi.fn(),
+  decryptPreview: vi.fn(),
+  discardPreview: vi.fn(),
+  unlockPlugin: vi.fn(),
   installPlugin: vi.fn(),
   changePlugin: vi.fn(),
   discoverPlugins: vi.fn(async (local: source.SourceStateVo) => ({ local, entries: [], offers: [], errors: [] })),
@@ -98,6 +101,22 @@ function renderWithRoutes(state = pluginState()) {
     return within(await screen.findByRole("dialog"));
   };
 }
+
+it("旧官方登录线路只显示七个中文档位，普通线路保留自己的音质标识", async () => {
+  const state = pluginState();
+  const manifest = state.plugins[0]!.manifest;
+  if (manifest.format !== "script") throw new Error("fixture");
+  const ids = ["standard", "higher", "exhigh", "lossless", "hires", "jyeffect", "jymaster"];
+  const labels = ["标准", "较高", "极高", "无损", "高解析度无损", "高清臻音", "超清母带"];
+  manifest.auth = { officialQualities: ids.map((id, i) => ({ id, name: labels[i]! })) };
+  manifest.lines.unshift({ id: "official:wyy", name: "官方登录线路", kind: "official", requiresLogin: true,
+    qualities: [...ids, "128", "320", "flac", "flac24bit"] });
+  const dialog = await renderWithRoutes(state)();
+  expect(dialog.getByText(labels.join(" · "))).toBeTruthy();
+  expect(dialog.queryByText(/standard · higher/)).toBeNull();
+  expect(dialog.getAllByText("128 · 320")).toHaveLength(3);
+  expect(manifest.lines[0]!.qualities).toHaveLength(11);
+});
 
 it("保存后重开时仅下载 320 改变顺序，只借用所选 QQ 线路，并保留数据开关", async () => {
   const open = renderWithRoutes();
@@ -296,4 +315,38 @@ it("发现更新后先对下载内容预览授权，确认后仅提交原生令�
   expect(source.installPlugin).not.toHaveBeenCalled();
   fireEvent.click(within(dialog).getByText("确认安装"));
   await waitFor(() => expect(source.installPlugin).toHaveBeenCalledWith("preview"));
+});
+
+it("加密插件先解锁再授权，解锁码仅交给本次原生预览", async () => {
+  const file = { token: "pending", pending: "unlock" as const };
+  vi.mocked(source.previewPlugin).mockResolvedValueOnce(file);
+  vi.mocked(source.decryptPreview).mockResolvedValueOnce({ ...preview, encrypted: true });
+  render(<PluginCenter />);
+  fireEvent.click(screen.getByText("从文件安装"));
+  const field = await screen.findByLabelText("插件解锁码");
+  expect(field.getAttribute("type")).toBe("password");
+  fireEvent.change(field, {target: {value:"sample"}});
+  fireEvent.click(screen.getByRole("button", {name:"解锁插件"}));
+  expect(await screen.findByText("确认安装")).toBeTruthy();
+  expect(source.decryptPreview).toHaveBeenCalledWith(file, "sample");
+  expect(source.installPlugin).not.toHaveBeenCalled();
+  expect(screen.queryByLabelText("插件解锁码")).toBeNull();
+  fireEvent.click(screen.getByText("确认安装"));
+  await waitFor(() => expect(source.installPlugin).toHaveBeenCalledWith("preview"));
+});
+
+it("LX 线路并入平台排序，锁定的线路隐藏", async () => {
+  const state = pluginState();
+  const make = (locked: boolean): source.PluginSlot => {
+    const id = locked ? "inactive" : "active";
+    return { ...installed(id), locked, manifest: {
+      apiVersion: 2, format:"lx", permissions:["network"], name:id, id:"lx."+id, platform:"lx_"+id,
+      systems:[1103], versionCode:1, versionName:"1", features:{}, lines:[{name:"LX · "+id,
+        id:"lx:"+id+":wyy", targetPlatform:"wyy", kind:"lx", qualities:["320"]}],
+    }};
+  };
+  state.plugins.push(make(false), make(true));
+  const dialog = await renderWithRoutes(state)();
+  expect(dialog.getByText("LX · active")).toBeTruthy();
+  expect(dialog.queryByText("LX · inactive")).toBeNull();
 });

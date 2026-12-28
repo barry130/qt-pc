@@ -4,14 +4,34 @@ export function lineKey(ref: LineRef): string {
   return ref.platform + "/" + ref.lineId;
 }
 
+export function routeQualityName(manifest: PluginManifest | undefined, id: string) {
+  if (manifest?.format !== "script") return id;
+  return manifest.auth?.officialQualities?.find(item => item.id === id)?.name || id;
+}
+
+export function withExternalLines(state: SourceStateVo, manifest: PluginManifest): PluginManifest {
+  if (manifest.format !== "script") return manifest;
+  const extensions = state.plugins.flatMap(slot =>
+    slot.enabled && !slot.locked && slot.manifest.format === "lx" && slot.manifest.systems.includes(state.platform)
+      ? slot.manifest.lines.filter(line => line.targetPlatform === manifest.platform) : []);
+  return extensions.length ? { ...manifest, lines: [...manifest.lines, ...extensions] } : manifest;
+}
+
 export function linesOf(manifest: PluginManifest, routes: PlatformRoutes, system?: PluginSystem): LineDescriptor[] {
-  const lines = [...manifest.lines, ...(routes.customLines ?? [])];
+  const profile = manifest.format === "script" ? manifest.auth?.officialQualities : undefined;
+  const lines = manifest.lines.map(line => {
+    if (!line.requiresLogin || !profile?.length) return line;
+    const qualities = profile.map(item => item.id).filter(id => line.qualities.includes(id));
+    return { ...line, qualities };
+  });
+  lines.push(...routes.customLines ?? []);
   return system ? lines.filter(line => !line.systems || line.systems.includes(system)) : lines;
 }
 
 export function supportsData(manifest: PluginManifest, capability: DataCapability) {
   if (manifest.format === "http") return !!manifest.data && Object.hasOwn(manifest.data, capability);
-  if (capability === "account") return manifest.permissions.includes("account");
+  if (manifest.format === "lx") return false;
+  if (capability === "account") return manifest.format === "script" && manifest.permissions.includes("account");
   return manifest.features?.[capability] !== false;
 }
 
@@ -79,11 +99,11 @@ export function replaceRoutes(state: SourceStateVo, platform: string, draft: Pla
 
 export function borrowable(state: SourceStateVo, platform: string) {
   if (platform === "bili") return [];
-  return state.plugins.flatMap(({ enabled, manifest }) => {
+  return state.plugins.flatMap(({ enabled, locked, manifest }) => {
     const target = manifest.platform;
     const routes = state.routes[target] ?? {};
-    if (target === "bili" || target === platform || !enabled || !canMatch(manifest, routes)) return [];
-    return orderedLines(manifest, routes, "", "").filter(line => line.borrow !== false &&
+    if (target === "bili" || target === platform || !enabled || locked || !canMatch(manifest, routes)) return [];
+    return orderedLines(withExternalLines(state, manifest), routes, "", "").filter(line => line.borrow !== false &&
       (!line.systems || line.systems.includes(state.platform)) &&
       !routes.disabled?.includes(line.id) && !routes.noBorrow?.includes(line.id)).map(line => ({
         ref: { platform: target, lineId: line.id }, name: manifest.name + " · " + line.name,

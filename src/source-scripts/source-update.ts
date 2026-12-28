@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { sourceState } from "@/services/ipc";
+import { engineInvoke } from "@/source-engine/client";
 import { stripErrorUrls } from "@/lib/utils";
 import type { MusicInfo } from "./qt-contract/contract";
 
@@ -23,7 +24,9 @@ export interface LineDescriptor {
   id: string;
   name: string;
   qualities: string[];
-  kind?: "native" | "official" | "http";
+  kind?: "native" | "official" | "http" | "lx" | "musicfree";
+  targetPlatform?: string;
+  lxSource?: string;
   systems?: PluginSystem[];
   requiresLogin?: boolean;
   borrow?: boolean;
@@ -89,20 +92,35 @@ export interface OfficialPlugin extends PluginIdentity {
   format: "script";
   permissions: ("network" | "account")[];
   features: Partial<Record<DataCapability, boolean>>;
+  auth?: {
+    officialQualities?: { id: string; name: string; min?: string }[];
+    officialAliases?: Record<string, string>;
+  };
   lines: LineDescriptor[];
   sheetHosts?: string[];
 }
 
-export type PluginManifest = HttpPlugin | OfficialPlugin;
+export interface ExternalPlugin extends PluginIdentity {
+  format: "lx" | "musicfree";
+  permissions: ["network"];
+  lines: LineDescriptor[];
+  features: Partial<Record<DataCapability, boolean>>;
+  data?: Record<string, boolean>;
+  methods?: string[];
+}
+
+export type PluginManifest = HttpPlugin | OfficialPlugin | ExternalPlugin;
 
 interface PluginVersion {
   manifest: PluginManifest;
+  encrypted?: boolean;
   sha256: string;
   sourceUrl: string | null;
 }
 
 export interface PluginSlot extends PluginVersion {
   previous: PluginVersion | null;
+  locked?: boolean;
   enabled: boolean;
   pinned: boolean;
   error: string | null;
@@ -136,7 +154,7 @@ export interface CatalogEntry {
   versionCode: number;
   versionName: string;
   name: string;
-  format: "http" | "script";
+  format: PluginManifest["format"];
   systems: number[];
   url: string;
   sha256: string;
@@ -147,7 +165,7 @@ export interface CatalogEntry {
   permissions?: string[];
 }
 
-export type PluginAction = "enable" | "disable" | "pin" | "unpin" | "rollback" | "uninstall";
+export type PluginAction = "lock" | "enable" | "disable" | "pin" | "unpin" | "rollback" | "uninstall";
 
 export const getSourceState = (): Promise<SourceStateVo> => sourceState();
 
@@ -155,7 +173,7 @@ export function isPluginLink(text: string): boolean {
   try {
     const url = new URL(text);
     return url.protocol === "https:" && !url.username && !url.password &&
-      /\.(?:qtplugin|json)$/i.test(url.pathname);
+      /\.(?:qtplugin|json|js)$/i.test(url.pathname);
   } catch { return false; }
 }
 
@@ -163,7 +181,7 @@ function validEntry(entry: CatalogEntry, platform: number, offline: boolean): bo
   if (!entry || entry.apiVersion !== HOST_API_VERSION || typeof entry.id !== "string" ||
       typeof entry.platform !== "string" || typeof entry.name !== "string" || !entry.name.trim() ||
       typeof entry.versionName !== "string" || !Number.isSafeInteger(entry.versionCode) || entry.versionCode <= 0 ||
-      !["http", "script"].includes(entry.format) || !Array.isArray(entry.systems) || !entry.systems.includes(platform) ||
+      !["http", "script", "lx", "musicfree"].includes(entry.format) || !Array.isArray(entry.systems) || !entry.systems.includes(platform) ||
       !Number.isSafeInteger(entry.size) || entry.size < 1 || entry.size > 4194304 ||
       !/^[\da-f]{64}$/i.test(entry.sha256) || typeof entry.url !== "string") return false;
   if (offline) {
@@ -227,21 +245,59 @@ export async function discoverPlugins(state: SourceStateVo, officialOnly = false
   return { local, entries, errors, offers: pluginUpdates(local, entries) };
 }
 
-/** Show permissions from the downloaded file, never from an untrusted directory. */
-export async function previewPlugin(source: CatalogEntry | string | null): Promise<PluginPreview | null> {
-  if (source === null) return invoke("source_plugin_file");
-  const request = typeof source === "string" ? { url: source.trim() } :
-    { url: source.url, size: source.size, sha256: source.sha256,
-      ...(source.offline && source.repository === null ? { offlinePlatform: source.platform } : {}) };
-  const preview = await invoke<PluginPreview>("source_plugin_stage", request);
+export interface LockedPreview {
+  pending: "unlock";
+  token: string;
+  entry?: CatalogEntry;
+}
+type NativePreview = PluginPreview | LockedPreview | { pending: "inspect"; token: string };
+
+export async function discardPreview(token: string): Promise<void> {
+  await invoke("source_plugin_discard", { token }).catch(() => undefined);
+}
+
+async function identify(file: PluginPreview | { pending: "inspect"; token: string }, entry?: CatalogEntry) {
+  let preview: PluginPreview;
+  if ("pending" in file) {
+    try {
+      const result = await engineInvoke("inspectExternalPlugin", { token: file.token }, 12000);
+      if (!result?.manifest || typeof result.token !== "string") throw new Error("无法识别脚本，请确认插件引擎已就绪");
+      preview = result as unknown as PluginPreview;
+    } catch (error) {
+      await discardPreview(file.token);
+      throw error;
+    }
+  } else preview = file;
   const { manifest } = preview;
-  if (typeof source !== "string" && (source.id !== manifest.id || source.platform !== manifest.platform ||
-    source.format !== manifest.format || source.versionCode !== manifest.versionCode ||
-    source.versionName !== manifest.versionName || (source.permissions !== undefined &&
-      JSON.stringify(source.permissions) !== JSON.stringify(manifest.permissions)))) {
+  if (entry && (entry.id !== manifest.id || entry.platform !== manifest.platform ||
+    entry.format !== manifest.format || entry.versionCode !== manifest.versionCode ||
+    entry.versionName !== manifest.versionName || (entry.permissions !== undefined &&
+      JSON.stringify(entry.permissions) !== JSON.stringify(manifest.permissions)))) {
+    if (preview.token) await discardPreview(preview.token);
     throw new Error("目录描述与插件身份不一致，请刷新");
   }
   return preview;
+}
+
+/** Validate the downloaded bytes before displaying permissions, also after unlocking. */
+export async function previewPlugin(source: CatalogEntry | string | null): Promise<PluginPreview | LockedPreview | null> {
+  const entry = source && typeof source !== "string" ? source : undefined;
+  const file = source === null ? await invoke<NativePreview | null>("source_plugin_file") :
+    await invoke<NativePreview>("source_plugin_stage", typeof source === "string" ? { url: source.trim() } :
+      { url: source.url, size: source.size, sha256: source.sha256,
+        ...(source.offline && source.repository === null ? { offlinePlatform: source.platform } : {}) });
+  if (!file) return null;
+  if ("pending" in file && file.pending === "unlock") return { ...file, entry };
+  return identify(file, entry);
+}
+
+export async function decryptPreview(file: LockedPreview, code: string): Promise<PluginPreview> {
+  const opened = await invoke<PluginPreview | { pending: "inspect"; token: string }>("source_plugin_decrypt", { token: file.token, code });
+  return identify(opened, file.entry);
+}
+
+export function unlockPlugin(id: string, revision: number, code: string): Promise<number> {
+  return invoke("source_plugin_unlock", { id, revision, code });
 }
 
 export function applyLegacyMigration(revision: number, tokens: string[], skip: boolean): Promise<number> {

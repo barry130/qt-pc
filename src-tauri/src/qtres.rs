@@ -363,7 +363,10 @@ fn engine_page_response() -> Response<Vec<u8>> {
         )
         // 引擎页必须即时生效（平台插件应用 = 重建窗口重新拉取）
         .header(header::CACHE_CONTROL, "no-store")
-        .body(ENGINE_INDEX_HTML.replace("/*__PLUGIN_HOST__*/", include_str!("plugin_host.js")).into_bytes())
+        .body(ENGINE_INDEX_HTML
+            .replace("/*__PLUGIN_HOST__*/", include_str!("plugin_host.js"))
+            .replace("/*__PLUGIN_COMPAT__*/", include_str!("compat_runtime.js"))
+            .into_bytes())
         .unwrap()
 }
 

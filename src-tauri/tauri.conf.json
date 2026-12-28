@@ -36,7 +36,7 @@
     "active": true,
     "targets": ["nsis"],
     "useLocalToolsDir": true,
-    "resources": ["licenses/opus.txt"],
+    "resources": ["licenses/opus.txt", "licenses/plugin-compat.txt"],
     "fileAssociations": [
       {
         "ext": ["mp3", "flac", "wav", "ogg", "m4a"],

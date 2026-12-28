@@ -8,6 +8,7 @@
     <script type="module">
       "use strict";
       /*__PLUGIN_HOST__*/
+      /*__PLUGIN_COMPAT__*/
 
       const internals = await waitInternals();
       const invoke = internals.invoke.bind(internals);
@@ -157,6 +158,7 @@
             const errors = [];
             const routes = Object.create(null);
             for (const slot of state.plugins) {
+              if (slot.locked) continue;
               try {
                 const meta = QuietMusicHost.validateManifest(slot.manifest);
                 plugins.push(slot);
@@ -168,12 +170,13 @@
             }
             status.revision = state.revision;
             status.detail = errors.join("；") || null;
-            status.plugins = plugins.filter(slot => slot.enabled).map(({ manifest }) => ({
+            status.plugins = plugins.filter(slot => slot.enabled && slot.manifest.format !== "lx").map(({ manifest }) => ({
               id: manifest.id, platform: manifest.platform, code: manifest.versionCode, version: manifest.versionName,
             }));
             runtime = QuietMusicHost.create({
               plugins, routes, platform: state.platform,
               load: id => loadOfficial(id, state.revision),
+              loadExternal: id => invoke("source_plugin_external", { id, revision: state.revision }),
               request: (url, options) => invoke("builtin_request", { url, options: options || null }),
               onLoad(id, success) {
                 const revision = state.revision;
@@ -204,6 +207,15 @@
           if (entry === "sourcePolicyStatus" && args?.refresh === true) await refresh(false);
           await pending;
           if (kind === "status") return reply(status);
+          if (entry === "inspectExternalPlugin") {
+            const token = args.token;
+            const source = await invoke("source_plugin_external", { token });
+            const state = await invoke("source_state");
+            const meta = await QuietMusicCompat.inspect(source, state.platform);
+            const manifest = QuietMusicHost.validateManifest(meta);
+            const preview = await invoke("source_plugin_identified", { token, manifest });
+            return reply({ result: JSON.stringify(preview) });
+          }
           if (entry === "validatePluginRoute") {
             QuietMusicHost.validateRoute(args.route, args.manifest);
             return reply({ result: JSON.stringify({ ok: true }) });

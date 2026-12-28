@@ -8,9 +8,9 @@ import { stripErrorUrls } from "@/lib/utils";
 import * as ipc from "@/services/ipc";
 import { engineInvoke } from "@/source-engine/client";
 import {
-  changePlugin, discoverPlugins, getSourceState, installPlugin, isPluginLink,
+  changePlugin, decryptPreview, discardPreview, discoverPlugins, getSourceState, installPlugin, isPluginLink,
   previewPlugin, revokedPlugin, saveRepositories, type CatalogEntry, type LineRef, type PluginAction,
-  type PluginManifest, type PluginPreview, type PluginSlot, type SourceStateVo,
+  unlockPlugin, type LockedPreview, type PluginManifest, type PluginPreview, type PluginSlot, type SourceStateVo,
 } from "@/source-scripts/source-update";
 import { migrateLegacyPlugins, stopLegacyMigration } from "@/source-scripts/plugin-migration";
 import { useSourceUpdateStore } from "@/stores/source-update";
@@ -19,7 +19,7 @@ import { useSourceRegistryStore } from "@/stores/sourceRegistry";
 import { toastError, toastSuccess } from "@/stores/toast";
 import { Button, ConfirmDialog, IconButton, Input, Modal, Select } from "@/components/ui";
 import { PluginRoutes } from "./PluginRoutes";
-import { linesOf } from "@/source-scripts/plugin-routes";
+import { linesOf, withExternalLines } from "@/source-scripts/plugin-routes";
 import { SettingRow } from "../controls";
 import { useNavigate } from "@tanstack/react-router";
 import { clearPackageContinuation, usePackageContinuation } from "@/stores/packageContinuation";
@@ -81,6 +81,9 @@ function Permissions({ preview, busy, onClose, onConfirm }: {
 }) {
   const t = useT();
   const { manifest: meta, sourceUrl, sha256, size } = preview;
+  const external = meta.format === "lx" || meta.format === "musicfree";
+  const kind = meta.format === "lx" ? "LX" : meta.format === "musicfree" ? "MusicFree" :
+    t(meta.format === "script" ? "plugin.script" : "plugin.http");
   const data = meta.format === "http" ? Object.keys(meta.data ?? {}) :
     Object.entries(meta.features ?? {}).filter(([, enabled]) => enabled).map(([name]) => name);
   return (
@@ -91,14 +94,16 @@ function Permissions({ preview, busy, onClose, onConfirm }: {
       </>}>
       <div className="space-y-3 break-words text-xs">
         {preview.recovery && <p className="text-destructive">{t("plugin.recoveryHint")}</p>}
-        <div>{meta.id} · {meta.platform} · {t(meta.format === "script" ? "plugin.script" : "plugin.http")}</div>
+        <div>{kind} · {meta.author || meta.id}{preview.encrypted && " · " + t("plugin.encrypted")}</div>
+        {preview.installed && external && <p>{t("plugin.replaceScript")}</p>}
+        {meta.format === "lx" && <p>{t("plugin.lxHint")}</p>}
         <ul className="list-disc space-y-1 pl-5">
-          <li>{t("plugin.network")}</li>
+          <li>{t(external ? "plugin.scriptSandbox" : "plugin.network")}</li>
           {meta.format === "script" && meta.permissions.includes("account") && <li>{t("plugin.accountGrant")}</li>}
           {meta.format === "http" && <li>{t("plugin.domains")} · {meta.domains.join(", ")}</li>}
         </ul>
         {!!data.length && <div>{t("plugin.dataTypes")} · {data.join(" · ")}</div>}
-        <div>{t("plugin.own")} · {meta.lines.map(line => line.name).join(" · ") || "—"}</div>
+        <div>{t("plugin.own")} · {meta.lines.map(line => line.targetPlatform || line.name).join(" · ") || "—"}</div>
         {Array.isArray(meta.notes) && <p>{meta.notes.filter(item => typeof item === "string").join(" · ")}</p>}
         <div className="break-all text-muted-foreground">{t("plugin.source")} · {sourceUrl ? new URL(sourceUrl).origin : t("plugin.file")}</div>
         <div className="break-all text-muted-foreground">{Math.ceil(size / 1024)} KiB · SHA-256 {sha256}</div>
@@ -128,6 +133,8 @@ export function PluginCenter(): React.JSX.Element {
   const [repo, setRepo] = useState("");
   const [clipTip, setClipTip] = useState<string | null>(null);
   const [preview, setPreview] = useState<PluginPreview | null>(null);
+  const [unlock, setUnlock] = useState<LockedPreview | { id: string; revision: number } | null>(null);
+  const [code, setCode] = useState("");
   const [confirm, setConfirm] = useState<{ slot: PluginSlot; action: "rollback" | "uninstall"; revision: number } | null>(null);
   const [settings, setSettings] = useState<{ state: SourceStateVo; manifest: PluginManifest; defaults: LineRef[] } | null>(null);
   const [error, setError] = useState("");
@@ -151,7 +158,7 @@ export function PluginCenter(): React.JSX.Element {
   useEffect(() => { void refresh(true); }, [refresh]);
   useTauriEvent(ipc.SOURCE_PLUGINS_CHANGED_EVENT, () => void refresh(false));
 
-  const clipboardBusy = busy || !!confirm || !!settings || stopRevision !== null;
+  const clipboardBusy = busy || !!unlock || !!confirm || !!settings || stopRevision !== null;
   useEffect(() => {
     let disposed = false;
     const checkClipboard = (): void => {
@@ -199,16 +206,45 @@ export function PluginCenter(): React.JSX.Element {
       await refresh(false);
     } finally { setBusy(false); }
   };
+  const review = async (item: PluginPreview) => {
+    const result = await engineInvoke("validatePluginManifest", { manifest: item.manifest });
+    if (!result?.ok) {
+      await discardPreview(item.token);
+      throw new Error(t("plugin.verify"));
+    }
+    setPreview(item);
+  };
   const stage = (source: CatalogEntry | string | null) => void run(async () => {
     const item = await previewPlugin(source);
     if (!item) {
       if (pending) clearPackageContinuation(pending);
       return;
     }
-    const result = await engineInvoke("validatePluginManifest", { manifest: item.manifest });
-    if (!result?.ok) throw new Error(t("plugin.verify"));
-    setPreview(item);
+    if ("pending" in item) setUnlock(item);
+    else await review(item);
   });
+  const unlockCurrent = () => void run(async () => {
+    if (!unlock || !code.trim()) return;
+    const secret = code.trim();
+    setCode("");
+    if ("pending" in unlock) {
+      const item = await decryptPreview(unlock, secret);
+      setUnlock(null);
+      await review(item);
+    } else {
+      await unlockPlugin(unlock.id, unlock.revision, secret);
+      setUnlock(null);
+      await refresh(false);
+      toastSuccess(t("plugin.changed"));
+    }
+  });
+  const closeUnlock = () => {
+    if (unlock && "pending" in unlock) void discardPreview(unlock.token);
+    setUnlock(null);
+    setCode("");
+    setError("");
+    if (pending) clearPackageContinuation(pending);
+  };
   const apply = (slot: PluginSlot, action: PluginAction, revision: number) => void run(async () => {
     await changePlugin(slot.manifest.id, action, revision);
     setConfirm(null);
@@ -218,7 +254,7 @@ export function PluginCenter(): React.JSX.Element {
   const configure = (state: SourceStateVo, manifest: PluginManifest) => void run(async () => {
     const result = await engineInvoke("defaultPluginRoutes", { platform: manifest.platform });
     if (!Array.isArray(result?.fallback)) throw new Error(t("plugin.verify"));
-    setSettings({ state, manifest, defaults: result.fallback as LineRef[] });
+    setSettings({ state, manifest: withExternalLines(state, manifest), defaults: result.fallback as LineRef[] });
   });
   const repositories = (state: SourceStateVo, next: string[]) => void run(async () => {
     await saveRepositories(next, state.revision);
@@ -268,12 +304,13 @@ export function PluginCenter(): React.JSX.Element {
           void ipc.openExternalUrl(officialSitePath(siteUrl, OFFICIAL_SOURCE_SETUP_PATH)).catch(() => undefined);
         }}>{t("plugin.manual")}</Button>}
       </div>
-      {clipTip && !preview && <div className="flex items-center gap-2">
+      <p className="text-muted-foreground">{t("plugin.formats")}</p>
+      {clipTip && !preview && !unlock && <div className="flex items-center gap-2">
         <span className="flex-1">{t("plugin.clipboard")} · {new URL(clipTip).hostname}</span>
         <Button disabled={busy} onClick={() => { setUrl(clipTip); stage(clipTip); setClipTip(null); }}>{t("plugin.preview")}</Button>
         <IconButton label={t("plugin.cancel")} onClick={() => setClipTip(null)}><X /></IconButton>
       </div>}
-      {error && <p role="alert" className="text-destructive">{error}</p>}
+      {error && !unlock && <p role="alert" className="text-destructive">{error}</p>}
       <section>
         <h3 className="mb-1 text-sm font-medium">{t("plugin.installed")}</h3>
         <div className="divide-y divide-border/60">
@@ -282,20 +319,31 @@ export function PluginCenter(): React.JSX.Element {
             const meta = slot.manifest;
             const revoked = revokedPlugin(local, meta);
             const offer = offers.find(item => item.id === meta.id);
-            const count = linesOf(meta, local.routes[meta.platform] ?? {}, local.platform).length;
+            const count = linesOf(withExternalLines(local, meta), local.routes[meta.platform] ?? {}, local.platform).length;
             return (
               <div key={meta.id} className="flex flex-wrap items-center gap-2 py-3">
                 <div className="min-w-40 flex-1 space-y-1">
                   <h4 className="break-words font-medium">{meta.name} · {meta.versionName}</h4>
-                  <p className="text-muted-foreground">{t(slot.enabled ? "plugin.enabled" : "plugin.disabled")} · {t("plugin.routeCount", { count })}
+                  <p className="text-muted-foreground">{t(slot.locked ? "plugin.locked" : slot.enabled ? "plugin.enabled" : "plugin.disabled")}
+                    {!slot.locked && " · " + t("plugin.routeCount", { count })}
+                    {meta.format === "lx" && " · LX · " + meta.lines.map(line => line.targetPlatform).join(" / ")}
+                    {meta.format === "musicfree" && " · MusicFree"}
+                    {slot.encrypted && " · " + t("plugin.encrypted")}
                     {slot.pinned && " · " + t("plugin.pinned")}</p>
+                  {meta.format === "lx" && <p className="text-muted-foreground">{t("plugin.lxHint")}</p>}
                   {slot.error && <div className="text-destructive">{stripErrorUrls(slot.error)}</div>}
                 </div>
                 {offer && <Button variant="primary" disabled={busy} onClick={() => stage(offer)}>
                   {t(revoked ? "plugin.recover" : "plugin.update", { version: offer.versionName })}</Button>}
-                <Button disabled={busy} onClick={() => configure(local, meta)}>{t("plugin.configure")}</Button>
-                <Button variant="outline" disabled={busy || revoked} onClick={() => apply(slot, slot.enabled ? "disable" : "enable", local.revision)}>
-                  {t(slot.enabled ? "plugin.disable" : "plugin.enable")}</Button>
+                {slot.locked && <Button variant="primary" disabled={busy || revoked} onClick={() => {
+                  setError("");
+                  setUnlock({ id: meta.id, revision: local.revision });
+                }}>{t("plugin.unlock")}</Button>}
+                {slot.encrypted && !slot.locked && <Button disabled={busy} onClick={() => apply(slot, "lock", local.revision)}>
+                  {t("plugin.lock")}</Button>}
+                {!slot.locked && meta.format !== "lx" && <Button disabled={busy} onClick={() => configure(local, meta)}>{t("plugin.configure")}</Button>}
+                {(!slot.locked || slot.enabled) && <Button variant="outline" disabled={busy || revoked} onClick={() => apply(slot, slot.enabled ? "disable" : "enable", local.revision)}>
+                  {t(slot.enabled ? "plugin.disable" : "plugin.enable")}</Button>}
                 <Button variant="ghost" disabled={busy} onClick={() => apply(slot, slot.pinned ? "unpin" : "pin", local.revision)}>
                   {t(slot.pinned ? "plugin.unpin" : "plugin.pin")}</Button>
                 {slot.previous && <Button variant="ghost" disabled={busy} onClick={() =>
@@ -343,7 +391,19 @@ export function PluginCenter(): React.JSX.Element {
             icon={<Plus className="h-4 w-4" />}>{t("plugin.addRepo")}</Button>
         </div>
       </section>
+      {unlock && <Modal open title={t("plugin.unlock")} description={t("plugin.unlockHint")}
+        onClose={closeUnlock} dismissible={!busy} footer={<>
+          <Button variant="ghost" disabled={busy} onClick={closeUnlock}>{t("plugin.cancel")}</Button>
+          <Button variant="primary" disabled={busy || !code.trim()} onClick={unlockCurrent}>{t("plugin.unlock")}</Button>
+        </>}>
+        <Input type="password" autoComplete="off" maxLength={80} value={code} disabled={busy}
+          aria-label={t("plugin.unlockCode")} placeholder={t("plugin.unlockCode")}
+          onChange={event => setCode(event.target.value)}
+          onKeyDown={event => { if (event.key === "Enter" && !event.nativeEvent.isComposing) unlockCurrent(); }} />
+        {error && <p role="alert" className="mt-2 text-destructive">{error}</p>}
+      </Modal>}
       {preview && <Permissions preview={preview} busy={busy} onClose={() => {
+        void discardPreview(preview.token);
         setPreview(null);
         if (pending) clearPackageContinuation(pending);
       }}
