@@ -18,6 +18,7 @@ import { useSourceRegistryStore } from "@/stores/sourceRegistry";
 import { toastError, toastSuccess } from "@/stores/toast";
 import { Button, ConfirmDialog, IconButton, Input, Modal, Select } from "@/components/ui";
 import { PluginRoutes } from "./PluginRoutes";
+import { linesOf } from "@/source-scripts/plugin-routes";
 import { SettingRow } from "../controls";
 import { useNavigate } from "@tanstack/react-router";
 import { clearPackageContinuation, usePackageContinuation } from "@/stores/packageContinuation";
@@ -253,7 +254,7 @@ export function PluginCenter(): React.JSX.Element {
             const meta = slot.manifest;
             const revoked = revokedPlugin(local, meta);
             const offer = offers.find(item => item.id === meta.id);
-            const count = meta.lines.length + (local.routes[meta.platform]?.customLines?.length ?? 0);
+            const count = linesOf(meta, local.routes[meta.platform] ?? {}, local.platform).length;
             return (
               <div key={meta.id} className="flex flex-wrap items-center gap-2 py-3">
                 <div className="min-w-40 flex-1 space-y-1">

@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 import { PluginCenter } from "@/components/settings/sections/PluginCenter";
 import * as source from "@/source-scripts/source-update";
+import { engineInvoke } from "@/source-engine/client";
 import { useSourceUpdateStore } from "@/stores/source-update";
 import { useSourceRegistryStore } from "@/stores/sourceRegistry";
 import { useMusicSourceStore } from "@/stores/musicSource";
@@ -19,6 +21,7 @@ vi.mock("@/hooks/useTauriEvent", () => ({ useTauriEvent: () => {} }));
 vi.mock("@/source-scripts/source-update", async (original) => ({
   ...await original<typeof source>(),
   getSourceState: vi.fn(),
+  saveRoutes: vi.fn(),
   previewPlugin: vi.fn(),
   installPlugin: vi.fn(),
   changePlugin: vi.fn(),
@@ -33,6 +36,7 @@ const preview = { ...installed("kw"), token: "preview", installed: false, size: 
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.mocked(engineInvoke).mockResolvedValue({ ok: true });
   site.url = "";
   usePackageContinuation.setState({ pending: null });
   useMusicSourceStore.setState({ activeSourceId: "wyy" });
@@ -41,6 +45,125 @@ beforeEach(() => {
   useSourceUpdateStore.setState({ local, offers: [], entries: [], errors: [] });
   vi.mocked(source.getSourceState).mockResolvedValue(local);
   vi.mocked(source.changePlugin).mockResolvedValue(13);
+});
+
+// Use the engine's route validator and planner with in-memory plugins, including after a reload.
+function renderWithRoutes(state = pluginState()) {
+  const code = readFileSync("src-tauri/src/plugin_host.js", "utf8");
+  const host = new Function("globalThis", code + "\nreturn globalThis.QuietMusicHost;")({});
+  vi.mocked(source.getSourceState).mockImplementation(async () => state);
+  vi.mocked(source.saveRoutes).mockImplementation(async (routes, revision) => {
+    if (revision !== state.revision) throw new Error("stale revision");
+    state = { ...state, routes: structuredClone(routes), revision: revision + 1 };
+    return state.revision;
+  });
+  vi.mocked(engineInvoke).mockImplementation(async (entry, args) => {
+    if (entry === "defaultPluginRoutes") return { fallback: host.defaultRoutes(args.platform) };
+    if (entry === "validatePluginRoute") {
+      host.validateRoute(args.route, args.manifest);
+      return { ok: true };
+    }
+    if (entry !== "routePreview") throw new Error(entry);
+    const runtime = host.create({
+      ...state,
+      load(id: string) {
+        const manifest = state.plugins.find(slot => slot.manifest.id === id)!.manifest;
+        return {
+          describe: () => manifest,
+          create: () => ({
+            data: { setSourcePolicy() {} }, resolve() {}, tiers: (quality: string) => [[quality]],
+          }),
+        };
+      },
+    });
+    try { return JSON.parse(await runtime.entries.routePreview(args)); }
+    finally { runtime.close(); }
+  });
+  useSourceUpdateStore.setState({ local: state });
+  render(<PluginCenter />);
+  return async () => {
+    fireEvent.click(screen.getAllByText("配置")[0]!);
+    return within(await screen.findByRole("dialog"));
+  };
+}
+
+it("保存后重开时仅下载 320 改变顺序，只借用所选 QQ 线路，并保留数据开关", async () => {
+  const open = renderWithRoutes();
+  const dialog = await open();
+  fireEvent.change(dialog.getByLabelText("所有用途"), { target: { value: "download" } });
+  fireEvent.change(dialog.getByLabelText("所有音质"), { target: { value: "320" } });
+  fireEvent.click(dialog.getByRole("button", { name: "下移 a" }));
+  fireEvent.click(dialog.getByText("跨平台换源"));
+  fireEvent.click(dialog.getByLabelText(/kw\/kw-core/));
+  fireEvent.click(dialog.getByLabelText("qq · b"));
+  fireEvent.click(dialog.getByText("数据源"));
+  fireEvent.click(dialog.getByLabelText("搜索"));
+  fireEvent.click(dialog.getByText("保存"));
+  await waitFor(() => expect(source.saveRoutes).toHaveBeenCalledWith({
+    wyy: { byPurpose: { "download:320": ["b", "a", "c"] },
+      fallback: [{ platform: "qq", lineId: "b" }], disabledData: ["search"] },
+  }, 12));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+  const reopened = await open();
+  fireEvent.click(reopened.getByText("查看已生效的线路"));
+  const active = () => reopened.getAllByRole("listitem").map(item => item.textContent);
+  await waitFor(() => expect(active()).toEqual(["wyy · a · 320", "wyy · b · 320", "wyy · c · 320", "qq · b · 320"]));
+  fireEvent.change(reopened.getByLabelText("所有用途"), { target: { value: "download" } });
+  fireEvent.click(reopened.getByText("查看已生效的线路"));
+  await waitFor(() => expect(active()).toEqual(["wyy · b · 320", "wyy · a · 320", "wyy · c · 320", "qq · b · 320"]));
+  fireEvent.click(reopened.getByText("跨平台换源"));
+  expect((reopened.getByLabelText("qq · b") as HTMLInputElement).checked).toBe(true);
+  expect((reopened.getByLabelText("qq · a") as HTMLInputElement).checked).toBe(false);
+  fireEvent.click(reopened.getByText("数据源"));
+  expect((reopened.getByLabelText("搜索") as HTMLInputElement).checked).toBe(false);
+});
+
+it("隐藏其他系统专属线路，调序保留其位置，停用搜索后不再提供跨平台匹配", async () => {
+  const state = pluginState();
+  const qq = state.plugins[1]!.manifest;
+  if (qq.format !== "script") throw new Error("missing script fixture");
+  qq.features.search = false;
+  state.plugins[0]!.manifest.lines[1]!.systems = [1101];
+  const dialog = await renderWithRoutes(state)();
+  expect(dialog.queryByLabelText("b")).toBeNull();
+  fireEvent.click(dialog.getByRole("button", { name: "下移 a" }));
+  fireEvent.click(dialog.getByText("跨平台换源"));
+  expect(dialog.queryByLabelText("qq · a")).toBeNull();
+  fireEvent.click(dialog.getByText("保存"));
+  await waitFor(() => expect(source.saveRoutes).toHaveBeenCalledWith({ wyy: { order: ["c", "b", "a"] } }, 12));
+});
+
+it("匿名 HTTP 线路保存前校验参数，编辑保留标识、排序和禁止借用设置", async () => {
+  const open = renderWithRoutes();
+  const dialog = await open();
+  fireEvent.click(dialog.getByText("添加 HTTP 线路"));
+  const fill = (name: string, value: string) => fireEvent.change(dialog.getByLabelText(name), { target: { value } });
+  fill("名称", "自选线路");
+  fill("请求地址", "https://example.org/play");
+  fill("请求方式", "POST");
+  fill("POST 参数（JSON 对象）", '{"id":"{id}","rate":"{cookie}"}');
+  fireEvent.click(dialog.getByText("保存"));
+  expect((await dialog.findByRole("alert")).textContent).toContain("未授权");
+  expect(source.saveRoutes).not.toHaveBeenCalled();
+  fill("POST 参数（JSON 对象）", '{"id":"{id}","rate":"{quality}"}');
+  fill("音质参数映射（可选）", '{"320":"hq"}');
+  fireEvent.click(dialog.getByText("保存"));
+  fireEvent.click(await dialog.findByRole("button", { name: "上移 自选线路" }));
+  fireEvent.click(dialog.getByText("编辑"));
+  fill("名称", "改名线路");
+  fireEvent.click(dialog.getByText("保存"));
+  await dialog.findByLabelText("改名线路");
+  fireEvent.click(dialog.getByText("保存"));
+  await waitFor(() => expect(source.saveRoutes).toHaveBeenCalledOnce());
+  const route = vi.mocked(source.saveRoutes).mock.calls[0]![0].wyy!;
+  const line = route.customLines![0]!;
+  expect(line.id).toMatch(/^user:/);
+  expect(line).toMatchObject({ name: "改名线路", request: {
+    method: "POST", url: "https://example.org/play", body: { id: "{id}", rate: "{quality}" }, qualityMap: { "320": "hq" },
+  } });
+  expect(route.order).toEqual(["a", "b", line.id, "c"]);
+  expect(route.noBorrow).toEqual([line.id]);
 });
 
 it("迟到的插件缺失响应不弹窗，补装后需用户确认目标歌曲才播放", async () => {
