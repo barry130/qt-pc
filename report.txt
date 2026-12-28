@@ -1,0 +1,30 @@
+2a7983a9c75d4029f68150f326699dcac99c7b6e failure 52322050654
+== step-1.log
+$ tsc --noEmit
+src/lib/i18n-fragments/settings-source-package.ts(132,5): error TS1117: An object literal cannot have multiple properties with the same name.
+src/lib/i18n-fragments/settings-source-package.ts(288,5): error TS1117: An object literal cannot have multiple properties with the same name.
+[ELIFECYCLE] Command failed with exit code 2.
+== step-2.log
+
+ RUN  v5.1.2 /home/runner/work/qt-pc/qt-pc
+
+ ✓ tests/plugin-update.test.ts (11 tests) 13ms
+ ✓ tests/source-engine-network-guard.test.ts (44 tests) 472ms
+ ✓ tests/plugin-center.test.tsx (16 tests) 572ms
+
+ Test Files  3 passed (3)
+      Tests  71 passed (71)
+   Start at  15:06:37
+   Duration  1.75s (tests 43%, transform 26%, environment 21%, import 9%, setup 1%)
+
+== step-3.log
+$ eslint .
+== step-4.log
+info: syncing channel updates for 1.101.0-x86_64-unknown-linux-gnu
+info: latest update on 2026-12-24 for version 1.101.0 (4fe83d837 2026-12-22)
+info: downloading 4 components
+warn: the missing active toolchain `1.101.0-x86_64-unknown-linux-gnu` has been auto-installed
+warn: this might cause rustup commands to take longer time to finish than expected
+info: you may opt out with `RUSTUP_AUTO_INSTALL=0` or `rustup set auto-install disable`
+error: 'rustfmt' is not installed for the toolchain '1.101.0-x86_64-unknown-linux-gnu'.
+help: run `rustup component add --toolchain 1.101.0-x86_64-unknown-linux-gnu rustfmt` to install it
