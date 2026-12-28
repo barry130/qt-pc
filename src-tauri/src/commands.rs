@@ -19,14 +19,10 @@ use tauri::{Emitter, State};
 use crate::db::store::{DownloadTask, HistoryItem, PlaylistSummary};
 use crate::AppState;
 
-// ---------- 音源脚本内置方法（插件化方案 v3 · 试点） ----------
-//
-// 音源脚本包（运行时安装，不入仓库）不含 HTTP 实现，由本命令作为唯一内置
-// request 执行：URL/请求头/请求体全由脚本拼装（对齐蓝本 http.ts 的
-// makeHeaders/directRequest 职责划分），本命令只负责发出请求并回传
-// 状态码/响应头/已解析的 body。前端不直接发外部网络（CSP 不变）。
+// 平台插件的统一 HTTP 桥。官方脚本和声明式模板均经原生端准入，
+// 调用方只接收状态码、响应头和解析后的正文。
 
-/// 音源脚本的请求选项（前端以 camelCase 传入；引擎页注入 bundle 的 request）
+/// 插件的请求选项（前端以 camelCase 传入；引擎页注入的 request）
 #[derive(Debug, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SourceRequestOptions {
@@ -43,7 +39,7 @@ pub struct SourceRequestOptions {
     pub response_encoding: Option<String>,
 }
 
-/// 音源脚本的响应（契约见 src/source-scripts/qt-contract/contract.ts）
+/// 插件的响应（契约见 src/source-scripts/qt-contract/contract.ts）
 #[derive(Debug, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SourceResponse {
@@ -60,7 +56,7 @@ const ALLOWED_REQUEST_METHODS: [&str; 7] =
 /// 同时约束已知长度和分块传输的响应。
 const MAX_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
 
-fn source_request_error(error: reqwest::Error) -> String {
+pub(crate) fn source_request_error(error: reqwest::Error) -> String {
     // 音源 URL 的查询参数可能含登录凭据，错误消息只保留故障类别。
     if error.is_timeout() {
         "音源请求超时，请稍后重试".into()
@@ -73,7 +69,7 @@ fn source_request_error(error: reqwest::Error) -> String {
     }
 }
 
-async fn read_source_body(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8>, String> {
+pub(crate) async fn read_source_body(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8>, String> {
     if let Some(len) = response.content_length()
         && len > limit as u64
     {
@@ -125,7 +121,7 @@ static SOURCE_BUILTIN_MANUAL_CLIENT_CACHE: std::sync::OnceLock<
     std::sync::RwLock<(u64, reqwest::Client)>,
 > = std::sync::OnceLock::new();
 
-fn source_builtin_manual_client() -> reqwest::Client {
+pub(crate) fn source_builtin_manual_client() -> reqwest::Client {
     crate::net_config::shared_async_client(&SOURCE_BUILTIN_MANUAL_CLIENT_CACHE, || {
         crate::net_config::configure(
             reqwest::Client::builder()
@@ -180,9 +176,7 @@ pub async fn source_builtin_request_with_transport(
     options: Option<&SourceRequestOptions>,
     transport: &impl SourceBuiltinTransport,
 ) -> Result<SourceResponse, String> {
-    // 音源脚本可能来自第三方音源包，URL 由脚本自己拼装：先把"本机能被指使去访问什么"
-    // 收敛到公网 http(s)。原实现原样发出去，脚本可以让本机去打 127.0.0.1 的端口
-    // （拿本机服务当跳板）、云元数据地址 169.254.169.254，或直接用 file: 读本地文件。
+    // 官方插件和用户模板都只允许请求公网 HTTP(S)，重定向逐跳检查。
     let target = crate::net_guard::ensure_public_http_url(url)?;
     let method = options
         .and_then(|o| o.method.as_deref())
@@ -304,15 +298,15 @@ pub async fn cmd_set_resolved_play_url(
     size: Option<u64>,
     actual_quality: Option<String>,
     cache_epoch: u64,
+    play_intent: Option<u64>,
 ) -> Result<(), ProviderError> {
     if url.is_empty() {
         return Ok(());
     }
-    let key = PlayUrlCache::cache_key(
-        track.platform.as_str(),
-        &track.id,
-        crate::quality_str(&quality),
-    );
+    let key = match play_intent {
+        Some(generation) => PlayUrlCache::intent_key(track.platform.as_str(), &track.id, generation),
+        None => PlayUrlCache::cache_key(track.platform.as_str(), &track.id, crate::quality_str(&quality)),
+    };
     if !state.url_cache.set_if_current(
         key,
         crate::provider::url_cache::ResolvedPlayUrl {
@@ -1120,9 +1114,10 @@ pub async fn cmd_clear_web_cache(app: tauri::AppHandle) -> Result<AudioCacheClea
 #[tauri::command(rename = "clear_play_url_cache")]
 pub async fn cmd_clear_play_url_cache(
     state: State<'_, AppState>,
+    keep_play_intent: Option<u64>,
 ) -> Result<RuntimeCacheClearResult, String> {
     Ok(RuntimeCacheClearResult {
-        cleared_count: state.url_cache.clear() as u64,
+        cleared_count: state.url_cache.clear_except_intent(keep_play_intent) as u64,
     })
 }
 
@@ -1878,7 +1873,7 @@ pub async fn cmd_get_app_version() -> std::collections::HashMap<String, serde_js
 pub struct AppPathsView {
     /// 是否便携模式（exe 同目录有 `portable.txt`，或 `QUIETMUSIC_PORTABLE=1`）
     pub portable: bool,
-    /// 数据根：库（`data/music.db`）、音源包（`source-bundle/`）、歌单封面都在其下
+    /// 数据根：库（`data/music.db`）、平台插件（`source-plugins/`）、歌单封面都在其下
     pub data_root: String,
     /// 播放缓存根
     pub cache_root: String,
@@ -2069,7 +2064,7 @@ pub async fn cmd_set_lyric_offset(
 /// `source` 记实际取词的音源：换源兜底时是目标源，回读才知道这份词属于哪个版本。
 /// `word_by_word` / `romanization` 是 2026-10-06 补上的逐字与罗马音面：wyy/qq/kg 的包
 /// 有，bili/kw/migu 的包恒空串，取不到就照写空串（语义见 `db/store/lyrics.rs`）。
-/// 参数名用前端口径（`wordByWord` / `romanization`，与音源包契约 `ContractLyric` 一致），
+/// 参数名用前端口径（`wordByWord` / `romanization`，与平台插件契约 `ContractLyric` 一致），
 /// 落库时才映射到 V11 迁移定下的列名 `word_lrc` / `romaji`。
 ///
 /// `manual` = 这份词是不是用户在播放页「搜索歌词」手动挑的。自动取词一律传 `false`
@@ -4264,7 +4259,7 @@ fn sanitize_file_name(s: &str) -> String {
 ///
 /// 只认明确以 FLAC 容器交付的档位。注意 **不能写成 `quality != "128" && … != "320"`
 /// 之外的「非数字即无损」**：dolby / atmos 一类的空间音频档交付的是 mp4/m4a 容器，
-/// 兜底成 `.flac` 同样是虚标。档位是数据包声明的开放字符串，新增档位时改这里。
+/// 兜底成 `.flac` 同样是虚标。档位是插件声明的开放字符串，新增档位时改这里。
 fn is_lossless_quality(quality: &str) -> bool {
     matches!(quality, "flac" | "flac24bit" | "hires" | "master")
 }
@@ -5267,7 +5262,9 @@ async fn launch_download(
         return Ok(());
     };
 
-    let resolved = match resolve_play_url_script(&app, &url_cache, &track, quality.clone()).await {
+    let resolved = match resolve_play_url_script(
+        &app, &url_cache, &track, quality.clone(), crate::provider::url_cache::PlayPurpose::Download,
+    ).await {
         Ok(r) => r,
         Err(e) => {
             // 取址失败必须摘掉登记表：否则 `is_active` 永远为真，用户点「继续」
@@ -5352,7 +5349,7 @@ async fn launch_download(
     Ok(())
 }
 
-/// 任务里存的音质字符串（`"128"` / `"320"` / `"flac"` / 音源包声明的任意档位）
+/// 任务里存的音质字符串（`"128"` / `"320"` / `"flac"` / 平台插件声明的任意档位）
 /// → provider Quality。
 fn parse_provider_quality(s: &str) -> Option<Quality> {
     Quality::parse(s)

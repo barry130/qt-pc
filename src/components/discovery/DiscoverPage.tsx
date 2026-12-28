@@ -11,7 +11,7 @@ import { toastError } from "@/stores/toast";
 import { useAnySourceSupports, useSourceLabel, useSourceRegistryStore, useSourceSupports } from "@/stores/sourceRegistry";
 import * as sourceApi from "@/source-scripts";
 import { getRecommendations } from "@/source-scripts";
-import { engineSnapshot } from "@/source-engine/client";
+import { engineSnapshot, onEnginePhaseChange } from "@/source-engine/client";
 import { useMusicSourceStore } from "@/stores/musicSource";
 import { usePlayerStore } from "@/stores/player";
 import { CoverCard, SectionTitle } from "./CoverCard";
@@ -134,22 +134,12 @@ function OnlineHome({ activeSourceId }: { activeSourceId: string }): React.JSX.E
   const spotlightCount = Math.min(charts.length, spotlightCols * SPOTLIGHT_ROWS);
   /** 刷新按钮的在飞态（只挡重复点击，不挡卡片渲染） */
   const [refreshing, setRefreshing] = useState(false);
-  // 引擎相位 + 播放包装配状态：数据面由已装数据包提供（不内置）；error（引擎
-  // 异常）或 ready 但未装配播放包时，在线试听不可用 → 给「去安装播放包」引导卡
-  const [enginePhase, setEnginePhase] = useState<string | null>("booting");
-  const [playPackMissing, setPlayPackMissing] = useState(false);
-
-  // 引擎启动与播放包安装都是异步的，快照轮询最简单；只影响一张卡的显隐
+  const [enginePhase, setEnginePhase] = useState(() => engineSnapshot().phase);
+  const pluginsMissing = useSourceRegistryStore(state => state.ready && !state.catalog.length);
   useEffect(() => {
     if (!active) return;
-    const tick = (): void => {
-      const snap = engineSnapshot();
-      setEnginePhase(snap.phase);
-      setPlayPackMissing(snap.phase === "ready" && snap.pack === null);
-    };
-    tick();
-    const timer = window.setInterval(tick, 3000);
-    return () => window.clearInterval(timer);
+    setEnginePhase(engineSnapshot().phase);
+    return onEnginePhaseChange(setEnginePhase);
   }, [active]);
 
   // 新歌速递 + 推荐歌单（跟随音源；功能面声明不支持时跳过请求，区块同步隐藏）
@@ -253,9 +243,6 @@ function OnlineHome({ activeSourceId }: { activeSourceId: string }): React.JSX.E
         </div>
       )}
 
-      {/* 未装播放包引导（引擎正常、只缺播放包时才显示）：数据功能不受影响，
-          只是在线试听需要播放音源包（应用不内置，需自行安装）；
-          引擎 error 的数据面不可用引导卡在上面单独一张 */}
       {enginePhase === "error" && (
         <section className="mt-4 px-6">
           <div className="flex flex-wrap items-center gap-3 rounded-xl border border-border/55 bg-foreground/[0.02] px-4 py-3 dark:bg-foreground/[0.035] codex:border-border codex:bg-card">
@@ -266,13 +253,12 @@ function OnlineHome({ activeSourceId }: { activeSourceId: string }): React.JSX.E
           </div>
         </section>
       )}
-      {enginePhase !== "error" && playPackMissing && (
+      {enginePhase !== "error" && pluginsMissing && (
         <section className="mt-4 px-6">
           <div className="flex flex-wrap items-center gap-3 rounded-xl border border-border/55 bg-foreground/[0.02] px-4 py-3 dark:bg-foreground/[0.035] codex:border-border codex:bg-card">
             <PackageOpen className="h-4 w-4 shrink-0 text-primary" />
             <div className="min-w-0 flex-1 text-xs leading-relaxed text-muted-foreground">
-              在线试听需要播放音源包（应用未内置）。搜索、歌单、榜单、歌词不受影响；
-              想在线播放，可到「设置 → 音源包」安装。
+              在插件中心启用一个音乐平台，即可查找歌曲、浏览歌单和在线播放。
             </div>
             <button
               type="button"

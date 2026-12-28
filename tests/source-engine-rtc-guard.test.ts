@@ -18,7 +18,7 @@ function freshFrame(href = "about:blank") {
   const factories = Object.fromEntries(rtcEntries.map(name => [name, vi.fn(function fakeRtcFactory() { return {}; })]));
   const fetch = vi.fn(async () => new Response("", { status: 200 }));
   const ipc = vi.fn(async (command: string) => command === "source_state"
-    ? { packs: [], activeMetaId: null, activePackId: null } : null);
+    ? { schema: 4, platform: 1103, revision: 1, plugins: [], routes: {} } : null);
   const xhr = vi.fn();
   const socket = vi.fn();
   const events = vi.fn();
@@ -101,7 +101,7 @@ describe("shared source-engine DocumentStart RTC artifact", () => {
       .runInContext(realm.frame);
     expect(realm.ipc).toHaveBeenCalledWith("source_state");
     await realm.frame.fetch("ipc://localhost/test", { method: "POST", body: "IPC_CANARY" });
-    await realm.frame.fetch("/script/synthetic/meta-bundle.js");
+    await realm.frame.fetch("/script/synthetic/quietmusic.test.qtplugin");
     expect(realm.fetch).toHaveBeenCalledTimes(2);
     for (const factory of Object.values(realm.factories)) expect(factory).not.toHaveBeenCalled();
   });

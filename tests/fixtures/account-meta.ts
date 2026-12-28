@@ -1,8 +1,8 @@
 import type { MusicInfo, RequestBuiltin } from "@/source-scripts/qt-contract/contract";
 
-/** Test-only protocol peer. This is not an implementation of a source pack.
+/** Test-only protocol peer for the metadata authorization flow.
  * The PC auth/facade/engine path remains real; host HTTP is controlled by the
- * session tests. Run test:account-integration to use real registered handlers.
+ * session tests. Run test:account-integration to exercise the built WYY plugin.
  */
 export interface AccountMetaHost { request: RequestBuiltin; platform: number }
 type Args = Record<string, unknown>;

@@ -1,9 +1,7 @@
 import { create } from "zustand";
 import { AUTO_STYLE_EQ_KEY, STYLE_ANALYSIS_ENABLED_KEY } from "@/lib/storageKeys";
 import { t } from "@/lib/i18n";
-import { preferredSource } from "@/lib/preferred-source";
-import { qualityFallbackLadder } from "@/lib/quality-fallback";
-import { sourceEnabled, waitSourcePolicy } from "@/lib/source-policy";
+import { qualityFallbackLadder, resolvePlayUrlWithFallback } from "@/lib/quality-fallback";
 import {
   buildFeatureReport,
   eqPresetForStyle,
@@ -15,10 +13,9 @@ import {
   type SongStyleRecord,
 } from "@/lib/song-style";
 import * as ipc from "@/services/ipc";
-import { resolvePlayUrlDetailed } from "@/source-scripts";
 import { useAuthStore } from "@/stores/auth";
 import { usePlayerStore } from "@/stores/player";
-import type { AuthSession, PlaybackState, Quality, Track } from "@/types";
+import type { AuthSession, PlaybackState, Track } from "@/types";
 import { log } from "@/lib/logger";
 
 export function deriveAccountId(
@@ -136,21 +133,14 @@ function cancelAllManualWaiters(reason: string): void {
 }
 
 async function resolveStyleAudioUrl(track: Track): Promise<{ url: string; referer: string } | null> {
-  await waitSourcePolicy();
-  const saved = await preferredSource(track).catch(() => null);
-  const target = saved && sourceEnabled(saved.platform) ? saved : track;
-  const ladder = [...qualityFallbackLadder(target.platform, "flac", target.album)].reverse();
-  for (const quality of ladder) {
-    try {
-      const resolved = await resolvePlayUrlDetailed(target, quality as Quality);
-      if (resolved.url.length > 0) {
-        return { url: resolved.url, referer: resolved.referer };
-      }
-    } catch (error) {
-      log.debug(`[style-analysis] url resolve failed quality=${quality}`, error);
-    }
+  const quality = qualityFallbackLadder(track.platform, "flac", track.album).at(-1) ?? "128";
+  try {
+    const resolved = await resolvePlayUrlWithFallback(track, quality, { purpose: "preload" });
+    return resolved.url ? { url: resolved.url, referer: resolved.referer } : null;
+  } catch (error) {
+    log.debug(`[style-analysis] url resolve failed quality=${quality}`, error);
+    return null;
   }
-  return null;
 }
 
 interface SongStyleStore {

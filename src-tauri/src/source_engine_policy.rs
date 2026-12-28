@@ -37,7 +37,7 @@ pub struct NavigationTarget<'a> {
 /// `/engine/index.html` 响应的 CSP（只注入这一个响应，其他 qtres 页面不动）。
 ///
 /// - `script-src` 需要 `'unsafe-inline'`（页面是内联 module）与 `'unsafe-eval'`
-///   （已装 meta-bundle 的 `installPlayPack` 用 `new Function(code)` 求值播放包）；
+///   （引擎按需加载经原生端验签的官方插件工厂）；
 /// - `connect-src` 只放行自身与 Tauri IPC 的真实传输：Windows/Android 走
 ///   `http(s)://ipc.localhost`，其他平台走 `ipc://localhost`。
 pub fn engine_page_csp() -> &'static str {

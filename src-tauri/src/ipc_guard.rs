@@ -1,29 +1,6 @@
-//! 应用命令的调用来源授权（IPC 边界的最后一道闸）。
-//!
-//! ## 为什么需要它
-//!
-//! 音源引擎窗口（label = `source-engine`，见 [`crate::source_window`]）会把
-//! **第三方播放音源包求值进自己的 JS 运行环境**执行（引擎页先 import 已安装
-//! 数据包的 `/script/<id>/meta-bundle.js`，再由其 `installPlayPack` 用
-//! new Function 执行播放包全文）。该窗口与主窗口共用同一张
-//! 命令注册表，而 Tauri 的 ACL 只对**插件命令**生效：应用自身命令要走 ACL，
-//! 必须存在 app ACL 清单（本项目没有 `permissions/` 目录），并且窗口来源要
-//! 被判为「非本地」——而 Windows 下 `qtres://` 页面会被规范化成
-//! `http://qtres.localhost/`，Tauri 视其为本地来源。三个条件叠加的结果是：
-//! **一个音源包脚本可以直接 invoke("run_update_installer") 启动任意 exe**。
-//!
-//! ## 做法：默认拒绝
-//!
-//! 在 `invoke_handler` 外面包一层检查：
-//! - 带 `:` 的命令（`plugin:event|listen` 这类插件/核心命令）原样放行，
-//!   它们由 Tauri 的 capabilities + ACL 判定（引擎窗口的 capability 只给了
-//!   `core:default` 与 `core:event:default`，本来就很紧）；
-//! - 其余（应用自身）命令：引擎仅能调用 [`ENGINE_ALLOWED_COMMANDS`]，
-//!   歌词窗口另有独立播放/歌词白名单，二者对未登记的命令默认拒绝；
-//!   `main` 等其他自家窗口保持现有行为。
-//!
-//! 选默认拒绝而不是给危险命令逐个加参数，是因为前者能覆盖**将来新增的命令**：
-//! 忘了登记白名单的后果是「引擎调不到」，而不是「悄悄多开一个后门」。
+//! The hidden plugin window may request public data, open a verified script, and report
+//! that the current revision failed to load. Only the main window can manage installations.
+//! Tauri plugin commands are governed by their own capabilities.
 
 use tauri::ipc::Invoke;
 use tauri::Runtime;
@@ -31,7 +8,7 @@ use tauri::Runtime;
 use crate::lyric_window::LYRIC_WINDOW_LABEL;
 use crate::source_window::SOURCE_ENGINE_LABEL;
 
-/// 受限窗口：会把第三方脚本 import 进自己 JS 环境的音源引擎窗口。
+/// 受限窗口只允许加载已验证的官方插件。
 pub(crate) const RESTRICTED_WINDOW: &str = SOURCE_ENGINE_LABEL;
 
 /// 受限窗口允许调用的应用命令 —— 即引擎页 `source_engine_page.html` 实际用到的全集。
@@ -41,26 +18,11 @@ pub(crate) const RESTRICTED_WINDOW: &str = SOURCE_ENGINE_LABEL;
 pub(crate) const ENGINE_ALLOWED_COMMANDS: &[&str] = &[
     // 音源脚本唯一的网络出口（内部已做协议/内网校验）
     "builtin_request",
-    // 读当前包状态（packs/activeId/activeMetaId；装配哪个包由它决定）
     "source_state",
-    // 平台总开关的专用只读面；不开放任意 get_setting 或策略写入。
     "source_policy_get",
-    // 读本地 chain.json 覆盖层（调链用；无覆盖层时播放包用内置默认链）
-    "source_chain_overlay",
-    // 装配成功后回填真实包名/版本（设置页展示）
-    "source_pack_describe",
-    // 装配+冒烟全链路通过（更新现场收摊，见 source_install.rs）
-    "source_pack_verified",
-    // 装配/冒烟失败上报（更新现场自动回滚 .prev，手动装的包保留）
-    "source_pack_load_failed",
-    // meta 槽装载成功上报（数据包更新现场收摊）
-    "source_meta_loaded",
-    // meta 槽装载失败上报（回滚更新现场/清空数据槽）
-    "source_meta_load_failed",
-    // 上报取链结果（官方播放包健康度统计）
-    "source_report",
-    // 包内诊断日志（QtHost.log → 本地文件日志；不上报）
-    "source_engine_log",
+    "source_plugin_read",
+    "source_plugin_failed",
+    "source_plugin_report",
 ];
 
 /// 独立歌词窗口仅保留真实 entry / hook / 播放与歌词加载链所需命令。
@@ -99,6 +61,13 @@ const LYRICS_ALLOWED_COMMANDS: &[&str] = &[
 pub(crate) fn is_allowed(label: &str, command: &str) -> bool {
     if command.contains(':') {
         return true;
+    }
+    if command.starts_with("source_plugin_") {
+        return if ENGINE_ALLOWED_COMMANDS.contains(&command) {
+            label == RESTRICTED_WINDOW
+        } else {
+            label == "main"
+        };
     }
     match label {
         RESTRICTED_WINDOW => ENGINE_ALLOWED_COMMANDS.contains(&command),
@@ -178,14 +147,15 @@ mod tests {
             "astral_upload_avatar",
             "set_setting",
             "save_shortcuts",
-            "source_install",
-            "source_install_from_url",
-            "source_install_from_text",
-            "source_install_local_file",
-            "source_discover_updates",
-            "source_apply_update",
-            "source_activate_pack",
-            "source_uninstall_pack",
+            "source_plugin_install",
+            "source_plugin_migrate",
+            "source_plugin_change",
+            "source_plugin_stage",
+            "source_plugin_file",
+            "source_plugin_repositories",
+            "source_plugin_catalog",
+            "source_plugin_routes",
+            "source_plugin_sync",
         ] {
             assert!(
                 !is_allowed(RESTRICTED_WINDOW, cmd),
@@ -215,7 +185,7 @@ mod tests {
             "run_update_installer", "download_update_file", "delete_local_tracks",
             "delete_downloads", "source_install", "source_uninstall_pack", "builtin_request",
             "astral_login", "astral_upload_avatar", "ai_chat", "diagnostics_export",
-            "future_native_command", "source_pack_load_failed",
+            "future_native_command", "source_plugin_failed",
             "broadcast_play", "broadcast_refresh_lines", "live_subtitles_start",
         ] {
             assert!(!is_allowed("lyrics", command), "lyrics exposed {command}");

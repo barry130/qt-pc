@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RECOMMENDATION_SOURCE_KEY, SOURCE_AUTH_ACCOUNTS_KEY, SOURCE_AUTH_TOGGLES_KEY } from "@/lib/storageKeys";
-import { SOURCE_META_CHANGED_EVENT } from "@/services/ipc";
+import { SOURCE_PLUGINS_CHANGED_EVENT } from "@/services/ipc";
 
 const boundary = vi.hoisted(() => ({
   settings: new Map<string, string>(),
@@ -21,7 +21,7 @@ vi.mock("@tauri-apps/api/core", () => ({
     if (command === "get_setting") return boundary.settings.get(String(args.key)) ?? null;
     if (command === "set_setting") { await boundary.settingWait; boundary.settings.set(String(args.key), String(args.value)); return; }
     if (command === "clear_play_url_cache") return 0;
-    if (command === "source_state") return { activeMetaId: "owned-meta", packs: [{ id: "owned-meta", kind: "meta", versionCode: boundary.installedCode }] };
+    if (command === "source_state") return { revision: 18, plugins: [{ enabled: true, manifest: { id: "owned-meta", platform: "wyy", versionCode: boundary.installedCode } }] };
     throw new Error(`Unexpected owned native command: ${command}`);
   },
 }));
@@ -34,8 +34,7 @@ vi.mock("@tauri-apps/api/event", () => ({
   emitTo: async (_label: string, event: string, request: Record<string, unknown>) => {
     if (event !== "source-engine-request") throw new Error(`Unexpected event: ${event}`);
     if (request.kind === "status") {
-      publish("source-engine-response", { requestId: request.requestId, phase: "ready", pack: null,
-        meta: { id: "owned-meta", code: boundary.loadedCode, revision: "18" } });
+      publish("source-engine-response", { requestId: request.requestId, phase: "ready", revision: 18, plugins: [{ id: "owned-meta", platform: "wyy", code: boundary.loadedCode }] });
       return;
     }
     if (request.kind !== "invoke") throw new Error(`Unexpected RPC kind: ${String(request.kind)}`);
@@ -116,7 +115,7 @@ describe("public account recommendation context", () => {
     const account = await import("@/lib/account-recommendation");
     const context = await account.getAccountRecommendationContext("daily");
     boundary.installedCode = 2; boundary.loadedCode = 2;
-    publish(SOURCE_META_CHANGED_EVENT, {});
+    publish(SOURCE_PLUGINS_CHANGED_EVENT, {});
     expect(account.accountRecommendationContextIsCurrent(context)).toBe(false);
     await expect(account.fetchAccountRecommendation(context)).rejects.toMatchObject({ code: "STALE_CONTEXT" });
     const next = await account.getAccountRecommendationContext("daily");

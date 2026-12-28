@@ -1,16 +1,17 @@
 # 轻听 PC 端设计文档
 
 - 项目名称：轻听 PC 版
-- 目标平台：Windows 10 / Windows 11
+- 目标平台：Windows、Linux、macOS
 - 技术栈：Tauri 2 + React 19 + TypeScript + Tailwind CSS v4 + shadcn/ui + Rust
 - 文档版本：v1.26
-- 更新日期：2026-12-13
+- 更新日期：2026-12-28
 - 关联文档：`qt-pc/REQUIREMENTS.md`、`../UPDATE_DESIGN.md`、`docs/CONFIG.md`、`docs/PACKAGING.md`
 
 ---
 
-## 当前实现索引（2026-12-13）
+## 当前实现索引（2026-12-28）
 
+- 平台插件 API 2 使用独立清单、数据接口、播放线路和公开偏好同步。运行契约见 §6 与 §11.1，配置及迁移见 [配置说明](docs/CONFIG.md)。历史修订表保留当时的交付记录。
 - 播放内核通过 PlayIntent、PlaybackCommit 和 RenderControl 隔离异步取链、加载、定位与输出；DeviceSource 统一输出采样率和声道，防止单声道播客倍速异常。听歌统计独立核算实际播放区间。
 - 播放页布局/背景由 `stores/playingStyle.ts` 独立持久化；逐字渲染与歌词时间计算复用 `KaraokeWord`、`lyric-rhythm`，不创建第二套播放器。
 - 播客字幕的原生处理、版本化保存、转写和翻译在 `src-tauri/src/podcast_subtitles/`；前端通过专用服务、store 与自动识别/桌面广播 hooks 接入。无时间轴文字稿不伪造同步能力。详见 [播客字幕](docs/podcast-subtitles.md)。
@@ -146,13 +147,10 @@
 
 本节记录 v1.3 之后代码实际发生的架构变化，供阅读下文时对照。**与下文冲突处，以本节为准。**
 
-**A. 音源架构：原生 Provider 已删除，改为前端音源脚本引擎**
+**A. 平台插件与宿主**
 
-- `MusicProvider` trait / `ProviderRegistry` / `async_trait` **在代码中已完全不存在** —— 上文
-  §6.4 与 §0.2 的 **R8 已作废**（该 trait 从未落地为最终形态）。
-- 现状：应用**不内置**第三方音源实现。wyy / qq / kw / kg 的接口与取链全部由「音源包」
-  （`source-bundle.js`）在隐藏的**引擎窗口**里执行，前端经 `src/source-engine/client.ts` 与之通信；
-  Rust 侧只保留 `src-tauri/src/provider/` 下的类型（`types.rs`）与进程内取址缓存（`url_cache.rs`）。
+- 应用内置统一宿主，官方平台各自交付签名的 `.qtplugin`。第三方通过声明式 HTTP 描述数据和线路。隐藏引擎窗口与 `src/source-engine/client.ts` 通信。
+- Rust 负责安装与回退、签名校验、网络准入、平台类型和取址缓存。播放和数据授权单独变更，平台登录、轻听登录及声明式接口彼此隔离。
 - 取链回填：前端预解析地址后经 `set_resolved_play_url` 回填 Rust 引擎缓存，引擎播放时命中缓存直接使用
   （对应 R1「播放地址不落库」）。
 
@@ -663,7 +661,7 @@
 │  └──────────────────────────────────────┘  │
 │  ┌──────────────────────────────────────┐  │
 │  │            音源适配层                  │  │
-│  │ wyy / qq / kw / kg 四大音源 Rust Provider │  │
+│  │ 平台插件宿主、原生网络桥与取址缓存       │  │
 │  └──────────────────────────────────────┘  │
 │  ┌──────────────────────────────────────┐  │
 │  │            Astral 服务层               │  │
@@ -693,7 +691,7 @@
 | 歌词渲染 | React / 桌面歌词窗口 |
 | 主题应用 | React |
 | 音频解码播放 | Rust |
-| 四大音源 HTTP 请求、请求头、签名和响应归一 | Rust |
+| 平台协议和响应归一 | 平台插件。Rust 负责网络传输、准入及资源限制 |
 | Astral HTTP 请求、satoken 和自动刷新 | Rust |
 | 下载队列和离线文件管理 | Rust |
 | 播放队列逻辑 | Rust |
@@ -713,18 +711,16 @@
 
 | 目录 | 结论 |
 |---|---|
-| `qt-uniappx` | 已实现四大音源 `wyy / qq / kw / kg` 的搜索、歌单、榜单、新歌、MV、歌词、播放地址、封面补全、换源和音质选择 |
+| `qt-uniappx` | 与 PC 共享平台插件、路由宿主及音源契约，通过移动原生桥提供网络、引擎和存储 |
 | `qt-uniappx` | 已实现本地歌单、最近播放、下载队列、收藏同步、Astral 账号、反馈、通知、更新和统计 |
 | `astral` | 已实现轻听账号、收藏增量同步、签到、反馈、消息、更新、GitHub 加速和匿名统计 |
 | `astral` | 不提供音乐内容代理，音乐内容请求仍在客户端音源适配层完成 |
 
 ### 2.3.2 PC 架构决策
 
-1. **音乐内容请求全部下沉 Rust**
-   - 移动端的 `services/music-api.ts` 不能直接在 React WebView 中复用。
-   - PC 需要将四大音源适配逻辑移植为 Rust Provider。
-   - Rust 负责 User-Agent、Referer、Cookie、签名、编码、重试、超时和缓存。
-   - React 只消费统一后的 JSON 模型。
+1. **平台插件通过原生网络桥发送请求**
+   - 平台协议、签名和数据归一由独立插件处理。跨平台聚合、音质和备用线路决策由共享宿主处理。
+   - Rust 负责传输、缓存、出网边界及响应体上限，React 消费归一化模型。
 
 2. **Astral 服务直接复用**
    - 账号、收藏、反馈、通知、统计继续请求现有 `/api/v1/app/**`。
@@ -804,7 +800,7 @@ AstralClient
 | 统计平台 | 后端已支持 `ut=app-android/app-ios/app-windows/app-linux/app-macos/web` | 统计事件按编译目标传 `ut=app-windows` / `app-linux` / `app-macos`（见 `astral.rs` 的 `CLIENT_UT`） |
 | 更新平台 | 后端已支持 `type=1101/1102/1103/1104/1105` | 更新和官方版本校验按编译目标传 `type=1103/1104/1105`（见 `app_config.rs` 的 `UPDATE_TYPE`） |
 | 反馈平台 | 统一客户端系统头 `X-App-Ut`（三平台取值，同 `ut`） | PC 每个 astral 请求都在 Rust 收口处带 `X-App-Ut`（按 `target_os` 三选一） |
-| Astral 不代理音乐内容 | 音乐内容仍在客户端适配层请求 | PC Rust Provider 直连现有音源接口 |
+| Astral 提供插件目录和偏好同步 | 音乐内容由插件获取 | 原生网络桥执行请求 |
 | 当前音源接口为公开接口 | 与现有移动端保持一致 | 第一版仅限个人学习交流，商业发行需替换为官方或授权接口 |
 ---
 
@@ -1068,7 +1064,7 @@ Windows 回归：`node scripts/check-native.mjs test --lib lyric_window::` 使�
 | `/` | 首页 | Hero（当前音源 + 每日新歌/歌单广场/热门榜单/本地音乐快捷入口）、榜单精选（列数按内容区实测宽度自适应，2~5 列 × 2 排；卡片与 `/charts` 共用）、新歌速递、推荐歌单（后两者同为一行横向滚动卡片，条数一致）、**为你整理**（本机收听记录生成的固定五类合辑，详见 §5.2「为你整理」） |
 | `/daily` | 每日新歌 | 当前音源的**最新歌曲流**（`get_latest_songs`，滚到底自动续页，`LATEST_PAGE_SIZE` = 50）。与「每日推荐」是两个功能，入口相邻但分开：这里跟"你"没关系，谁发新歌就有什么 |
 | `/daily-recommend` | 每日推荐 | 按**本机播放历史 + 收藏**挑的跨源推荐（`@/lib/daily-recommend`），跨天变化、屏蔽生效、可本地模型精选，详见 §5.2「每日推荐」。**与 `/daily` 不是一回事**：原文把这行写成「对齐移动端 `pages/daily`」，实际移动端 `pages/daily` 就是最新歌曲流，对应的是本表的 `/daily` 行 |
-| `| `/search?q=&type=&scope=` | 搜索页 | **`q` 为空时的落地页 = 搜索首页**：搜索历史 + 热门搜索（不放热门歌单），输入框自动聚焦，页签栏不渲染（见 §0.3-M）；有 `q` 时才是结果视图：歌曲 / 歌单 / 歌手 / 专辑 分页签，`scope=current\|all`。`all`（聚合）**只查**「设置 → 音源包 → 聚合搜索音源」里勾选的源（未勾选的不发请求，见 §0.3-I），结果由数据包 `searchMerged` 合并去重成**一条**按相关性排序的列表、**不按源分组**（行尾只有源标），分页收尾用包回的 `full`（见 §0.3-J）；歌曲页签右端有「播放全部」（已加载的整批 `playQueue` 起播）；`current` 不受该设置影响 |
+| `| `/search?q=&type=&scope=` | 搜索页 | **`q` 为空时的落地页 = 搜索首页**：搜索历史 + 热门搜索（不放热门歌单），输入框自动聚焦，页签栏不渲染（见 §0.3-M）；有 `q` 时才是结果视图：歌曲 / 歌单 / 歌手 / 专辑 分页签，`scope=current\|all`。`all`（聚合）**只查**「设置 → 平台插件 → 聚合搜索音源」里勾选的源（未勾选的不发请求，见 §0.3-I），结果由插件 `searchMerged` 合并去重成**一条**按相关性排序的列表、**不按源分组**（行尾只有源标），分页收尾用包回的 `full`（见 §0.3-J）；歌曲页签右端有「播放全部」（已加载的整批 `playQueue` 起播）；`current` 不受该设置影响 |
 | `/playlists` | 歌单广场 | 分类 + 分页推荐歌单 |
 | `/playlist/:platform/:id` | 歌单详情 | **必须带 platform**，否则跨音源同 ID 会撞车（原文缺失） |
 | `/charts` | 排行榜列表 | 跟随当前音源（不做全源聚合）；**与首页「榜单精选」共用同一套卡片版式** —— `ChartSpotlightCard`（左封面 + 右前三首）配 `useSpotlightColumns` 按内容区实测宽度取 2~5 列，区别只是这里铺当前音源的全部榜单、不限排数。曲目**按可视区懒加载**（`IntersectionObserver`，前留 240px）：chartDetail 契约没有 limit、一次就是整榜（包内最多 200 条），二十几张卡照首页那样全量并发会在进页瞬间甩出二十几个整榜请求。详情缓存 `@/lib/chart-detail` 与首页共用，从首页「全部榜单」进来不必重拉 |
@@ -1083,7 +1079,7 @@ Windows 回归：`node scripts/check-native.mjs test --lib lyric_window::` 使�
 | `/downloads` | 下载管理 | 下载队列与已完成；全选 + 批量暂停 / 继续 / 取消 / 删除，工具栏全部暂停 / 全部继续 / 清理已完成（批量口径见 §13.4）。**已完成的条目本身就是一首本地曲目**：点标题或行内「播放」按钮直接播磁盘文件（`DownloadTask.filePath` 转成 `platform: "local"` 的 Track，id 即绝对路径，Rust 引擎走 `PlaySource::Local`，不联网取址），行内另有「加入播放队列」，工具栏有「播放全部已完成」；未完成 / 无 `filePath` 的行不提供播放入口 |
 | `/playing` | 播放页 | 大封面、滚动歌词、频谱、队列预览 |
 | `/mix/:key` | 合辑详情 | 「为你整理」某类合辑的完整曲目（`key` 来自 `list_local_mixes` 的返回）；取不到该 key 直接报错，不回落成空列表 |
-| `/stats` | 听歌报告 | 本地播放统计（对齐移动端 `pages/stats`，原文缺失）；概览保留累计时长、有效播放、听过歌曲、**活跃天数**、常听歌手、最近播放和完播率；支持完整歌曲 / 歌手 / 音源明细，按播放次数或实际收听时长排序，分页查看，歌手与音源可下钻到其歌曲，歌曲可播放；**听歌趋势**按「今天 / 近 7 天 / 近 30 天」×「歌曲 / 歌手 / 音源」给逐日柱状趋势、窗口总量（次数 / 时长 / 活跃天数 / 曲目数）与 Top 10，点某一行或「查看全部」按同一窗口下钻明细（`get_listen_report` 带 `days`，分组与排序口径与日榜同源）；**常听歌手显示真实头像、音源分布显示官方 logo**（`public/static/source/*.png`，与移动端 `static/source/` 同一套文件；头像经音源包 `artistSongs` → `searchArtists` 现取，走 qtres 代理加载，取不到回退名字首字并缓存空结果）；读库失败提供重试；首次打开会把升级前只有累计值、没有按天明细的存量播放统一计入当天（`seed_listen_days`，只补差额、可重复调用），设置页可「清除听歌统计」（`clear_listen_stats`，不可撤销、两击确认）。周报、月报暂缓（2026-10） |
+| `/stats` | 听歌报告 | 本地播放统计（对齐移动端 `pages/stats`，原文缺失）；概览保留累计时长、有效播放、听过歌曲、**活跃天数**、常听歌手、最近播放和完播率；支持完整歌曲 / 歌手 / 音源明细，按播放次数或实际收听时长排序，分页查看，歌手与音源可下钻到其歌曲，歌曲可播放；**听歌趋势**按「今天 / 近 7 天 / 近 30 天」×「歌曲 / 歌手 / 音源」给逐日柱状趋势、窗口总量（次数 / 时长 / 活跃天数 / 曲目数）与 Top 10，点某一行或「查看全部」按同一窗口下钻明细（`get_listen_report` 带 `days`，分组与排序口径与日榜同源）；**常听歌手显示真实头像、音源分布显示官方 logo**（`public/static/source/*.png`，与移动端 `static/source/` 同一套文件；头像经平台插件 `artistSongs` → `searchArtists` 现取，走 qtres 代理加载，取不到回退名字首字并缓存空结果）；读库失败提供重试；首次打开会把升级前只有累计值、没有按天明细的存量播放统一计入当天（`seed_listen_days`，只补差额、可重复调用），设置页可「清除听歌统计」（`clear_listen_stats`，不可撤销、两击确认）。周报、月报暂缓（2026-10） |
 | `/feedback` | 意见反馈 | 提交、我的、公开反馈 |
 | `/profile` | 个人中心 | 资料、签到、退出登录 |
 | `/login` | 登录 / 注册 | 含邮箱验证码、忘记密码（`changePass`） |
@@ -1147,7 +1143,7 @@ Windows 回归：`node scripts/check-native.mjs test --lib lyric_window::` 使�
 
 #### 风格画像与打分引擎（v1.6）
 
-**为什么不直接读风格标签**：音源契约 `MusicInfo`（`src/source-scripts/qt-contract/contract.ts`）与本地 `Track`（`src/types/index.ts`）都**没有** genre / 年代 / 语种字段，音源包也不下发。所以画像全部从本地事实推导，只用五个信号源：
+**为什么不直接读风格标签**：音源契约 `MusicInfo`（`src/source-scripts/qt-contract/contract.ts`）与本地 `Track`（`src/types/index.ts`）都**没有** genre / 年代 / 语种字段，平台插件也不下发。所以画像全部从本地事实推导，只用五个信号源：
 
 | 信号 | 来源 | 作用 |
 | --- | --- | --- |
@@ -1206,7 +1202,7 @@ Windows 回归：`node scripts/check-native.mjs test --lib lyric_window::` 使�
 2. **建候选池**（`buildCandidatePool()`）：按口味裁剪后并发，按 `trackKey` 去重 ——
    - ⓪ 收藏（仅 `heart`）：收藏曲目 + 最近 6 个歌单里的曲目（每单取前 `PLAYLIST_TRACKS_MAX` = 80）；
    - ① `getArtistSongs`：每个种子歌手在当前音源取 `SONGS_PER_SINGER` = 20 首；
-   - ② `searchManyBatches`（数据包 `searchMany` 入口，见 §0.3-H）：种子歌手跨源搜索，每歌手 `CROSS_SOURCE_PER_SINGER` = 20 首；按 `SEARCH_CONCURRENCY` = 3 个歌手一块调用 —— 并发、单源超时与逐词失败隔离由数据包做，块间串行，单块失败只影响这一块；装在旧数据包上时自动退回 app 侧扇出；
+   - ② `searchManyBatches`（插件 `searchMany` 入口，见 §0.3-H）：种子歌手跨源搜索，每歌手 `CROSS_SOURCE_PER_SINGER` = 20 首；按 `SEARCH_CONCURRENCY` = 3 个歌手一块调用 —— 并发、单源超时与逐词失败隔离由插件做，块间串行，单块失败只影响这一块；装在旧插件上时自动退回 app 侧扇出；
    - ③ `getAllLatestSongs`（仅 `explore`；冷启动也走）：当前音源最新流前 120 首；
    - ④ **同专辑兄弟**（`heart` / `familiar`）：从收藏 + 歌单 + 最近播放里收集最多 `ALBUM_SEED_MAX` = 4 张专辑，`searchAlbums` 按「歌手 专辑」找到那张 → `getAlbumDetail` → 每张取前 `ALBUM_TRACKS_MAX` = 30 首。专辑是最强的风格代理，同一张专辑的歌几乎必然同风格；
    - ⑤ **风格歌单**（`heart` / `explore`；冷启动也走）：`getPlaylistCategories` 拿平台分类（华语 / 摇滚 / 民谣 …）→ `pickStyleCategories` 挑 `STYLE_CATEGORY_MAX` = 2 个（`heart` 挑与画像匹配的；**`explore` 挑不匹配的**，那才是真换口味）→ `getRecommendations` → `STYLE_PLAYLIST_MAX` = 2 张歌单 → `getPlaylistDetail` → 每单前 `STYLE_PLAYLIST_TRACKS_MAX` = 40 首。
@@ -1252,7 +1248,7 @@ Windows 回归：`node scripts/check-native.mjs test --lib lyric_window::` 使�
 | --- | --- |
 | 没有播放记录也没收藏（冷启动） | 页头「你爱听什么风格？」+ 风格 chip；不选也照常展示兜底内容，**不弹 toast**（冷启动不是错误，别用报错语气说话） |
 | 冷启动但音源不提供分类 | 「当前音源没有提供风格分类，先听下面这批；听几首之后推荐就会开始像你。」 |
-| 候选池为空 | 「音源搜索没有结果，检查一下音源包是否正常。」 |
+| 候选池为空 | 「音源搜索没有结果，检查一下平台插件是否正常。」 |
 | 候选都推过了 | 「候选池里的歌最近都推荐过（或被屏蔽），已无新歌可推。」 |
 | 服务端 AI 不可用 | 「当前页面不支持服务端 AI 精选，已按规则推荐。」 |
 | 本地模型失败 | 「本地模型调用失败（原因），已退回规则推荐。」 |
@@ -1470,16 +1466,7 @@ Apache-2.0 + 补充条款，**见到以本项目名义收费的版本即不是�
 
 ## 6.1 当前音源范围
 
-PC 版第一版严格对齐 `qt-uniappx` 当前支持的四大音源：
-
-| 源 ID | 音源 | 默认显示名 | 当前能力来源 |
-|---|---|---|---|
-| `wyy` | 网易云音乐 | 音源一 | `qt-uniappx/services/music-api.ts` |
-| `qq` | QQ音乐 | 音源二 | `qt-uniappx/services/music-api.ts` |
-| `kw` | 酷我音乐 | 音源三 | `qt-uniappx/services/music-api.ts` |
-| `kg` | 酷狗音乐 | 音源四 | `qt-uniappx/services/music-api.ts` |
-
-WebDAV、自建音乐服务、咪咕等不进入第一版实现，只保留 Provider 架构扩展位。
+一个插件对应一个平台。官方平台标识为 `wyy`、`qq`、`kw`、`kg`、`bili`、`migu`、`bd`、`qs`。用户按需安装。自定义平台使用独立标识，`local` 留给本地曲库。安装记录使用插件 ID，收藏和播放队列沿用 `platform:id`，线路选择同时包含平台和线路 ID。
 
 ## 6.2 音源切换入口
 
@@ -1499,142 +1486,31 @@ WebDAV、自建音乐服务、咪咕等不进入第一版实现，只保留 Prov
 4. 单个音源请求失败时，聚合结果继续返回其他音源数据。
 5. 音源状态在 UI 中显示为可用、请求中、失败。
 6. 音源状态与 Astral 账号登录状态分离。
-7. **聚合搜索（`scope=all` / AI 找歌 / 手动换源 / 每日推荐跨源）只在「聚合搜索音源」勾选的源里进行**：设置项是 `search.aggregateSources`（设置 → 音源包，动态按数据包下发的源渲染），未勾选的源在数据包侧就不发请求，门面再过滤一遍作答旧包兜底。单源模式（某源页签、榜单、歌单、歌手页）不受影响，见 §0.3-I。
+7. 聚合搜索按已启用平台、聚合选择和插件的搜索能力过滤。备用匹配另按目标平台的借用和同曲匹配权限过滤。
 
-## 6.3 Provider 抽象
+## 6.3 生命周期
 
-前端不直接请求音源接口。所有音源请求都由 Rust Provider 统一处理，原因：
+`source_install.rs` 在数据根的 `source-plugins/` 保存按 SHA-256 命名的插件和 `state.json`。安装需校验系统、API、平台、版本、清单、权限、文件大小及来源。官方代码必须通过内嵌公钥验签。HTTP JSON 只提供模板和字段映射。旧安装记录触发迁移引导，用户按平台选择插件。
 
-1. Rust 可以设置 User-Agent、Referer、Cookie 等请求头。
-2. Rust 可以实现酷我编码、酷狗签名等现有移动端兼容逻辑。
-3. Rust 可以绕开 WebView CORS 限制。
-4. Rust 可以统一缓存、重试、超时和播放地址失效策略。
-5. Rust 可以将不同音源的响应归一为统一模型。
+预览后按修订号提交。更新保留上一版本，支持固定、回退、停用和卸载。官方目录返回的撤销列表覆盖本机固定状态。变更通过 `source-plugins-changed` 通知消费方，已有歌曲、下载及历史记录按原平台恢复。
 
-```ts
-export type SourceId = 'wyy' | 'qq' | 'kw' | 'kg'
+## 6.4 运行边界
 
-export interface MusicSourceProvider {
-  id: SourceId
-  name: string
-  displayName: string
-  status: 'available' | 'loading' | 'error'
-  capabilities: ProviderCapabilities
-}
+`plugin_host.js` 由 SDK 同步到桌面端和移动端。宿主先从已校验的清单注册能力，再按需装载平台工厂。脚本声明与工厂实际提供的线路须一致。同一平台的并发装载复用同一个实例，停用后释放。每次调用检查当前策略与授权代次，丢弃过时结果。
 
-export interface ProviderCapabilities {
-  playlistCategories: boolean
-  recommendations: boolean
-  latest: boolean
-  charts: boolean
-  chartDetail: boolean
-  playlistDetail: boolean
-  searchSong: boolean
-  searchPlaylist: boolean
-  searchArtist: boolean
-  searchAlbum: boolean
-  artistSongs: boolean
-  mvList: boolean
-  mvUrl: boolean
-  lyric: boolean
-  lyricTranslation: boolean
-  playUrl: boolean
-  cover: boolean
-}
-```
+官方工厂接收平台编号及受限的 `request`。自定义 HTTP 功能使用匿名的 HTTPS GET 或 JSON POST，只展开清单允许的参数，提取声明的响应字段。插件网络请求与 Astral 登录请求使用独立的传输边界。
 
-## 6.4 Rust Provider Trait
+## 6.5 宿主入口
 
-> ⚠️ **本节已作废（2026-09-27）**：`MusicProvider` trait / `ProviderRegistry` 在代码中已完全不存在，
-> 音源访问改由前端音源脚本引擎（音源包）承担。见 §0.3-A。下文保留仅为记录当时的取舍过程。
-
-**原文问题**：`trait` 里直接写 `async fn` 在 Rust 中不是对象安全的，无法 `Box<dyn MusicProvider>` 或放进 `HashMap<SourceId, Arc<dyn MusicProvider>>` 做运行时分发；同时所有方法返回裸 `Vec<T>` / `Option<T>`，会把 §6.10 要求的错误分类（网络失败 / 超时 / 格式异常 / 无结果）全部压成空值，前端无法区分「没搜到」和「音源挂了」。
-
-修正后签名：
-
-```rust
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum SourceId { Wyy, Qq, Kw, Kg, Local }
-
-#[derive(Debug, thiserror::Error, serde::Serialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
-pub enum ProviderError {
-    #[error("网络请求失败")]        Network { message: String },
-    #[error("请求超时")]            Timeout { after_ms: u64 },
-    #[error("响应格式异常")]        Decode  { message: String },
-    #[error("音源限流或风控")]      RateLimited,
-    #[error("该能力不支持")]        Unsupported,
-    #[error("无可用播放地址")]      NoPlayableUrl,
-    #[error("无结果")]              Empty,
-}
-
-pub type ProviderResult<T> = Result<T, ProviderError>;
-
-#[async_trait::async_trait]
-pub trait MusicProvider: Send + Sync {
-    fn id(&self) -> SourceId;
-    fn name(&self) -> &'static str;
-    fn capabilities(&self) -> ProviderCapabilities;
-
-    async fn playlist_categories(&self) -> ProviderResult<Vec<PlaylistCategory>>;
-    async fn recommendations(&self, category: Option<&str>, page: u32) -> ProviderResult<Vec<Playlist>>;
-    async fn latest(&self, limit: u32, offset: u32) -> ProviderResult<Vec<Track>>;
-    async fn charts(&self) -> ProviderResult<Vec<Chart>>;
-    async fn chart_detail(&self, chart: &Chart, page: u32, size: u32) -> ProviderResult<Vec<Track>>;
-    async fn playlist(&self, id: &str, page: u32, size: u32) -> ProviderResult<Playlist>;
-    async fn hot_words(&self) -> ProviderResult<Vec<String>>;
-
-    async fn search_tracks(&self, kw: &str, page: u32, size: u32) -> ProviderResult<Vec<Track>>;
-    async fn search_playlists(&self, kw: &str, page: u32, size: u32) -> ProviderResult<Vec<Playlist>>;
-    async fn search_artists(&self, kw: &str, page: u32, size: u32) -> ProviderResult<Vec<Artist>>;
-    async fn search_albums(&self, kw: &str, page: u32, size: u32) -> ProviderResult<Vec<Album>>;
-    async fn artist_songs(&self, name: &str, page: u32, size: u32) -> ProviderResult<Vec<Track>>;
-
-    async fn videos(&self, page: u32, size: u32) -> ProviderResult<Vec<Video>>;
-    async fn video_url(&self, id: &str, quality: &str) -> ProviderResult<String>;
-
-    async fn lyric(&self, track: &Track) -> ProviderResult<Lyric>;
-    async fn play_url(&self, track: &Track, quality: Quality) -> ProviderResult<PlayUrl>;
-    async fn cover(&self, track: &Track) -> ProviderResult<String>;
-}
-```
-
-要点：
-
-1. `#[async_trait]` 保证 `Arc<dyn MusicProvider>` 可注册到 `ProviderRegistry`，聚合调用用 `futures::future::join_all` 并发执行。
-2. `chart_detail` / `playlist` 补上分页参数：移动端这两个能力在酷我、酷狗上本来就是分页拉取，原签名无法表达。
-3. `ProviderStatus` 从 trait 中移除——状态是「最近一次调用的结果」，属于运行期数据，由 `ProviderRegistry` 维护并通过 `provider-status-changed` 广播，Provider 自身无状态。
-4. `capabilities()` 返回常量，用于前端灰置不支持的入口（例如只有 `wyy` 有歌词翻译）。
-5. 聚合调用的失败策略：单源 `Err` 只记录并广播状态，不影响其他源结果；全部失败才向前端返回错误。
-
-## 6.5 现有 MusicApi 方法映射
-
-| 现有 `MusicApi` 方法 | Rust Provider 方法 | 前端 IPC |
-|---|---|---|
-| `playlistCategories(source)` | `playlist_categories` | `get_playlist_categories` |
-| `recommendations(source, category, page)` | `recommendations` | `get_recommendations` |
-| `latest(source, limit, offset)` | `latest` | `get_latest_songs` |
-| `allLatest(limit, offset)` | 聚合调用四个 Provider | `get_all_latest_songs` |
-| `charts(source)` | `charts` | `get_charts` |
-| `allCharts()` | 聚合调用四个 Provider | `get_all_charts` |
-| `chartDetail(chart)` | `chart_detail` | `get_chart_detail` |
-| `playlist(id, source)` | `playlist` | `get_playlist_detail` |
-| `hotWords(source)` | `hot_words` | `get_hot_words` |
-| `allHotWords()` | 聚合调用四个 Provider | `get_all_hot_words` |
-| `search(keyword, source, type, page, size)` | 按类型调用搜索方法 | `search_music` |
-| `allSearch(keyword, page, size)` | 聚合调用四个 Provider | `search_all_music_sources` |
-| `searchPlaylists(...)` | `search_playlists` | `search_playlists` |
-| `searchArtists(...)` | `search_artists` | `search_artists` |
-| `artistSongs(...)` | `artist_songs` | `get_artist_songs` |
-| `searchAlbums(...)` | `search_albums` | `search_albums` |
-| `videos(page, size, source)` | `videos` | `get_videos` |
-| `videoUrl(id, source, quality)` | `video_url` | `get_video_url` |
-| `lyrics(song)` | `lyric` | `get_lyric` |
-| `lyricTranslation(song)` | `lyric_translation` | `get_lyric_translation` |
-| `playUrl(song, quality)` | `play_url` | `get_play_url` |
-| `songCover(song)` | `cover` | `get_track_cover` |
-| `invalidatePlayUrl(song, quality)` | `invalidate_play_url` | `invalidate_play_url` |
+| 操作 | API 2 入口 |
+|---|---|
+| 发现能力及自检 | `sourceRegistry`、`pluginInfo`、`pluginCheck` |
+| 平台策略和授权 | `setSourcePolicy`、`setAuth`、`clearAuth` |
+| 搜索和聚合 | `search`、`searchAll`、`searchMany`、`searchMerged`、`allLatest`、`allCharts`、`allHotWords` |
+| 平台数据 | `playlistDetail`、`artistSongs`、`albumDetail`、`chartDetail`、`parseSheet`、`lyric`、`cover` 等 |
+| 平台账号 | 按清单启用扫码、导入、签到、账号歌单、`accountDailySongs` 和 `accountFmNext` 等 |
+| 播放和换源 | `routeOptions`、`routePreview`、`switchCandidates`、`getPlayUrl`、`sourceAvailability`、`verifyPlayable` |
+| 偏好同步 | `publicRoutes` 提取官方字段，`mergePublicRoutes` 按本机私有设置合并 |
 
 ## 6.6 统一数据模型
 
@@ -1723,95 +1599,26 @@ export interface Video {
 
 ## 6.7 播放地址与音质
 
-沿用移动端行为：
+常用音质为 `128`、`320`、`flac`、`flac24bit`，平台还可声明专用档位。请求携带用途 `play`、`download` 或 `preload`。线路顺序依次采用用途和音质组合、音质、用途、通用配置，并补入新增线路。停用、系统不符、未授权登录及禁止下载的线路在请求前过滤。
 
-1. 支持音质 `128`、`320`、`flac`。
-2. 远程播放地址缓存 10 分钟。
-3. `PlayUrl` 必须携带 `fetchedAt`。
-4. 播放失败时作废缓存并重新获取。
-5. 重取失败后提示“该歌曲暂时无法播放”。
-6. 本地下载文件不应用 10 分钟失效规则。
-
-```ts
-export interface PlayUrl {
-  url: string
-  quality: '128' | '320' | 'flac'
-  fetchedAt: number
-  expiresAt: number
-}
-```
+播放地址仅在内存缓存，Rust 缓存上限时间为 10 分钟，按用途区分。歌曲身份、授权、线路选择与策略变化都会影响缓存复用。下载的扩展名按实际音频确定。
 
 ## 6.8 同歌换源与跨音源替代
 
-当前移动端播放页已有换源逻辑，PC 需要保留并增强。
-
-流程：
-
-```text
-当前歌曲播放失败 / 用户手动换源
-   │
-   ▼
-使用 歌曲名 + 歌手 在目标音源搜索
-   │
-   ▼
-返回候选列表
-   │
-   ├── 自动模式：取第一个可播放结果
-   └── 手动模式：用户选择结果
-   │
-   ▼
-替换 Track 的 id / platform / musicId / 封面 / 元数据
-   │
-   ▼
-保持当前播放进度
-   │
-   ▼
-获取新播放地址并继续播放
-```
-
-音质切换失败时的降级策略：
-
-1. 先在当前音源重新获取目标音质。
-2. 当前音源失败后，按 `wyy → qq → kw → kg` 顺序搜索替代版本。
-3. 找到替代版本后获取目标音质播放地址。
-4. 全部失败时提示“未找到可替代的歌曲”。
+- 原平台优先时，按档位尝试本平台线路后再换源。音质优先时，同一档位先尝试所有允许的线路。严格音质要求音频预检确认目标档位。自定义顺序按用户选定的平台、线路和可选音质执行。
+- 每个备用平台必须明确允许匹配和借用。关掉一条线路的借用后，即使其他平台还保存着引用也会跳过。视频平台与歌曲平台隔离。每个备用平台最多匹配一次同曲，检查歌名、歌手、版本、时长等证据，禁止递归换源。
+- 播放页可以仅切换一次、记住当前歌曲的线路，或恢复自动。保留队列条目的原平台和曲目 ID，把命中的线路与目标歌曲记录为这次播放的来源。快速切歌或再次切换时丢弃过时回执。
+- 数据源可按功能开关。歌词和封面分别配置跨平台的查询顺序。收藏、歌单和账号操作始终使用原平台。
 
 ## 6.9 Astral 账号与音源的关系
 
-Astral 账号不等同于音源账号。
+轻听账号用于收藏、反馈、消息和偏好同步。平台账号在原平台内按数据和播放分别授权，同平台同用途的写入串行，迟到的旧请求失效。第三方匿名接口无法接收平台登录信息。
 
-| 类型 | 用途 | 当前状态 |
-|---|---|---|
-| Astral 轻听账号 | 收藏同步、反馈、签到、消息中心、头像资料 | 已有 `/api/v1/app/user/**` |
-| 四大音源账号 | 登录网易云、QQ、酷我、酷狗 | 当前移动端未实现，PC 第一版也不实现 |
-
-因此 PC 第一版：
-
-1. 不提供音源平台登录。
-2. 不保存音源平台 Cookie。
-3. 不访问音源会员接口。
-4. 只使用当前移动端已有的匿名公开接口能力。
-5. Astral 登录只影响收藏同步、反馈、消息等服务能力。
+用户主动同步时只上传支持的官方平台、线路和档位配置。后端按轻听账号和修订号保存。读取先合并到草稿，用户检查后保存到本机。自定义请求和单曲选择仅在本机管理。
 
 ## 6.10 播放可用性设计
 
-当前音源接口没有统一的结构化错误码，PC 需要在 Provider 层归一：
-
-| 状态 | 判定 |
-|---|---|
-| 可播放 | `play_url` 返回非空地址 |
-| 暂不可播放 | 请求失败或返回空地址 |
-| 音质不可用 | 指定音质取址失败 |
-| 音源异常 | 网络失败、超时、响应格式异常 |
-| 未找到替代 | 跨音源搜索无结果 |
-
-处理策略：
-
-1. 不可播放歌曲不进入播放状态。
-2. 点击后显示“该歌曲暂时无法播放”。
-3. 提供手动换源入口。
-4. 可开启自动换源尝试。
-5. 播放队列中的失效歌曲保留原位置并标记状态。
+获取地址后结合响应状态、Range、长度、实际音质和时长判断是否可播。可用性保留原始来源、实际来源、检查时间和过期时间。失败时提供具体的登录、超时、同曲匹配或音频校验提示，保留队列位置。
 
 ## 6.11 合规边界
 
@@ -1887,7 +1694,7 @@ Rust 注册 `qtres` 协议（`tauri::Builder::register_asynchronous_uri_scheme_p
 | 封面缓存 | 命中 `cache/covers/<sha1>.<ext>`；未命中则拉取 + 落盘 + 生成 `@2x` 缩略图（列表用缩略图，播放页用原图） |
 | MV / 视频 | **必须支持 Range 透传**，否则 `<video>` 无法拖动进度；把浏览器的 `Range` 头透传给上游，并原样回传 `206` + `Content-Range` |
 | 失败兜底 | 返回内置占位图（1×1 透明或默认封面），不让 `<img>` 触发 onerror 抖动 |
-| 白名单 | 只允许四大音源已知 CDN 域名 + Astral 域名，防止被歌词 / 皮肤等外部数据当作任意请求代理 |
+| 白名单 | 只允许允许的图片 CDN 域名 + Astral 域名，防止被歌词 / 皮肤等外部数据当作任意请求代理 |
 | CSP | `img-src` / `media-src` 放开 `qtres:`，无需放开任何外部域名（见 §4.1） |
 
 > 备选方案是在 `127.0.0.1` 上起临时 HTTP 代理，但会占用端口、需处理防火墙提示，且暴露给本机其他进程，**不推荐**。
@@ -1922,7 +1729,7 @@ pub enum PlaybackStatus { Stopped, Loading, Buffering, Playing, Paused, Error }
 #[serde(rename_all = "camelCase")]
 pub enum PlayMode { ListLoop, OneLoop, Random }
 
-/// 音质档位直接复用 provider 的类型：档位清单由音源包声明
+/// 音质档位直接复用 provider 的类型：档位清单由平台插件声明
 /// （`128` / `320` / `flac` / `flac24bit` …），宿主只透传字符串，
 /// 不再有第二份枚举与 `From` 转换。
 pub use crate::provider::types::Quality;
@@ -2265,7 +2072,7 @@ CHAIN_BUDGET_MS 9s + CHAIN_GRACE_MS 250ms = 9250ms（链内预算，四端共用
 ### 8.1.1 便携模式与日志 / 缓存的真实落点（2026-11-01 补记）
 
 启动期若 exe 同目录有 `portable.txt`（或环境变量 `QUIETMUSIC_PORTABLE=1`，`=0` 可强制关），
-数据根就从系统目录改回 **exe 目录**：库、音源包、歌单封面全在 exe 旁边，整个文件夹拷到新机即可继续用。
+数据根就从系统目录改回 **exe 目录**：库、平台插件、歌单封面全在 exe 旁边，整个文件夹拷到新机即可继续用。
 生效前提是 exe 目录**真写进去过**（`install_base` 的探针），只读介质上的标记文件会被忽略。
 
 上表的「日志根」其实是**历史口径**：实现里日志与播放缓存默认都挂 exe 目录（`<exe>/logs`、`<exe>/cache`），
@@ -2514,7 +2321,7 @@ CREATE TABLE download_tasks (
   id TEXT PRIMARY KEY,
   track_id TEXT NOT NULL,
   platform TEXT NOT NULL,
-  -- 请求档位：用户点下载时选的（128 / 320 / flac / 音源包声明的任意档）
+  -- 请求档位：用户点下载时选的（128 / 320 / flac / 平台插件声明的任意档）
   quality TEXT NOT NULL,
   -- v14：实测档位 —— 取址时按「实测字节 ÷ 时长」重标（只降不升）；
   -- NULL = 这次没测出来，UI 退回 quality 显示
@@ -2830,13 +2637,13 @@ CREATE VIRTUAL TABLE tracks_fts USING fts5(
 | 窗口位置 / 尺寸 / 最大化 | `tauri-plugin-window-state` 自有存储 |
 | 桌面歌词窗口位置与样式 | `settings` 表（键 `lyric.window`），**不与主窗口混存** |
 | 当前皮肤 ID + 外观模式 | `settings` 表；皮肤内容存 `themes/*.ltskin.json` 文件，`themes` 表只做索引 |
-| 音源启用状态 | `settings` 表；`providers` 表在第一版**不建**（四大音源硬编码注册，无用户配置），留到 WebDAV 阶段再加 |
+| 音源启用状态 | `source-plugins/state.json` 存放插件安装、版本和路由设置。平台总开关与顺序由平台策略维护 |
 | Astral satoken / refreshToken | Windows 凭据管理器（§17.1），不入库 |
 | AI 模型接口配置档（`ai.profiles` + `ai.activeProfile`） | `settings` 表，JSON。**Key 明文入库**，不走凭据管理器 —— 理由与代价见 §17.1「例外：AI 模型 Key」 |
 | 每日推荐的推荐方式 / 口味（`dailyRecommend.mode` / `.taste`） | `settings` 表 |
 | 每日推荐的风格种子（`dailyRecommend.styleSeeds`） | `settings` 表，JSON 数组。存**风格名**（如「摇滚」）而不是平台分类 id —— id 跨音源不稳定，名字是用户认得、也不会随音源漂移的东西 |
 | 每日推荐的当天结果与历史（`dailyRecommend.cache`） | `settings` 表，JSON。属于**可再生的派生数据**，但随 `settings` 表一起进备份（`backup.rs` 的 `TABLES` 含 `settings`）；「清理缓存」的可选项（`lib/runtime-cache.ts` 的 5 类进程内缓存 + 音频 / 浏览器缓存 + 听歌统计）**不含它** —— 用户点「清理缓存」的心智是清可再生的临时文件，不该顺手把今天的推荐重置掉 |
-| 聚合搜索只用哪几个源（`search.aggregateSources`） | `settings` 表，JSON 字符串数组（源 id）。**空值 / 未配置 = 全部音源**（一个都不勾不该变成搜不到）；「全选」也写空值，好让数据包以后新增的源自动参与。读侧带进程内缓存，解析失败按「全部」兜底，见 §0.3-I |
+| 聚合搜索范围 | `search.aggregateSources` 的空数组表示全部可用源。平台策略 `enabled: []` 表示全部关闭 |
 
 ## 9. 主题与皮肤设计
 
@@ -3323,38 +3130,18 @@ Provider.lyric() （wyy 额外取 translation）
 
 ## 11.1 音源相关
 
-**原文问题**：§11.1 只有 6 个命令（含 `search_music_source`），而 §6.5 的映射表用的是另一套命名（`search_music`、`get_charts`…），两处对不上。此处以 §6.5 为准统一，并去掉 `connect_music_source`（第一版四大音源无用户配置，等 WebDAV 阶段再加）。
+平台插件的原生命令由 `src-tauri/src/source_install.rs` 实现。
 
-音源管理：
-
-| Command | 入参 | 出参 |
-|---|---|---|
-| `get_music_sources` | 无 | `MusicSourceInfo[]`（含 capabilities） |
-| `set_active_source` | `sourceId` | `Settings` |
-| `get_source_status` | 无 | `Record<SourceId, ProviderStatus>` |
-
-音乐内容（与 §6.5 一一对应，全部返回 `Result<T, ProviderError>`）：
-
-| Command | 入参 |
+| 入口 | 责任 |
 |---|---|
-| `get_playlist_categories` | `sourceId` |
-| `get_recommendations` | `sourceId, category?, page` |
-| `get_latest_songs` / `get_all_latest_songs` | `sourceId?, limit, offset` |
-| `get_charts` / `get_all_charts` | `sourceId?` |
-| `get_chart_detail` | `sourceId, chartId, page, size` |
-| `get_playlist_detail` | `sourceId, playlistId, page, size` |
-| `get_hot_words` / `get_all_hot_words` | `sourceId?` |
-| `search_music` | `sourceId, keyword, type, page, size` |
-| `search_all_music_sources` | `keyword, type, page, size` |
-| `search_playlists` / `search_artists` / `search_albums` | `sourceId, keyword, page, size` |
-| `get_artist_songs` | `sourceId, name, page, size`（每页上限见 `SEARCH_PAGE_MAX`：kw 100 / qq 50 / kg 30 / wyy 100） |
-| `get_videos` | `sourceId, page, size` |
-| `get_video_url` | `sourceId, videoId, quality` |
-| `get_lyric` / `get_lyric_translation` | `track` |
-| `get_play_url` | `track, quality` |
-| `invalidate_play_url` | `track, quality` |
-| `get_track_cover` | `track` |
-| `find_alternative_tracks` | `track, targetSourceId?`（换源候选，§6.8 依赖，原文缺失） |
+| `source_state`、`source_plugin_read` | 读取状态、按修订号重新校验插件文件 |
+| `source_plugin_catalog`、`source_plugin_repositories` | 目录访问与自定义目录管理 |
+| `source_plugin_stage`、`source_plugin_file`、`source_plugin_install` | 网络或本地文件预览，确认后提交 |
+| `source_plugin_change`、`source_plugin_failed` | 启停、版本固定、回退、卸载与装载失败处理 |
+| `source_plugin_routes`、`source_plugin_sync` | 保存本机路由，读写轻听账号的公开偏好 |
+| `source_plugin_report` | 向官方目录服务上报装载结果 |
+
+§6.5 的业务入口通过引擎窗口调用，React 使用 `src/source-scripts/` 提供的门面。
 
 ## 11.2 音频相关
 
@@ -4273,7 +4060,7 @@ logs/
 
 ## 17.1 凭据存储
 
-本节约束 Astral 轻听身份凭据。音源账号的 `sourceAuth.accounts` 与凭据副键属于 R38 已明确授权的前端音源包契约，不因本次 Astral 加固迁移到系统凭据库；下述 AI 模型 Key 的明文设置例外也保持不变。
+本节约束 Astral 轻听身份凭据。音源账号的 `sourceAuth.accounts` 与凭据副键属于 R38 已明确授权的前端平台插件契约，不因本次 Astral 加固迁移到系统凭据库；下述 AI 模型 Key 的明文设置例外也保持不变。
 
 1. Astral `satoken` 只进入 Rust 内存与系统凭据库：Windows Credential Manager、macOS Keychain、Linux Secret Service。系统库锁定、不可用或不允许无提示访问时，使用明确的 `memory-only` 会话，不回退到 SQLite 明文，也不因此阻止本次登录。
 2. SQLite 的 `astral.session` 只允许版本化引用、到期时间与本机命名空间目标；目标由数据根和后端命名空间隔离，不存 token 或 refresh token。持久化成功后才提交引用，提交成功后才安装新的内存会话；失败保留原会话并回收本次新建的凭据目标。
@@ -4428,8 +4215,8 @@ src/
  │   ├─ ai.ts              # 本地模型调用的前端封装（提示词与硬校验在这层之上）
  │   └─ …                  # router / storageKeys / lazyPage 等
  ├─ services/ipc.ts        # 所有 Tauri invoke 的唯一出口
- ├─ source-engine/         # 引擎页客户端（跑音源包取链）
- ├─ source-scripts/        # 音源包宿主 facade（统一入口 / 版本检查 / qt-contract 宿主契约）
+ ├─ source-engine/         # 引擎页客户端（跑平台插件取链）
+ ├─ source-scripts/        # 平台插件宿主 facade（统一入口 / 版本检查 / qt-contract 宿主契约）
  ├─ stores/                # Zustand：播放 / 队列 / 认证 / 外观
  ├─ types/
  ├─ App.tsx
@@ -4515,16 +4302,16 @@ src-tauri/
 | MusicSourceSwitcher | 音源切换和状态 |
 | ThemeStore | 主题应用 |
 | LyricView | 当前行计算 |
-| daily-recommend | **136 条单测**（`tests/daily-recommend.test.ts` 84 / `daily-recommend-generate.test.ts` 36 / `daily-recommend-cache.test.ts` 16）：偏好解析、候选池去重、三种口味配额、同歌手打散（v1.15 起**最小相邻交换**：无冲突原样保留、只动相邻撞歌手的那一两首）、推荐理由分级、`parsePicks` 硬校验（越界 / 重复 / 布尔值）与**三级容错**（裸控制字符 / 尾逗号 / 正则捞序号 / 裸数字数组 / `title`、`summary` 捞回）、`pickAiPool`（150 上限、前 90 必进、尾巴按 variant 轮转）、缓存命中与跨天失效、「换一批」合并而非覆盖、模型失败退回规则、**模型回执格式坏了重试一次（0.4 → 0.2 温度）**、**多给一两首按目标条数截住**、**候选池给到 150 首（不是 50 首硬塞）**、**提示词求贴合**（候选行证据 / 语种下限 / 不再要求凑风格 / 第 51–90 首换进 6–10 首 / **池子不够长时这条整条不出现且编号仍连续**）、**`filterAiPicks` 剔掉无依据的歌**、**`limitAiPicks` 中段穿插封顶 12 首**、**冷启动**（无记录不空页面 / 下发风格分类 / 跳过也有内容且不 toast / 存种子后重算且不再冷启动 / 音源不支持分类时降级）与 `parseStyleSeeds` 容错、候选池跨源聚合走数据包 `searchMany`（分块调用、单块失败不连坐）、「聚合搜索音源」设置透传到跨源搜索（默认不传 / 勾选后带白名单）、**v1.16 多维度**（候选行带 `风格线：X` 与「画像里的语种分布」、线 ≤3 条时目标按实际条数给、`diversifyByLanes` 七成底盘 + 三成配额 4 条、有画像风格线支撑的歌不被 `filterAiPicks` 剔、**维度路把榜单里的新风格带进候选池**（local 与规则两条分支都断言 `styleLanes` 含榜单线）） |
+| daily-recommend | **136 条单测**（`tests/daily-recommend.test.ts` 84 / `daily-recommend-generate.test.ts` 36 / `daily-recommend-cache.test.ts` 16）：偏好解析、候选池去重、三种口味配额、同歌手打散（v1.15 起**最小相邻交换**：无冲突原样保留、只动相邻撞歌手的那一两首）、推荐理由分级、`parsePicks` 硬校验（越界 / 重复 / 布尔值）与**三级容错**（裸控制字符 / 尾逗号 / 正则捞序号 / 裸数字数组 / `title`、`summary` 捞回）、`pickAiPool`（150 上限、前 90 必进、尾巴按 variant 轮转）、缓存命中与跨天失效、「换一批」合并而非覆盖、模型失败退回规则、**模型回执格式坏了重试一次（0.4 → 0.2 温度）**、**多给一两首按目标条数截住**、**候选池给到 150 首（不是 50 首硬塞）**、**提示词求贴合**（候选行证据 / 语种下限 / 不再要求凑风格 / 第 51–90 首换进 6–10 首 / **池子不够长时这条整条不出现且编号仍连续**）、**`filterAiPicks` 剔掉无依据的歌**、**`limitAiPicks` 中段穿插封顶 12 首**、**冷启动**（无记录不空页面 / 下发风格分类 / 跳过也有内容且不 toast / 存种子后重算且不再冷启动 / 音源不支持分类时降级）与 `parseStyleSeeds` 容错、候选池跨源聚合走插件 `searchMany`（分块调用、单块失败不连坐）、「聚合搜索音源」设置透传到跨源搜索（默认不传 / 勾选后带白名单）、**v1.16 多维度**（候选行带 `风格线：X` 与「画像里的语种分布」、线 ≤3 条时目标按实际条数给、`diversifyByLanes` 七成底盘 + 三成配额 4 条、有画像风格线支撑的歌不被 `filterAiPicks` 剔、**维度路把榜单里的新风格带进候选池**（local 与规则两条分支都断言 `styleLanes` 含榜单线）） |
 | recommend-dimensions | **25 条单测**（`tests/recommend-dimensions.test.ts`）：维度查询规划（画像标签 / 歌单名 / 次要语种（≥5%）/ 相邻风格 / 按 variant 轮换的兜底词 / 搜索历史 → 去重截断 ≤10）、`chartLane` 从榜单名抽风格线（词表命中优先、否则去「榜」后缀）、三路采集的应答归一与 provenance（`laneOf` 主线在前）、单路失败 / 空结果不 throw、`interleaveByLanes`（SWRR 权重 4/2/2/1、未标线进末尾兜底、组内保序、去重）、`laneCoverage`（只统计主线、按 count 降序、截断 5） |
 | daily-recommend-page | **4 条 jsdom 用例**（`tests/daily-recommend-page.test.tsx`）：`styleLanes` 非空时在「口味画像」下方渲染「本期风格」chips（`古风 22` / `粤语 7`）、每颗 chip 有 `title` 说明、空数组与缺字段都不渲染、chips 位于口味按钮组之前 |
 | AI 模式与本地助手 | **69 条单测 / jsdom 用例**：`ai-mode` 7（解析 / 读写 / 选项与说明）、`ai-server-picks` 9（未登录、无智能体、会话创建失败、事件终态、超时、`finally` 删会话）、`ai-assistant-local` 23（rule 打分、点名歌手不受同歌手配额、默认 20 首与「5 首 / 二十首」解析、local JSON 契约与整段回退 rule）、`ai-assistant-history` 11（增删 / 消息还原 / 30 会话封顶 / 排序稳定 tiebreak）、`ai-assistant` 页面 11（三种模式的横幅与侧栏）、`use-ai-chat` 8（模式分流、非 server 不拉 astral、本地回合写回历史、切换与删除会话） |
 | music-style | **38 条单测**（`tests/music-style.test.ts`）：语种判定（假名 / 谚文 / 汉字 / 拉丁 / 器乐）、时长带边界（150 / 240 / 330）、专辑键、完播比与 `skipped` 判定、画像归一化（`mainLang` 份额 < 0.34 时给 `und`）、歌单名抽风格词、`describeProfile` 文案（含只有风格种子时说「你选的风格：…」而不是「口味还不明显」） |
 | recommend-rank | **34 条单测**（`tests/recommend-rank.test.ts`）：相似度权重、六项验收（新歌手能进前排 / 同语种不霸屏 / 无相邻同歌手 / 历史降权不排除 / 屏蔽硬排除 / 配额放宽兜底）、语种上限单独放宽、`familiarSingers` 兜底、理由分级与 20 字上限、可复现性 |
-| source-scripts 聚合搜索 | **5 条单测**（`tests/source-scripts-search-many.test.ts`）：`searchMany` 应答映射（关键词归一化去重、batches → `Track`、`truncated`）、空关键词不发调用、非「缺入口」错误原样抛出、旧数据包缺入口时直接抛「数据包版本过旧」且只 invoke 一次（v1.17 删掉宿主 `fanOutSearch` 降级） |
-| source-tag | **7 条 jsdom 用例**（`tests/source-tag.test.tsx`）：列表用 `xs`（10px / `px-1`）与正在播放页 `sm`（11px / `px-1.5`）两档、`title` 为「来源：简称」、底色是该音源颜色 16% 淡底、简称缺失的旧数据包回落全名、未注册源显示「未知」、本地曲目不渲染、`whitespace-nowrap`（简称不能被折成两行） |
+| source-scripts 聚合搜索 | **5 条单测**（`tests/source-scripts-search-many.test.ts`）：`searchMany` 应答映射（关键词归一化去重、batches → `Track`、`truncated`）、空关键词不发调用、非「缺入口」错误原样抛出、旧插件缺入口时直接抛「插件版本过旧」且只 invoke 一次（v1.17 删掉宿主 `fanOutSearch` 降级） |
+| source-tag | **7 条 jsdom 用例**（`tests/source-tag.test.tsx`）：列表用 `xs`（10px / `px-1`）与正在播放页 `sm`（11px / `px-1.5`）两档、`title` 为「来源：简称」、底色是该音源颜色 16% 淡底、简称缺失的旧插件回落全名、未注册源显示「未知」、本地曲目不渲染、`whitespace-nowrap`（简称不能被折成两行） |
 | song-key | **13 条单测**（`tests/song-key.test.ts`）：`normText` 归一化（嵌套括号剥离、歌手集合拆分后排序）与 `songKey`（标题 + 歌手集合；标题归一化为空时回落 `${platform}:${id}`）—— v1.17 从 `aggregate-merge.ts` 摘出，只服务搜索页跨页去重，口径与包侧 `merge-search.ts` 一致 |
-| source-scripts 合并入口 | **6 条单测**（`tests/source-scripts-search-merged.test.ts`）：`{list, full}` 应答映射成 `Track` 并按勾选集再过滤、`full` 原样透传、未配勾选集时入参与旧版一致、空关键词不打引擎、非「缺入口」错误原样抛出、旧数据包缺入口时直接抛「数据包版本过旧」且不再退回本地合并（v1.17 删掉 `localMerge`） |
+| source-scripts 合并入口 | **6 条单测**（`tests/source-scripts-search-merged.test.ts`）：`{list, full}` 应答映射成 `Track` 并按勾选集再过滤、`full` 原样透传、未配勾选集时入参与旧版一致、空关键词不打引擎、非「缺入口」错误原样抛出、旧插件缺入口时直接抛「插件版本过旧」且不再退回本地合并（v1.17 删掉 `localMerge`） |
 | aggregate-sources | **15 条单测**（`tests/aggregate-sources.test.ts`）：`parseAggregateSources` 的空值 / 坏 JSON / 非数组 / 空数组 / 非字符串项 / 非法 id / 去重保序 / 16 个截断，读写的缓存命中与重置、「全选存空值 → 读回全部」、保存前归一化、读设置抛错按全部兜底 |
 | source-scripts 源过滤 | **5 条单测**（`tests/source-scripts-source-filter.test.ts`）：不配置时 invoke 参数不带 `sources`（不破坏既有调用）、配了就把 `sources` 传下去且**应答里未勾选的源被丢掉**（旧包兼容兜底）、空数组等于不过滤、`searchManyBatches` 同样过滤 groups 与 `merged`、旧包退回逐词 `searchAll` 时也带 `sources` |
 | 设置页 · 聚合搜索音源 | **5 条 jsdom 用例**（`tests/settings-aggregate-sources.test.tsx`）：默认全开且显示「已选 N/M」、关掉一个立刻落库、最后一个源不允许关（提示且不写坏设置）、点回全部写空值、已配置的勾选按 id 还原 |
@@ -4545,7 +4332,7 @@ src-tauri/
 7. 更新检查 → 下载 → 安装。
 8. 听几首歌 → 打开每日推荐 → 校验结果按画像出歌（不只常听歌手）、摘要下有口味画像 → 换一批 → 校验当天推过的降权而非重复 → 跨天（改系统时间）→ 校验重算。
 9. 清空播放记录与收藏（模拟新用户）→ 打开每日推荐 → 校验页头列出风格 chip 且下方已有兜底内容 → 点两个风格 → 按这些风格生成 → 校验结果页显示「你选的风格：…」且不再出现 chip → 重启应用后仍按该风格推荐（种子已入库）。
-10. 设置 → 音源包 → 关掉两个音源 → 回到搜索页切「全部音源」搜一个词 → 校验分组里只剩已勾选的源（关掉的那些**一条都不出现**）→ 再关到只剩一个 → 校验最后一个源关不掉且有提示 → 点回全部 → 校验分组恢复。
+10. 插件中心调整线路与跨平台借用后，检查预览和实际取链顺序。关闭一个平台后聚合搜索不再访问它；全部关闭时仍可播放本地音乐。
 
 ## 20.4 性能测试
 
@@ -4628,7 +4415,7 @@ M0 通过后再按下表推进；M0 不通过就要在架构层面调整（例�
 
 ```text
 qt-pc/
- ├─ app.config.json          # ★ 公开配置源（§24.2）：版本号 / 产品名 / ID / 本机联调地址 / 端口 / 音源包版本
+ ├─ app.config.json          # ★ 公开配置源（§24.2）：版本号 / 产品名 / ID / 本机联调地址 / 端口 / 宿主接口版本
  ├─ app.config.local.json    # 私有配置（不提交）：自有域名 / 生产后端 / 官网；模板见 .example
  ├─ REQUIREMENTS.md
  ├─ DESIGN.md
@@ -4654,7 +4441,7 @@ qt-pc/
 
 | 位置 | 提交 | 内容 |
 |---|---|---|
-| `app.config.json`（仓库根） | 提交 | **唯一公开配置源**：产品名 / 展示名 / ID、`version.{name,code}`、`sourcePack.hostApiVersion`、`backend.{dev,active}`、`platform.*`、`devServer.{port,hmrPort}` |
+| `app.config.json`（仓库根） | 提交 | **唯一公开配置源**：产品名 / 展示名 / ID、`version.{name,code}`、`sourcePlugin.hostApiVersion`、`backend.{dev,active}`、`platform.*`、`devServer.{port,hmrPort}` |
 | `app.config.local.json`（仓库根） | **不提交** | **私有值**：`backendBaseUrl` / `officialSiteUrl` / `ownDomains`（模板见 `app.config.local.json.example`） |
 | `scripts/sync-config.mjs` | 提交 | 同步器：把公开值写进 6 个派生文件、把私有值写进 `private_config.rs`；`--check` 只校验不写盘（且**不校验**私有产物） |
 | `src-tauri/src/app_config.rs` | 提交（**生成物**） | Rust 侧公开常量的唯一读取入口（`astral.rs` 的对外常量转指到它）+ 一致性单测 |

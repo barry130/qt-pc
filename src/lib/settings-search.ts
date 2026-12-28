@@ -76,7 +76,7 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
   },
   { section: "ai", title: "settings.section.ai", keywords: "AI 模型 引擎 模型配置 字幕 口味 models subtitles" },
   { section: "dislike", title: "settings.section.dislike", keywords: "不喜欢 屏蔽 黑名单 blacklist" },
-  { section: "source-package", title: "settings.section.sourcePackage", keywords: "音源包 安装 导入 数据包 播放包 更新 source package" },
+  { section: "source-package", title: "settings.section.sourcePackage", keywords: "插件 音源 平台 安装 导入 线路 排序 换源 自定义 更新 source plugin priority" },
   { section: "shortcut", title: "settings.section.shortcut", keywords: "快捷键 热键 键盘 hotkey keyboard" },
   { section: "about", title: "settings.section.about", keywords: "关于 版本 更新 诊断 数据目录 反馈 隐私 version update privacy" },
 ];

@@ -91,6 +91,7 @@ export async function setResolvedPlayUrl(
   size: number | null = null,
   actualQuality = "",
   cacheEpoch?: number,
+  playIntent?: number,
 ): Promise<void> {
   return invoke("set_resolved_play_url", {
     track,
@@ -100,6 +101,7 @@ export async function setResolvedPlayUrl(
     size,
     actualQuality,
     cacheEpoch,
+    ...(playIntent !== undefined ? { playIntent } : {}),
   });
 }
 
@@ -884,11 +886,8 @@ export function onDownloadsChanged(handler: () => void): Promise<() => void> {
   return listen("downloads-changed", () => handler());
 }
 
-/** Rust source_install.rs 广播：播放包槽变化（安装 / 切换 / 卸载后，引擎页热切换） */
-export const SOURCE_PACK_CHANGED_EVENT = "source-pack-changed";
-
-/** Rust source_install.rs 广播：数据包槽变化（meta 装载 / 停用 / 清槽后，依赖方回读状态） */
-export const SOURCE_META_CHANGED_EVENT = "source-meta-changed";
+/** A platform plugin, repository or route configuration changed. */
+export const SOURCE_PLUGINS_CHANGED_EVENT = "source-plugins-changed";
 
 export async function getDownloadDir(): Promise<string> {
   return invoke("get_download_dir");
@@ -1140,8 +1139,9 @@ export async function clearWebCache(): Promise<AudioCacheClearResult> {
 }
 
 /** 清理进程内播放地址缓存（不删除磁盘音频文件）。 */
-export async function clearPlayUrlCache(): Promise<RuntimeCacheClearResult> {
-  return invoke("clear_play_url_cache");
+export async function clearPlayUrlCache(keepPlayIntent?: number): Promise<RuntimeCacheClearResult> {
+  return keepPlayIntent === undefined ? invoke("clear_play_url_cache")
+    : invoke("clear_play_url_cache", { keepPlayIntent });
 }
 
 /** 播放缓存体积上限（MB，0 = 不限）；引擎落 settings 并立即修剪 */
@@ -1417,56 +1417,8 @@ export function onAstralSessionRevoked(handler: () => void): Promise<() => void>
   return listen("astral-session-revoked", () => handler());
 }
 
-// ---------- 统一音源包管理（v3；类型与流程见 source-scripts/source-update.ts） ----------
-
-export async function sourceState(): Promise<unknown> {
+export async function sourceState(): Promise<import("@/source-scripts/source-update").SourceStateVo> {
   return invoke("source_state");
-}
-
-/** 更新发现（force=true 越过节流；返回 offers，仅已装包的更新，无首装） */
-export async function sourceDiscoverUpdates(force: boolean): Promise<unknown> {
-  return invoke("source_discover_updates", { force });
-}
-
-/** 应用一个更新 offer（下载+校验+安装；失败 Rust 自动回滚拉黑） */
-export async function sourceApplyUpdate(offer: unknown): Promise<unknown> {
-  return invoke("source_apply_update", { offer });
-}
-
-export async function sourceInstallFromUrl(url: string): Promise<unknown> {
-  return invoke("source_install_from_url", { url });
-}
-
-/** 从本地文件安装（Rust 侧弹文件选择框；用户取消返回 null） */
-export async function sourceInstallLocalFile(): Promise<unknown> {
-  return invoke("source_install_local_file");
-}
-
-/** 安装预览 ①（直链）：下载全文并暂存，返回预览信息；确认前不落盘 */
-export async function sourceStageFromUrl(url: string): Promise<unknown> {
-  return invoke("source_stage_from_url", { url });
-}
-
-/** 安装预览 ②（本地文件）：选择并读入文件后暂存（用户取消返回 null） */
-export async function sourceStageFromFile(): Promise<unknown> {
-  return invoke("source_stage_from_file");
-}
-
-/** 安装预览 ③：预览确认后按 token 落盘安装（token 一次性） */
-export async function sourceInstallStaged(token: string): Promise<unknown> {
-  return invoke("source_install_staged", { token });
-}
-
-/** 启用包（packId 空串 = 切回空位：数据面下线/播放未装，须传 kind） */
-export async function sourceActivatePack(
-  packId: string,
-  kind?: "meta" | "play",
-): Promise<unknown> {
-  return invoke("source_activate_pack", { packId, kind });
-}
-
-export async function sourceUninstallPack(packId: string): Promise<unknown> {
-  return invoke("source_uninstall_pack", { packId });
 }
 
 // ---------- 音源账号网页登录（v17 契约 auth.webLogin；Rust 侧 web_login.rs） ----------

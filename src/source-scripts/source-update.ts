@@ -1,250 +1,266 @@
-/**
- * 统一音源包管理（v3，与 qt-uniappx services/source-update.uts 同口径）。
- *
- * 每个包 = 单文件 js，首行 `__QT_PACK__` 包头自描述身份；数据包（meta）与
- * 播放包（play）共用同一条安装/更新/启停/卸载管线，只有槽位不同：
- *
- * - 数据槽 activeMetaId：数据包不再内置，用户自行安装（null = 未装，数据面
- *   下线，首页全屏引导指路设置页）；
- * - 播放槽 activeId：播放包不随应用分发，用户安装，多包共存其一生效；
- * - 更新发现（discoverSourceUpdates）双通道合一（每包 updateUrl 自探测 /
- *   astral manifest），**只提示不自动装**，且仅对已装包发更新 offer——
- *   未装不主动宣传官方渠道，安装动作完全由用户发起；
- * - 应用更新（applySourceUpdate）：下载 → 包头与 offer 完全一致 → 安装；
- *   失败自动回滚并拉黑该版本（Rust source_install.rs 完成）。
- *
- * 启动检查（useSourceUpdateCheck.ts）与设置页（SettingsPage.tsx）都走本模块；
- * 逐条确认的启动提示见 components/SourceUpdatePrompt.tsx。
- */
-import * as ipc from "@/services/ipc";
+import { invoke } from "@tauri-apps/api/core";
+import { sourceState } from "@/services/ipc";
+import { stripErrorUrls } from "@/lib/utils";
+import type { MusicInfo } from "./qt-contract/contract";
 
-/**
- * 宿主契约版本（与 Rust source_pack_header::HOST_API_VERSION、引擎包
- * bundleInfo.hostApiVersion 对齐；scripts/sync-config.mjs 从配置同步此值，
- * 改配置不改这里）。
- */
-export const HOST_API_VERSION = 1;
+export const HOST_API_VERSION = 2;
+export const OFFICIAL_PLATFORMS = ["wyy", "qq", "kw", "kg", "bili", "migu", "bd", "qs"] as const;
+export type PluginSystem = 1101 | 1102 | 1103 | 1104 | 1105 | 1106;
 
-/** 包类型：meta = 数据包（低风险）；play = 播放包（高风险）。均不内置，用户自行安装 */
-export type SourcePackKind = "meta" | "play";
+export type PlayPurpose = "play" | "download" | "preload";
+export type DataCapability = "search" | "lyric" | "cover" | "hotWords" | "charts" | "playlists" | "artist" | "album" | "latest" | "account";
 
-/** 已安装的音源包（与 Rust SourcePackMeta serde 对齐，v3） */
-export interface SourcePackVo {
-  /** 包 id（来自包头 `^[a-z0-9-]{2,32}$`；同时是 install/ 下的目录名） */
-  id: string;
-  kind: SourcePackKind;
-  /** 展示名（包头自带） */
-  name: string;
-  /** 版本号（更新判定唯一依据） */
-  versionCode: number;
-  /** 版本展示名 */
-  versionName: string;
-  /** 自更新探测直链（空 = 不参与自探测通道） */
-  updateUrl: string;
-  /** install/ 下的目录名（= id） */
-  dir: string;
-  /** 安装时间（unix 秒） */
-  installedAt: number;
-  /** 最后变更时间（unix 秒） */
-  updatedAt: number;
-  /** 拉黑过的 versionCode（装载/冒烟失败过，不再自动更新到该版本） */
-  skipCodes: number[];
-  /** 上次 updateUrl 探测时间（4h 节流） */
-  lastProbeAt: number;
-  /** 安装来源："" 未知 / "url" 直链 / "file" 本地文件 / "manifest" 官方通道更新 */
-  installSource: string;
-  /** 安装来源展示（直链 URL 或文件名；官方通道更新后为空） */
-  installRef: string;
-  /** 最近一次装载/冒烟/更新失败摘要（空 = 无；成功生效时清除） */
-  lastError: string;
-  /** 最近一次失败时间（unix 毫秒；0 = 无） */
-  lastErrorAt: number;
-}
-
-/** 与 Rust SourceBundleState serde 对齐（v3 统一包模型） */
-export interface SourceStateVo {
-  schema: number;
-  packs: SourcePackVo[];
-  /** 播放槽：生效播放包 id（null = 未装） */
-  activeId: string | null;
-  /** 数据槽：生效数据包 id（null = 未装，数据面下线） */
-  activeMetaId: string | null;
-  lastCheckAt: number;
-}
-
-/** 更新 offer（发现双通道归一后的统一形状） */
-export interface PackUpdateOfferVo {
-  kind: SourcePackKind;
-  /** 目标包 id */
-  targetId: string;
-  /** 本地当前版本（0 = 未安装；发现通道仅对已装包发 offer，正常不会出现） */
-  currentCode: number;
-  newCode: number;
-  newName: string;
-  notes: string;
-  /** self（包自身 updateUrl）/ manifest（astral 官方通道） */
-  channel: "self" | "manifest" | string;
+export interface HttpEndpoint {
   url: string;
+  method?: "GET" | "POST";
+  body?: Record<string, string>;
+  path?: string;
+  fields?: Record<string, string>;
+  qualityMap?: Record<string, string>;
 }
 
-/** source_discover_updates 的返回 */
-export interface DiscoverResultVo {
-  offers: PackUpdateOfferVo[];
-}
-
-/** 安装结果（Rust InstallOutcome） */
-export interface InstallOutcomeVo {
-  kind: SourcePackKind;
-  /** 本次是否已上位到对应槽位（引擎热装载/重装 meta 槽） */
-  activated: boolean;
-  /** 同 id 原位更新 */
-  replaced: boolean;
-  pack: SourcePackVo;
-}
-
-/**
- * 安装预览信息（Rust PackPreview；URL/本地文件安装先预览确认再落盘）。
- * signatureVerified = 官方 id（play-official/meta-official）ed25519 签名校验
- * 通过（预览能到的官方包必为 true，假包在预览前就被硬拒）→ UI 显示
- * 「官方 · 已验签」徽标。第三方包恒 false（不受影响）。
- */
-export interface PackPreviewVo {
-  /** 暂存 token（一次性；确认安装时传回 sourceInstallStaged） */
-  token: string;
-  kind: SourcePackKind;
+export interface LineDescriptor {
   id: string;
   name: string;
+  qualities: string[];
+  kind?: "native" | "official" | "http";
+  systems?: PluginSystem[];
+  requiresLogin?: boolean;
+  borrow?: boolean;
+  download?: boolean;
+}
+
+export interface HttpLine extends LineDescriptor {
+  kind?: "http";
+  requiresLogin?: false;
+  request: HttpEndpoint;
+}
+
+export interface LineRef {
+  platform: string;
+  lineId: string;
+}
+
+export interface PreferredLine extends LineRef {
+  targetSong?: MusicInfo;
+  strict?: boolean;
+}
+
+export interface PlatformRoutes {
+  strategy?: "original" | "quality" | "strict" | "custom";
+  order?: string[];
+  byQuality?: Record<string, string[]>;
+  byPurpose?: Record<string, string[]>;
+  customLines?: HttpLine[];
+  disabled?: string[];
+  noBorrow?: string[];
+  noDownload?: string[];
+  disabledData?: DataCapability[];
+  hideAggregate?: boolean;
+  allowMatch?: boolean;
+  fallback?: LineRef[];
+  customOrder?: (LineRef & { quality?: string })[];
+  dataOrder?: Partial<Record<"lyric" | "cover", string[]>>;
+}
+
+interface PluginIdentity {
+  apiVersion: 2;
+  id: string;
+  platform: string;
+  name: string;
+  short?: string;
+  color?: string;
   versionCode: number;
   versionName: string;
-  /** url / file */
-  channel: string;
-  /** 来源展示（完整 URL 或文件名） */
-  reference: string;
-  /** 官方包签名校验通过（见上） */
-  signatureVerified: boolean;
-  /** 已安装同 id 包的版本（0 = 未装过） */
-  installedCode: number;
+  author?: string;
+  systems: PluginSystem[];
+  notes?: string[];
 }
 
-export function kindLabel(kind: SourcePackKind | string): string {
-  return kind === "meta" ? "数据包" : "播放包";
+export interface HttpPlugin extends PluginIdentity {
+  format: "http";
+  permissions: ["network"];
+  domains: string[];
+  data?: Partial<Record<"search" | "lyric" | "cover", HttpEndpoint>>;
+  lines: HttpLine[];
 }
 
-export function packDisplayName(pack: SourcePackVo): string {
-  return pack.name?.trim() || kindLabel(pack.kind);
+export interface OfficialPlugin extends PluginIdentity {
+  format: "script";
+  permissions: ("network" | "account")[];
+  features: Partial<Record<DataCapability, boolean>>;
+  lines: LineDescriptor[];
+  sheetHosts?: string[];
 }
 
-export function packVersionLabel(pack: SourcePackVo): string {
-  return pack.versionName?.trim() || `v${pack.versionCode}`;
+export type PluginManifest = HttpPlugin | OfficialPlugin;
+
+interface PluginVersion {
+  manifest: PluginManifest;
+  sha256: string;
+  sourceUrl: string | null;
 }
 
-/**
- * 提示文案：`数据包有新版本：v2026100101 → v2026100201（官方数据包）`；
- * 未装（currentCode=0）时 from 显示「未安装」。
- */
-export function offerLabel(offer: PackUpdateOfferVo): string {
-  const from = offer.currentCode > 0 ? `v${offer.currentCode}` : "未安装";
-  return `${kindLabel(offer.kind)}有新版本：${from} → v${offer.newCode}（${offer.newName}）`;
+export interface PluginSlot extends PluginVersion {
+  previous: PluginVersion | null;
+  enabled: boolean;
+  pinned: boolean;
+  error: string | null;
 }
 
-/** 读本地音源包状态（Rust source_state，v3） */
-export async function getSourceState(): Promise<SourceStateVo> {
-  return (await ipc.sourceState()) as SourceStateVo;
+export interface SourceStateVo {
+  schema: 4;
+  revision: number;
+  platform: PluginSystem;
+  plugins: PluginSlot[];
+  routes: Record<string, PlatformRoutes>;
+  repositories: string[];
+  migrated: boolean;
+  legacyDetected: boolean;
+  revokedVersions?: Record<string, number[]>;
 }
 
-/**
- * 更新发现（force=true 越过 4h/包 节流；启动静默检查用 false）。
- * 只发现不安装：offers 交给 UI 逐条确认。
- */
-export async function discoverSourceUpdates(force = false): Promise<DiscoverResultVo> {
-  return (await ipc.sourceDiscoverUpdates(force)) as DiscoverResultVo;
+export interface PluginPreview extends PluginVersion {
+  installed: boolean;
+  recovery?: boolean;
+  token: string;
+  size: number;
 }
 
-/** 应用一个更新 offer（下载 + 包头一致性校验 + 安装；失败 Rust 自动回滚拉黑） */
-export async function applySourceUpdate(offer: PackUpdateOfferVo): Promise<InstallOutcomeVo> {
-  return (await ipc.sourceApplyUpdate(offer)) as InstallOutcomeVo;
+export interface CatalogEntry {
+  id: string;
+  apiVersion: number;
+  platform: string;
+  versionCode: number;
+  versionName: string;
+  name: string;
+  format: "http" | "script";
+  systems: number[];
+  url: string;
+  sha256: string;
+  size: number;
+  notes?: string[];
+  repository: string | null;
+  permissions?: string[];
 }
 
-/** 从 https 直链安装（meta/play 同一条管线；首装或并存安装） */
-export async function installSourceFromUrl(url: string): Promise<InstallOutcomeVo> {
-  return (await ipc.sourceInstallFromUrl(url)) as InstallOutcomeVo;
+export type PluginAction = "enable" | "disable" | "pin" | "unpin" | "rollback" | "uninstall";
+
+export const getSourceState = (): Promise<SourceStateVo> => sourceState();
+
+export function isPluginLink(text: string): boolean {
+  try {
+    const url = new URL(text);
+    return url.protocol === "https:" && !url.username && !url.password &&
+      /\.(?:qtplugin|json)$/i.test(url.pathname);
+  } catch { return false; }
 }
 
-/**
- * 从本地文件安装（系统文件选择框选 .js；用户取消返回 null）。
- * 对话框在 Rust 侧（无前端 dialog 插件依赖）。
- */
-export async function installSourceFromLocalFile(): Promise<InstallOutcomeVo | null> {
-  const outcome = await ipc.sourceInstallLocalFile();
-  return (outcome ?? null) as InstallOutcomeVo | null;
+function validEntry(entry: CatalogEntry, platform: number): boolean {
+  if (!entry || entry.apiVersion !== HOST_API_VERSION || typeof entry.id !== "string" ||
+      typeof entry.platform !== "string" || typeof entry.name !== "string" || !entry.name.trim() ||
+      typeof entry.versionName !== "string" || !Number.isSafeInteger(entry.versionCode) || entry.versionCode <= 0 ||
+      !["http", "script"].includes(entry.format) || !Array.isArray(entry.systems) || !entry.systems.includes(platform) ||
+      !Number.isSafeInteger(entry.size) || entry.size < 1 || entry.size > 4194304 ||
+      !/^[\da-f]{64}$/i.test(entry.sha256) || typeof entry.url !== "string") return false;
+  try {
+    const url = new URL(entry.url);
+    return url.protocol === "https:" && !url.username && !url.password;
+  } catch { return false; }
 }
 
-/** 安装预览 ①（直链）：下载全文并暂存，返回预览信息；确认前不落盘 */
-export async function stageSourceFromUrl(url: string): Promise<PackPreviewVo> {
-  return (await ipc.sourceStageFromUrl(url)) as PackPreviewVo;
+export function revokedPlugin(state: SourceStateVo, manifest: PluginManifest): boolean {
+  return manifest.format === "script" && !!state.revokedVersions?.[manifest.id]?.includes(manifest.versionCode);
 }
 
-/** 安装预览 ②（本地文件）：选文件并读入后暂存（用户取消返回 null） */
-export async function stageSourceFromFile(): Promise<PackPreviewVo | null> {
-  const preview = await ipc.sourceStageFromFile();
-  return (preview ?? null) as PackPreviewVo | null;
-}
-
-/** 安装预览 ③：预览弹窗确认后按 token 落盘安装（token 一次性，过期需重新预览） */
-export async function installStagedSource(token: string): Promise<InstallOutcomeVo> {
-  return (await ipc.sourceInstallStaged(token)) as InstallOutcomeVo;
-}
-
-/** 列表「安装来源」标签（未知来源显示 — ） */
-export function installSourceLabel(source: string): string {
-  switch (source) {
-    case "url":
-      return "链接安装";
-    case "file":
-      return "本地安装";
-    case "manifest":
-      return "官方渠道";
-    default:
-      return "—";
+export function pluginUpdates(state: SourceStateVo, entries: CatalogEntry[]): CatalogEntry[] {
+  const offers: CatalogEntry[] = [];
+  for (const slot of state.plugins) {
+    const current = slot.manifest;
+    const recovery = revokedPlugin(state, current);
+    if (slot.pinned && !recovery) continue;
+    const matches = entries.filter(entry => entry.id === current.id && entry.platform === current.platform &&
+      entry.format === current.format && (recovery || entry.versionCode > current.versionCode) &&
+      !state.revokedVersions?.[entry.id]?.includes(entry.versionCode) &&
+      (current.format === "script" ? entry.repository === null : slot.sourceUrl === entry.url));
+    const offer = matches.sort((a, b) => b.versionCode - a.versionCode)[0];
+    if (offer) offers.push(offer);
   }
+  return offers;
 }
 
-/** updatedAt（unix 秒）→ 短日期 MM-DD（列表次级信息行用） */
-export function shortUpdateDate(unixSecs: number): string {
-  if (!unixSecs) {
-    return "";
+export async function discoverPlugins(state: SourceStateVo) {
+  const repositories = [null, ...state.repositories];
+  const results = await Promise.allSettled(repositories.map(url =>
+    invoke<{ plugins: CatalogEntry[]; stateChanged?: boolean }>("source_plugin_catalog", { url })));
+  const official = results[0];
+  const local = official?.status === "fulfilled" && official.value.stateChanged ? await getSourceState() : state;
+  const entries: CatalogEntry[] = [];
+  const errors: string[] = [];
+  const seen = new Set<string>();
+  results.forEach((result, index) => {
+    if (result.status === "rejected") {
+      errors.push(stripErrorUrls(String(result.reason)));
+      return;
+    }
+    for (const entry of result.value.plugins) {
+      if (!validEntry(entry, local.platform) || seen.has(entry.sha256) ||
+          local.revokedVersions?.[entry.id]?.includes(entry.versionCode)) continue;
+      seen.add(entry.sha256);
+      entries.push({ ...entry, repository: repositories[index] ?? null });
+    }
+  });
+  return { local, entries, errors, offers: pluginUpdates(local, entries) };
+}
+
+/** Show permissions from the downloaded file, never from an untrusted directory. */
+export async function previewPlugin(source: CatalogEntry | string | null): Promise<PluginPreview | null> {
+  if (source === null) return invoke("source_plugin_file");
+  const request = typeof source === "string" ? { url: source.trim() } :
+    { url: source.url, size: source.size, sha256: source.sha256 };
+  const preview = await invoke<PluginPreview>("source_plugin_stage", request);
+  const { manifest } = preview;
+  if (typeof source !== "string" && (source.id !== manifest.id || source.platform !== manifest.platform ||
+    source.format !== manifest.format || source.versionCode !== manifest.versionCode ||
+    source.versionName !== manifest.versionName || (source.permissions !== undefined &&
+      JSON.stringify(source.permissions) !== JSON.stringify(manifest.permissions)))) {
+    throw new Error("目录描述与插件身份不一致，请刷新");
   }
-  const d = new Date(unixSecs * 1000);
-  const mm = String(d.getMonth() + 1).padStart(2, "0");
-  const dd = String(d.getDate()).padStart(2, "0");
-  return `${mm}-${dd}`;
+  return preview;
 }
 
-/** last_error 摘要（>40 字截断加省略号；空串原样返回） */
-export function lastErrorSummary(error: string): string {
-  const text = (error ?? "").trim();
-  if (!text) {
-    return "";
-  }
-  return text.length > 40 ? `${text.slice(0, 40)}…` : text;
+export function installPlugin(token: string): Promise<number> {
+  return invoke("source_plugin_install", { token });
 }
 
-/** 剪贴板链接判定：https 直链、路径以 .js 结尾（允许 ?query） */
-export function isPackLinkUrl(text: string): boolean {
-  return /^https:\/\/\S+\.js(\?\S*)?$/i.test(text.trim());
+export function changePlugin(id: string, action: PluginAction, revision: number): Promise<number> {
+  return invoke("source_plugin_change", { id, action, revision });
 }
 
-/** 切换生效包（kind 决定槽位：play → 热切换+冒烟；meta → 重装 meta 槽）；
- *  packId 空串 + kind = 切回空位（数据面下线/播放未装） */
-export async function activateSourcePack(
-  packId: string,
-  kind?: SourcePackKind,
-): Promise<void> {
-  await ipc.sourceActivatePack(packId, kind);
+export function saveRepositories(repositories: string[], revision: number): Promise<number> {
+  return invoke("source_plugin_repositories", { repositories: [...new Set(repositories)], revision });
 }
 
-/** 卸载包（卸载生效中的数据包后数据面下线，首页引导重新出现；
- *  卸载生效中的播放包后在线播放不可用） */
-export async function uninstallSourcePack(packId: string): Promise<void> {
-  await ipc.sourceUninstallPack(packId);
+export function saveRoutes(routes: SourceStateVo["routes"], revision: number): Promise<number> {
+  return invoke("source_plugin_routes", { routes, revision });
+}
+
+export interface RouteSession {
+  platform: string;
+  revision: number;
+  sessionEpoch: number;
+  uid: string;
+}
+
+export interface SharedPreferences {
+  schema: 1;
+  revision: number;
+  routes: Record<string, PlatformRoutes>;
+}
+
+export function syncPluginRoutes(
+  context: RouteSession,
+  upload: { revision: number; route: PlatformRoutes } | null = null,
+): Promise<SharedPreferences> {
+  return invoke("source_plugin_sync", { ...context, upload });
 }

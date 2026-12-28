@@ -60,14 +60,14 @@ import { engineInvoke } from "@/source-engine/client";
 /**
  * 音源平台管理（路由 /source-accounts，侧边栏「我的」组、我的歌单下方）。
  *
- * 2026-11-14 用户需求「合三为一」：原先「设置→音源包」里的音乐源启用/优先级、
+ * 2026-11-14 用户需求「合三为一」：原先「设置→音源插件」里的音乐源启用/优先级、
  * 聚合搜索音源两块与独立的音源账号页合并成本页，页面更名音源平台管理，
  * 版式参照 qt-uniappx pages/source-auth/index.uvue——每个音源一张卡片，
  * 展开后依次：启用平台 → 参与聚合搜索 → 数据/播放登录态 → 播放/下载音质；
- * 登录入口在卡片头行。设置页的音源包分区只留安装/更新/卸载（用户裁定）。
+ * 登录入口在卡片头行。设置页的音源插件分区只留安装/更新/卸载（用户裁定）。
  *
  * 每个音源一张卡片，独立管理：
- * - 登录本身：扫码 / 导入 Cookie（入口按数据包注册表的 auth.methods 显隐；
+ * - 登录本身：扫码 / 导入 Cookie（入口按音源插件注册表的 auth.methods 显隐；
  *   旧包不声明 = 不显示登录按钮，只保留已存账号的退出）；
  * - 启用平台与优先级：本机 source-policy 是唯一真源，保存走 saveSourcePolicy
  *   （内部读回引擎，sourcePolicyStatus refresh）；关闭平台不影响凭据与收藏；
@@ -80,8 +80,8 @@ import { engineInvoke } from "@/source-engine/client";
  *
  * 卡片清单 = 注册表全部源（顺序与展示一致；2026-10-25 用户需求「全平台写入
  * 音源账号」）——没有声明 auth 的源也有音质卡，只是不渲染登录行。
- * 登录能力完全跟随当前数据包声明；注册表里已经没有、但库里还存着凭据
- * 的源补一张「残留卡」（2026-10-27 用户需求）：标题旁标出「音源包已卸载」，
+ * 登录能力完全跟随当前音源插件声明；注册表里已经没有、但库里还存着凭据
+ * 的源补一张「残留卡」（2026-10-27 用户需求）：标题旁标出「音源插件已卸载」，
  * 否则用户只看到一个内部 id（如 netease）不知道这是什么。残留卡没有
  * 启用平台/聚合搜索行（不在注册表里）。
  *
@@ -89,24 +89,24 @@ import { engineInvoke } from "@/source-engine/client";
  * 清单（注册表 auth.officialQualities，v10/v11）——下拉选项经
  * stores/sourceRegistry.sourceQualityOptionsOf 自动跟随。
  *
- * 登录动作全部走数据包的官方端点入口（authQrCreate/authQrPoll/authImportCookie/
- * authUser）；二维码 PNG 由数据包渲染成 data URI，凭据不出本机。
+ * 登录动作全部走音源插件的官方端点入口（authQrCreate/authQrPoll/authImportCookie/
+ * authUser）；二维码 PNG 由音源插件渲染成 data URI，凭据不出本机。
  */
 
-/** 一张卡片要展示的源：methods 空数组 = 当前数据包不再声明该源可登录
+/** 一张卡片要展示的源：methods 空数组 = 当前音源插件不再声明该源可登录
  *  （只剩已存账号的展示与退出，不给登录入口）；例外是 webLogin（v17 契约）：
- *  数据包声明了网页登录时，methods 为空也显示「网页登录」入口 */
+ *  音源插件声明了网页登录时，methods 为空也显示「网页登录」入口 */
 type SourceCard = {
   dailyCheckIn?: boolean;
   id: string;
   name: string;
   methods: string[];
-  /** 数据包 auth.webLogin 声明（存在 = 显示网页登录按钮；note 作悬浮提示） */
+  /** 音源插件 auth.webLogin 声明（存在 = 显示网页登录按钮；note 作悬浮提示） */
   webLogin?: { url: string; cookieMarkers: string[]; note?: string; captureUrls?: string[] };
   /** 该源 auth.domains：旧包未下发 captureUrls 时回退拼接捕获地址用 */
   domains: string[];
   /** 残留卡：注册表里已经没有这个源（包下掉/换了源 id），只剩库里凭据。
-   *  name 直接是原始 id，渲染时标出「音源包已卸载」解释它为什么叫这个名字 */
+   *  name 直接是原始 id，渲染时标出「音源插件已卸载」解释它为什么叫这个名字 */
   orphan?: boolean;
 };
 
@@ -169,11 +169,11 @@ export function SourceAccountsPage(): React.JSX.Element {
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
 
   // ── 音乐源启用/优先级 + 聚合搜索（2026-11-14 用户需求「音源平台管理」）──
-  // 原先这两块在 设置→音源包 里，账号在独立的「音源账号」页；用户要求把
-  // 「音源包的音乐源」与「聚合搜索音源」并进音源账号页，改名音源平台管理，
+  // 原先这两块在 设置→音源插件 里，账号在独立的「音源账号」页；用户要求把
+  // 「音源插件的音乐源」与「聚合搜索音源」并进音源账号页，改名音源平台管理，
   // 且是**合三为一**（一个平台一张卡），不是三份并列。参照 qt-uniappx
   // pages/source-auth/index.uvue 的单卡内顺序：登录 → 启用平台 → 聚合搜索
-  // → 登录权限 → 音质。设置页那边只保留音源包安装/更新（用户明确要求）。
+  // → 登录权限 → 音质。设置页那边只保留音源插件安装/更新（用户明确要求）。
   const catalog = useSourceRegistryStore((s) => s.catalog);
   const registryPolicy = useSourceRegistryStore((s) => s.policy);
   /** 注册表世代：policy 变化会推进它，用它重拉引擎侧的音乐源设置状态 */
@@ -189,7 +189,7 @@ export function SourceAccountsPage(): React.JSX.Element {
   /** 卡片清单（2026-10-25 用户需求「全平台写入音源账号」）：注册表全部源按
    *  **策略顺序**渲染（policyOrder：拖拽/排序保存的就是这份 order，落库后
    *  accept→store 刷新→这里立即重排；否则拖拽存了也不显示=看起来没生效，
-   *  2026-11-14 实测踩过）——登录行仍按当前数据包的 auth.methods 门控，
+   *  2026-11-14 实测踩过）——登录行仍按当前音源插件的 auth.methods 门控，
    *  播放/下载音质行全源都有；注册表之外残留账号的源排后面（只展示账号与
    *  退出——凭据还在库里，不能让用户找不到退出口）。 */
   const cards: SourceCard[] = [
@@ -314,7 +314,7 @@ export function SourceAccountsPage(): React.JSX.Element {
   const startWebLogin = (item: SourceCard): void => {
     if (!item.webLogin || webLoginBusy !== null) return;
     if (!sourceEnabled(item.id)) {
-      toast("该音乐源已关闭，可在音源包管理中启用后登录");
+      toast("该音乐源已关闭，可在插件中心启用后登录");
       return;
     }
     setWebLoginBusy(item.id);
@@ -837,7 +837,7 @@ export function SourceAccountsPage(): React.JSX.Element {
         {cards.length === 0 ? (
           <p className="text-xs text-muted-foreground">
             {loaded
-              ? "当前数据包不支持音源平台管理（需 2026.10.24 及以上版本的数据包）"
+              ? "请先在插件中心安装并启用音乐平台"
               : "正在读取音源清单…"}
           </p>
         ) : (
@@ -907,7 +907,7 @@ export function SourceAccountsPage(): React.JSX.Element {
                       <span className="shrink-0 text-sm font-medium">{item.name}</span>{" "}
                       {item.orphan ? (
                         <span className="shrink-0 text-2xs text-amber-500 dark:text-amber-400">
-                          {registryReady ? "音源包已卸载" : "音源包未就绪"}
+                          {registryReady ? "音源插件已卸载" : "音源插件未就绪"}
                         </span>
                       ) : null}
                       {account && !item.orphan && !authSupported ? (

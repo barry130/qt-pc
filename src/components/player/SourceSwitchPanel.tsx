@@ -1,24 +1,24 @@
 import { useEffect, useRef, useState } from "react";
 import { RefreshCw } from "lucide-react";
-import { abandonPreparedPlayAction, bindPreparedPlayDependency, isPreparedPlayActionCurrent, reservePlayAction, usePlayerStore, type PreparedPlayAction } from "@/stores/player";
+import { abandonPreparedPlayAction, bindPreparedPlayDependency, isPreparedPlayActionCurrent, reservePlayAction, resolvePreparedLine, usePlayerStore, type PreparedPlayAction } from "@/stores/player";
 import { SourceTag } from "@/components/common/SourceTag";
 import { findSourceCandidates, peekSourceCandidates } from "@/lib/source-switch";
 import { formatTime } from "@/lib/lrc";
 import { Button } from "@/components/ui";
 import type { Track } from "@/types";
-import { savePreferredSource } from "@/lib/preferred-source";
-import { clearPlayUrlCache } from "@/services/ipc";
+import {
+  clearPreferredSource, preferredCandidate, readPlaybackPreference, savePreferredLine, savePreferredSource,
+} from "@/lib/preferred-source";
+import { playbackRouteOptions, type RouteOption } from "@/source-scripts";
+import type { PreferredLine } from "@/source-scripts/source-update";
+import { sourcePlayQualityOf } from "@/lib/source-quality";
 import { SourceAvailabilityButton } from "./SourceAvailabilityButton";
+import { clearPlayUrlCache } from "@/services/ipc";
 
 /** 每页条数：与 findSourceCandidates 的默认 size 一致，缓存键要对齐才命中 */
 const PAGE_SIZE = 5;
 
-/**
- * 换源面板（用户 m07452）：当前源不支持这首歌时，搜索**其他音源**的同一首歌
- * 并展示，用户点选后就地替换 —— 队列位置不动（拼回原位置后 playQueue(patched, idx)），
- * 不在队列里就单播候选。搜索走聚合入口（bundle "searchAll"），评分与自动兜底
- * 同口径（见 @/lib/source-switch），这里只负责展示与挑选。
- */
+/** 换源只更改播放路由。队列、收藏和历史沿用原始平台与曲目标识。 */
 export function SourceSwitchPanel(props: {
   track: Track;
   /** 点选候选后回调（就地替换 + 收起弹层由按钮侧处理） */
@@ -33,6 +33,10 @@ export function SourceSwitchPanel(props: {
   const [attempt, setAttempt] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
   const [picking, setPicking] = useState(false);
+  const [lines, setLines] = useState<RouteOption[]>([]);
+  const [selected, setSelected] = useState<PreferredLine>();
+  const [remember, setRemember] = useState(true);
+  const [choiceError, setChoiceError] = useState("");
   const [itemsKey, setItemsKey] = useState("");
   const generation = useRef(0);
   const pendingChoice = useRef<Promise<PreparedPlayAction | null> | null>(null);
@@ -49,6 +53,18 @@ export function SourceSwitchPanel(props: {
     setRefreshing(false);
     setAppending(false);
     setPicking(false);
+    setLines([]);
+    setSelected(undefined);
+    setRemember(true);
+    setChoiceError("");
+    void playbackRouteOptions(original, sourcePlayQualityOf(original.platform)).then(result => {
+      if (token === generation.current) setLines(result);
+    }).catch((cause: unknown) => {
+      if (token === generation.current) setChoiceError(cause instanceof Error ? cause.message : "读取播放线路失败");
+    });
+    void readPlaybackPreference(original).then(saved => {
+      if (token === generation.current) setSelected(saved);
+    }).catch(() => undefined);
     setItemsKey(trackKey);
     // 命中缓存时**不进 loading**：否则每次开弹层都要闪一下「正在搜索…」，
     // 缓存带来的即时感就没了（缓存是同步写、同步读的，见 lib/source-switch）
@@ -125,30 +141,34 @@ export function SourceSwitchPanel(props: {
       });
   };
 
-  const pick = async (candidate: Track): Promise<void> => {
-    if (itemsKey !== trackKey || loading || refreshing || picking) return;
+  const pick = async (preferred?: PreferredLine, candidate?: Track): Promise<void> => {
+    if (itemsKey !== trackKey || refreshing || picking || pendingChoice.current) return;
     const original = trackRef.current;
     const token = generation.current;
     setPicking(true);
-    setError(null);
+    setChoiceError("");
     const reservation = reservePlayAction();
     pendingChoice.current = reservation;
     try {
-      await savePreferredSource(original, candidate);
       const handle = await reservation;
       if (token !== generation.current || !handle || !isPreparedPlayActionCurrent(handle)) return;
-      // 旧队列中可能仍有原歌的别名。作废进程内 URL 后，下一次自动切歌
-      // 也会重新经过统一取链入口，从而使用刚保存的偏好。
-      const beforeResolve = clearPlayUrlCache();
-      // 即使宿主回调同步抛错，清理请求的拒绝也不会变成未处理 Promise。
+      const ticket = preferred ? await resolvePreparedLine(handle, original, preferred) : undefined;
+      if (token !== generation.current || !isPreparedPlayActionCurrent(handle)) return;
+      if (!preferred) await clearPreferredSource(original);
+      else if (remember) {
+        if (preferred.lineId) await savePreferredLine(original, preferred, candidate);
+        else if (candidate) await savePreferredSource(original, candidate);
+      }
+      // Invalidate old URLs even if a newer click arrived during the settings ACK.
+      const beforeResolve = remember || !preferred ? clearPlayUrlCache(ticket) : Promise.resolve();
       void beforeResolve.catch(() => undefined);
-      // 回调只能消费点击时已登记的原票，不能在持久化 ACK 后制造更新的意图。
-      // store 等待真实清理；后来的 Web / Native 播放意图仍可淘汰这张原票。
+      if (token !== generation.current || !isPreparedPlayActionCurrent(handle)) return;
       if (!bindPreparedPlayDependency(handle, beforeResolve)) return;
-      const action = props.onPick(candidate, original, beforeResolve);
+      const action = props.onPick(original, original, beforeResolve);
       await Promise.all([beforeResolve, action]);
+      if (token === generation.current && (remember || !preferred)) setSelected(preferred);
     } catch (err) {
-      if (token === generation.current) setError(err instanceof Error ? err.message : "音源偏好保存失败，请重试");
+      if (token === generation.current) setChoiceError(err instanceof Error ? err.message : "换源失败，请重试");
     } finally {
       void reservation.then((handle) => { if (handle) abandonPreparedPlayAction(handle); });
       if (pendingChoice.current === reservation) pendingChoice.current = null;
@@ -158,6 +178,33 @@ export function SourceSwitchPanel(props: {
 
   return (
     <div className="w-[380px] max-w-[80vw]">
+      <div className="mb-2 flex items-center gap-1.5">
+        <span className="mr-auto text-xs font-medium">播放线路</span>
+        {selected && <Button size="xs" variant="ghost" disabled={picking} onClick={() => void pick()}>恢复自动</Button>}
+        {[false, true].map(save => (
+          <Button key={String(save)} variant={remember === save ? "secondary" : "ghost"} size="xs"
+            aria-pressed={remember === save} disabled={picking} onClick={() => setRemember(save)}>
+            {save ? "记住这首" : "仅本次"}
+          </Button>
+        ))}
+      </div>
+      {lines.length > 0 && <div className="mb-2 max-h-36 overflow-y-auto border-b border-border/60 pb-2">
+        {lines.map(line => {
+          const active = selected?.platform === line.platform && selected.lineId === line.lineId;
+          return (
+            <button key={line.platform + "/" + line.lineId} type="button" aria-pressed={active}
+              disabled={picking || refreshing} onClick={() => void pick({ platform: line.platform, lineId: line.lineId })}
+              className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs hover:bg-secondary/60 disabled:opacity-50">
+              <span className="shrink-0 text-muted-foreground">{line.platformName}</span>
+              <span className="min-w-0 flex-1 truncate">{line.name}</span>
+              {active && <span className="text-primary">已记住</span>}
+              <span className="text-2xs text-muted-foreground">{line.quality}</span>
+            </button>
+          );
+        })}
+      </div>}
+      {picking && <div role="status" className="mb-2 text-xs text-muted-foreground">正在确认可播性…</div>}
+      {choiceError && <div role="alert" className="mb-2 text-xs text-destructive">{choiceError}</div>}
       <div className="mb-2 flex items-center gap-1.5 text-2xs text-muted-foreground">
         <RefreshCw className="h-3 w-3" />
         <span className="min-w-0 flex-1 truncate">
@@ -206,7 +253,7 @@ export function SourceSwitchPanel(props: {
               <button
                 type="button"
                 disabled={refreshing || picking}
-                onClick={() => { void pick(it.track); }}
+                onClick={() => { void pick(preferredCandidate(it.track), it.track); }}
                 // 截断后的全量文本靠原生 tooltip 兜底（歌手常常一屏放不下）
                 title={`${it.track.title || "(无标题)"}${it.track.singer ? ` — ${it.track.singer}` : ""}`}
                 className="grid w-full grid-cols-[minmax(0,1fr)_minmax(0,42%)_auto] items-center gap-2 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-secondary/60 disabled:opacity-50"
@@ -225,7 +272,13 @@ export function SourceSwitchPanel(props: {
                   {it.track.duration > 0 ? formatTime(it.track.duration * 1000) : ""}
                 </span>
               </button>
-              <SourceAvailabilityButton track={it.track} />
+              <SourceAvailabilityButton track={it.track} original={props.track} />
+              {lines.filter(line => line.platform === it.track.platform).map(line => (
+                <Button key={line.lineId} variant="ghost" size="xs" disabled={picking || refreshing}
+                  onClick={() => void pick({ ...preferredCandidate(it.track), lineId: line.lineId }, it.track)}>
+                  {line.name}
+                </Button>
+              ))}
               </div>
             ))}
           </div>

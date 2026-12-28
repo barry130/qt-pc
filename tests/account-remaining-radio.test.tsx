@@ -30,7 +30,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: async (command: string, args: R
   }
   if (command === "clear_play_url_cache" || command === "write_log") return 0;
   if (command === "list_my_playlists") return [];
-  if (command === "source_state") return { activeMetaId: "owned-remaining-meta", packs: [{ id: "owned-remaining-meta", kind: "meta", versionCode: 1 }] };
+  if (command === "source_state") return { revision: 19, plugins: [{ enabled: true, manifest: { id: "owned-remaining-meta", platform: "kg", versionCode: 1 } }, { enabled: true, manifest: { id: "owned-remaining-meta-migu", platform: "migu", versionCode: 1 } }] };
   if (command === "begin_play_intent") {
     if (args.expectedRevision !== undefined && (args.expectedRevision !== boundary.queueRevision || (boundary.ticket > 0 && !boundary.committed.has(boundary.ticket)))) return null;
     return ++boundary.ticket;
@@ -65,7 +65,7 @@ vi.mock("@tauri-apps/api/event", () => ({
   emitTo: async (_label: string, event: string, request: Record<string, unknown>) => {
     if (event !== "source-engine-request") throw new Error("Unexpected owned remaining-FM event");
     boundary.requests.push(request);
-    if (request.kind === "status") { publish({ requestId: request.requestId, phase: "ready", pack: null, meta: { id: "owned-remaining-meta", code: 1, revision: "19" } }); return; }
+    if (request.kind === "status") { publish({ requestId: request.requestId, phase: "ready", revision: 19, plugins: [{ id: "owned-remaining-meta", platform: "kg", code: 1 }, { id: "owned-remaining-meta-migu", platform: "migu", code: 1 }] }); return; }
     if (request.kind === "resolve") { publish({ requestId: request.requestId, url: "", line: null, error: "", stalled: false }); return; }
     if (request.kind !== "invoke") throw new Error("Unexpected owned remaining-FM RPC kind");
     let result: Record<string, unknown>;

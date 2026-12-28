@@ -1,14 +1,12 @@
+import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RequestBuiltin, SourceResponse } from "@/source-scripts/qt-contract/contract";
-import type { AccountMetaHost } from "./fixtures/account-meta";
+import { registerQtEntries } from "./fixtures/account-meta";
 
 // Seam: real PC auth, recommendation helper, facade and engine client.
 // Default CI uses a test-only protocol peer; test:account-integration runs the
-// same cases against real source handlers. Neither mode uses live accounts or HTTP.
-const integrationEntry = process.env.QT_ACCOUNT_META_ENTRY;
-const registerMeta = integrationEntry
-  ? (await import(/* @vite-ignore */ integrationEntry) as { registerQtEntries: (host: AccountMetaHost) => void }).registerQtEntries
-  : (await import("./fixtures/account-meta")).registerQtEntries;
+// same cases against a trusted local build of the WYY plugin with synthetic responses.
+const pluginFile = process.env.QT_ACCOUNT_PLUGIN_FILE;
 type EventListener = (event: { payload: unknown }) => void;
 type EngineRequest = { requestId: number; kind: string; entry?: string; args?: Record<string, unknown> };
 type Entries = Record<string, (args: Record<string, unknown>) => string | Promise<string>>;
@@ -27,8 +25,7 @@ vi.mock("@tauri-apps/api/core", () => ({
     if (command === "set_setting") { boundary.settings.set(String(args.key), String(args.value)); return; }
     if (command === "clear_play_url_cache") return 0;
     if (command === "source_state") return {
-      activeMetaId: boundary.meta.id,
-      packs: [{ id: boundary.meta.id, kind: "meta", versionCode: boundary.meta.code }],
+      revision: Number(boundary.meta.revision), plugins: [{ enabled: true, manifest: { id: boundary.meta.id, platform: "wyy", versionCode: boundary.meta.code } }],
     };
     throw new Error(`Unexpected native command in owned fixture: ${command}`);
   },
@@ -78,6 +75,30 @@ function dispatch(event: string, payload: unknown): void {
 let auth: typeof import("@/lib/source-auth");
 let recommendations: typeof import("@/lib/account-recommendation");
 let entries: Entries;
+let runtime: { entries: Entries; close(): void } | undefined;
+
+function accountEntries(request: RequestBuiltin): Entries {
+  if (!pluginFile) {
+    registerQtEntries({ request, platform: 1103 });
+    return (globalThis as unknown as { __qtEntries: Entries }).__qtEntries;
+  }
+  const host = readFileSync("src-tauri/src/plugin_host.js", "utf8");
+  const code = readFileSync(pluginFile, "utf8");
+  const header = code.split("\n", 1)[0];
+  if (!header?.startsWith("/*__QT_PLUGIN__") || !header.endsWith("*/")) {
+    throw new Error("Expected a platform plugin manifest");
+  }
+  const manifest = JSON.parse(header.slice("/*__QT_PLUGIN__".length, -2));
+  expect(manifest).toMatchObject({ id: "quietmusic.wyy", platform: "wyy", apiVersion: 2 });
+  // Keep the host registration local to this test, just like a fresh engine window.
+  const create = new Function("globalThis", host + "\nreturn globalThis.QuietMusicHost.create;")({});
+  const instance = create({
+    platform: 1103, plugins: [{ manifest }], request,
+    load: () => new Function(code + "\nreturn QuietMusicPlugin.default;")(),
+  });
+  runtime = instance;
+  return instance.entries;
+}
 let routes: Map<string, SourceResponse | (() => Promise<SourceResponse>)>;
 
 function holdHttp(url: string, answer: SourceResponse) {
@@ -127,14 +148,13 @@ beforeEach(async () => {
     if (!options?.headers?.Cookie?.endsWith(acceptedCookie)) throw new Error("Synthetic HTTP account session mismatch");
     return typeof fixture === "function" ? fixture() : fixture;
   };
-  registerMeta({ request, platform: 1103 });
-  entries = (globalThis as unknown as { __qtEntries: Entries }).__qtEntries;
-  entries.clearAuth({ scope: "meta" });
-  entries.clearAuth({ scope: "play" });
+  entries = accountEntries(request);
+  await entries.clearAuth({ scope: "meta" });
+  await entries.clearAuth({ scope: "play" });
   boundary.request = async ({ requestId, kind, entry, args }) => {
     try {
       if (kind === "status") {
-        dispatch("source-engine-response", { requestId, phase: boundary.phase, code: 1, meta: boundary.meta, pack: null });
+        dispatch("source-engine-response", { requestId, phase: boundary.phase, revision: Number(boundary.meta.revision), plugins: [{ id: boundary.meta.id, platform: "wyy", code: boundary.meta.code }] });
         return;
       }
       if (kind !== "invoke" || !entry || !entries[entry]) throw new Error(`Unexpected owned source entry: ${entry}`);
@@ -158,23 +178,25 @@ beforeEach(async () => {
   await auth.saveSourceAuthAccount("wyy", COOKIE, USER);
 });
 
-afterEach(() => {
+afterEach(async () => {
   vi.clearAllTimers();
   vi.useRealTimers();
-  entries?.clearAuth({ scope: "meta" });
-  entries?.clearAuth({ scope: "play" });
+  await entries?.clearAuth({ scope: "meta" });
+  await entries?.clearAuth({ scope: "play" });
+  runtime?.close();
+  runtime = undefined;
   delete (globalThis as { __qtEntries?: unknown }).__qtEntries;
   boundary.request = null;
   vi.unstubAllGlobals();
 });
 
-describe(`account metadata session sharing through ${integrationEntry ? "real registered handlers" : "the protocol fixture"}`, () => {
+describe(`account metadata session sharing through ${pluginFile ? "the deployed plugin API" : "the protocol fixture"}`, () => {
   it("the first successful save observes a metadata reset before any recommendation context is prepared", async () => {
     // beforeEach used the public save API, but no preparation or ensure API yet.
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    dispatch("source-meta-changed", {});
+    dispatch("source-plugins-changed", {});
     boundary.meta = { id: "owned-meta", code: 2, revision: "18" };
-    entries.clearAuth({ scope: "meta" });
+    await entries.clearAuth({ scope: "meta" });
     const context = await recommendations.getAccountRecommendationContext("daily");
     await expect(recommendations.fetchAccountRecommendation(context)).resolves.toMatchObject({
       tracks: [expect.objectContaining({ id: "902", title: "Owned daily song" })],
@@ -285,12 +307,12 @@ describe(`account metadata session sharing through ${integrationEntry ? "real re
     const old = await recommendations.getAccountRecommendationContext("daily");
     const engine = await import("@/source-engine/client");
     boundary.phase = "error";
-    await engine.queryEngineMeta();
-    entries.clearAuth({ scope: "meta" });
+    await engine.queryEnginePlugin("wyy");
+    await entries.clearAuth({ scope: "meta" });
     expect(recommendations.accountRecommendationContextIsCurrent(old)).toBe(false);
     const gate = holdMetaAck();
     boundary.phase = "ready";
-    await engine.queryEngineMeta();
+    await engine.queryEnginePlugin("wyy");
     let prepared = false;
     const preparing = auth.prepareSourceMetaAuth("wyy").then(snapshot => { prepared = true; return snapshot; });
     try {
@@ -306,12 +328,12 @@ describe(`account metadata session sharing through ${integrationEntry ? "real re
     });
   });
 
-  it("a play-pack lifecycle reset requires a new metadata ACK even when the loaded data header is unchanged", async () => {
+  it("a plugin lifecycle reset requires a new metadata ACK even for an unchanged manifest", async () => {
     await recommendations.getAccountRecommendationContext("daily");
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const gate = holdMetaAck();
-    dispatch("source-pack-changed", {});
-    entries.clearAuth({ scope: "meta" });
+    dispatch("source-plugins-changed", {});
+    await entries.clearAuth({ scope: "meta" });
     let prepared = false;
     const preparing = recommendations.getAccountRecommendationContext("daily").then(context => { prepared = true; return context; });
     try {
@@ -332,7 +354,7 @@ describe(`account metadata session sharing through ${integrationEntry ? "real re
     const oldAck = holdMetaAck();
     const old = auth.prepareSourceMetaAuth("wyy").then(snapshot => ({ snapshot }), error => ({ error }));
     await requireNewAck(oldAck, old);
-    dispatch("source-meta-changed", {});
+    dispatch("source-plugins-changed", {});
     const newAck = holdMetaAck();
     oldAck.release();
     try {
@@ -353,11 +375,11 @@ describe(`account metadata session sharing through ${integrationEntry ? "real re
   it("a freshly loaded metadata slot is authenticated before use and delayed retries preserve its pending FM", async () => {
     const old = await recommendations.getAccountRecommendationContext("daily");
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    dispatch("source-meta-changed", {});
+    dispatch("source-plugins-changed", {});
     // Native now selects a fresh slot; its public auth entries start empty.
     boundary.meta = { id: "owned-meta", code: 2, revision: "18" };
-    entries.clearAuth({ scope: "meta" });
-    entries.clearAuth({ scope: "play" });
+    await entries.clearAuth({ scope: "meta" });
+    await entries.clearAuth({ scope: "play" });
     expect(recommendations.accountRecommendationContextIsCurrent(old)).toBe(false);
     const fresh = await recommendations.getAccountRecommendationContext("daily");
     expect(fresh.packVersion).toBe("owned-meta@2:18");

@@ -31,7 +31,7 @@ export function formatPlayUrlLine(line: PlayUrlLine): string {
   const segments: string[] = [];
   if (line.name.length > 0) segments.push(line.name);
   if (line.kind.length > 0) segments.push(line.kind);
-  segments.push(line.id);
+  segments.push(line.lineId && line.lineId !== line.id ? `${line.id} / ${line.lineId}` : line.id);
   return segments.join(" · ");
 }
 

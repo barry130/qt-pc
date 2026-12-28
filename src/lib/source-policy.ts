@@ -41,7 +41,7 @@ export function isSourcePolicyError(error: unknown): boolean {
 }
 export function sourceEnabled(id: string): boolean { return policySourceEnabled(policy, id); }
 export function assertSourceEnabled(id: string): void {
-  if (!sourceEnabled(id)) throw new Error("该音乐源已关闭，可在音源包管理中启用");
+  if (!sourceEnabled(id)) throw new Error("该音乐源已关闭，可在插件中心启用");
 }
 function accept(next: SourcePolicy, error = ""): void {
   loaded = true;

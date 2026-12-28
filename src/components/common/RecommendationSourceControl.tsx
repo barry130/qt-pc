@@ -93,7 +93,7 @@ export function RecommendationSourceControl(props: { feature: RecommendationFeat
         const reason = err instanceof Error ? err.message : "";
         const message = reason.includes("ACCOUNT_AUTH_REQUIRED") ? "请先登录该音源账号。"
           : reason.includes("ACCOUNT_META_DISABLED") ? "数据面登录授权已关闭。请在音源平台管理页中明确开启；播放授权不受影响。"
-          : "账号状态读取失败，请检查音源账号与数据包设置后重试。";
+          : "账号状态读取失败，请检查音源账号与音源插件设置后重试。";
         setAccountProblem({ sourceId: selection.sourceId, message });
       });
     }
@@ -104,7 +104,7 @@ export function RecommendationSourceControl(props: { feature: RecommendationFeat
     if (origin === "server" && !canShowServerRecommendations(useSongStyleStore.getState().styleAnalysisEnabled)) return;
     const sourceId = selection.sourceId || (origin === "account" ? supported[0]?.id || "" : "");
     if (origin === "account" && sourceId === "") {
-      setError(`当前音源包尚未提供${label}的账号推荐，请升级音源包。`);
+      setError(`当前音源插件尚未提供${label}的账号推荐，请升级音源插件。`);
       return;
     }
     setError(null);
@@ -128,7 +128,7 @@ export function RecommendationSourceControl(props: { feature: RecommendationFeat
               setError(null);
               void setSelection(props.feature, { origin: "account", sourceId: event.target.value }).catch(() => setError("推荐来源保存失败，请重试。"));
             }}>
-            {unsupported ? <option value={selection.sourceId} disabled>{selectedSource?.name || selection.sourceId}（当前音源包不支持）</option> : null}
+            {unsupported ? <option value={selection.sourceId} disabled>{selectedSource?.name || selection.sourceId}（当前音源插件不支持）</option> : null}
             {supported.map((source) => <option key={source.id} value={source.id}>{source.name}</option>)}
           </Select>
         ) : null}
@@ -159,8 +159,8 @@ export function RecommendationSourceControl(props: { feature: RecommendationFeat
         ? <p role="alert" className="text-xs text-destructive">{currentAccountProblem}</p> : null}
       {unsupported ? (
         <div className="flex flex-wrap items-center gap-2">
-          <p role="alert" className="text-xs text-destructive">当前音源包不支持{selectedSource?.name || selection.sourceId}的{props.feature === "daily" ? "账号每日推荐" : "账号私人 FM"}。请明确选择其他来源或升级音源包。</p>
-          <Button variant="link" onClick={() => void navigate({ to: "/settings/$section", params: { section: "source-package" } })}>音源包设置</Button>
+          <p role="alert" className="text-xs text-destructive">当前音源插件不支持{selectedSource?.name || selection.sourceId}的{props.feature === "daily" ? "账号每日推荐" : "账号私人 FM"}。请明确选择其他来源或升级音源插件。</p>
+          <Button variant="link" onClick={() => void navigate({ to: "/settings/$section", params: { section: "source-package" } })}>插件中心</Button>
         </div>
       ) : null}
       {error ? <p role="alert" className="text-xs text-destructive">{error}</p> : null}

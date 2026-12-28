@@ -68,7 +68,7 @@ const track: Track = {
 };
 
 function ok(url: string) {
-  return { url, stalled: false, referer: "https://y.qq.com/", size: 12247262, actualQuality: "128" };
+  return { url, stalled: false, referer: "https://y.qq.com/", size: 12247262, actualQuality: "128", resolvedQuality: url.includes("M500") ? "128" : "320" };
 }
 function miss(stalled = false) {
   return { url: "", stalled, referer: "", size: null, actualQuality: "" };
@@ -108,9 +108,7 @@ describe("qualityFallbackLadder", () => {
 
 describe("resolvePlayUrlWithFallback", () => {
   it("320 全灭时降到 128 出链，并报告实际档位", async () => {
-    resolvePlayUrlDetailed
-      .mockResolvedValueOnce(miss())
-      .mockResolvedValueOnce(ok("http://cdn/M500.mp3"));
+    resolvePlayUrlDetailed.mockResolvedValueOnce(ok("http://cdn/M500.mp3"));
 
     const res = await resolvePlayUrlWithFallback(track, "320");
 
@@ -118,8 +116,8 @@ describe("resolvePlayUrlWithFallback", () => {
     expect(res.quality).toBe("128");
     expect(res.referer).toBe("https://y.qq.com/");
     expect(res.size).toBe(12247262);
-    // 第一次用请求档，第二次才降档 —— 不许一上来就降
-    expect(resolvePlayUrlDetailed.mock.calls.map((c) => c[1])).toEqual(["320", "128"]);
+    // The plugin host owns the entire ladder and returns an equivalent tier.
+    expect(resolvePlayUrlDetailed.mock.calls.map(c => c[1])).toEqual(["320"]);
     // 补写「请求档 → 实际地址」缓存键：引擎按请求档查缓存才命中，不必再问前端
     expect(setResolvedPlayUrl).toHaveBeenCalledTimes(1);
     const [cachedTrack, cachedQuality, cachedUrl] = setResolvedPlayUrl.mock.calls[0] as unknown[];
@@ -135,14 +133,11 @@ describe("resolvePlayUrlWithFallback", () => {
 
     expect(res.quality).toBe("320");
     expect(resolvePlayUrlDetailed).toHaveBeenCalledTimes(1);
-    // 没有降档就不该补写（resolvePlayUrlDetailed 已按请求档写过一次）
-    expect(setResolvedPlayUrl).not.toHaveBeenCalled();
+    expect(setResolvedPlayUrl).toHaveBeenCalledTimes(1);
   });
 
-  it("全档失败时把「有一次是环境问题」汇成 stalled，引擎据此不计熔断", async () => {
-    resolvePlayUrlDetailed
-      .mockResolvedValueOnce(miss(false))
-      .mockResolvedValueOnce(miss(true));
+  it("宿主将全档失败分级为环境问题时，引擎不计熔断", async () => {
+    resolvePlayUrlDetailed.mockResolvedValueOnce(miss(true));
 
     const res = await resolvePlayUrlWithFallback(track, "320");
 
@@ -158,6 +153,14 @@ describe("resolvePlayUrlWithFallback", () => {
 
     expect(res.stalled).toBe(false);
   });
+  it.each(["preload", "download"] as const)("isolates %s from the playing cache and album ceiling", async purpose => {
+    resolvePlayUrlDetailed.mockResolvedValueOnce(ok("http://cdn/M500.mp3"));
+    const result = await resolvePlayUrlWithFallback(track, "320", { purpose });
+    expect(result.quality).toBe("128");
+    expect(resolvePlayUrlDetailed).toHaveBeenCalledWith(track, "320", expect.objectContaining({ purpose }));
+    expect(setResolvedPlayUrl).not.toHaveBeenCalled();
+    expect(peekQualityCeiling(track.platform, track.album)).toBeNull();
+  });
 });
 
 // 有声书一集一个 track，引擎地址缓存按 trackId 存、跨集不命中 —— 不记「这张专辑
@@ -166,7 +169,7 @@ describe("专辑档位上限记忆", () => {
   const nextChapter: Track = { ...track, id: "000QFkFm38BtJz", title: "002 陈家祖训" };
 
   it("降档命中后记下这张专辑的上限，同专辑下一集直接从该档起试", async () => {
-    resolvePlayUrlDetailed.mockResolvedValueOnce(miss()).mockResolvedValueOnce(ok("http://cdn/M500-1.mp3"));
+    resolvePlayUrlDetailed.mockResolvedValueOnce(ok("http://cdn/M500-1.mp3"));
 
     await resolvePlayUrlWithFallback(track, "320");
 
@@ -179,7 +182,7 @@ describe("专辑档位上限记忆", () => {
     const res = await resolvePlayUrlWithFallback(nextChapter, "320");
 
     expect(res.quality).toBe("128");
-    expect(resolvePlayUrlDetailed.mock.calls.map((c) => c[1])).toEqual(["128"]);
+    expect(resolvePlayUrlDetailed.mock.calls[0]).toEqual([expect.anything(), "320", expect.objectContaining({ ceiling: "128" })]);
   });
 
   it("以请求档命中时不记上限（320 成功不代表这张专辑没有无损）", async () => {
@@ -192,7 +195,7 @@ describe("专辑档位上限记忆", () => {
   });
 
   it("请求档本来就低于记忆档时不动（用户手动选了 128 就只试 128）", async () => {
-    resolvePlayUrlDetailed.mockResolvedValueOnce(miss()).mockResolvedValueOnce(ok("http://cdn/M500.mp3"));
+    resolvePlayUrlDetailed.mockResolvedValueOnce(ok("http://cdn/M500.mp3"));
     await resolvePlayUrlWithFallback(track, "320");
 
     expect(qualityFallbackLadder("qq", "128", "道士不好惹")).toEqual(["128"]);
@@ -200,7 +203,7 @@ describe("专辑档位上限记忆", () => {
 
   it("记忆档不在该源阶梯上时忽略它，不改起点", () => {
     registryState.sources = [{ id: "qq", qualities: ["128", "320", "flac"] }];
-    resolvePlayUrlDetailed.mockResolvedValueOnce(miss()).mockResolvedValueOnce(ok("http://cdn/M500.mp3"));
+    resolvePlayUrlDetailed.mockResolvedValueOnce(ok("http://cdn/M500.mp3"));
     return resolvePlayUrlWithFallback(track, "320").then(() => {
       // 换到只声明 320 的源时，记忆里的 128 不在阶梯上 → 仍从请求档起试
       registryState.sources = [{ id: "qq", qualities: ["320"] }];
@@ -209,7 +212,7 @@ describe("专辑档位上限记忆", () => {
   });
 
   it("专辑名为空不记，避免「未知专辑」共用一个键串味", async () => {
-    resolvePlayUrlDetailed.mockResolvedValueOnce(miss()).mockResolvedValueOnce(ok("http://cdn/M500.mp3"));
+    resolvePlayUrlDetailed.mockResolvedValueOnce(ok("http://cdn/M500.mp3"));
     await resolvePlayUrlWithFallback({ ...track, album: "" }, "320");
 
     expect(peekQualityCeiling("qq", "")).toBeNull();
@@ -217,7 +220,7 @@ describe("专辑档位上限记忆", () => {
   });
 
   it("清缓存后回到「从请求档起试」", async () => {
-    resolvePlayUrlDetailed.mockResolvedValueOnce(miss()).mockResolvedValueOnce(ok("http://cdn/M500.mp3"));
+    resolvePlayUrlDetailed.mockResolvedValueOnce(ok("http://cdn/M500.mp3"));
     await resolvePlayUrlWithFallback(track, "320");
     expect(clearQualityCeilingCache()).toBe(1);
     expect(qualityFallbackLadder("qq", "320", "道士不好惹")).toEqual(["320", "128"]);

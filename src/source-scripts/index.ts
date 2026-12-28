@@ -1,24 +1,6 @@
-/**
- * 音源访问层统一入口（双音源包架构）。
- *
- * 页面一律从这里调"在线源"动作，不直接 import ipc 里的对应命令。
- * 在线能力拆成两个包，都由引擎窗口装载：
- * - **数据包**（meta-bundle.js，低风险）：搜索/歌单/榜单/歌词/封面，不内置，
- *   用户在「设置 → 音源包」安装（官方 manifest 或直链），未装 = 数据面下线；
- * - **播放包**（play-bundle.js，高风险）：取链线路，同样不内置，用户在
- *   「设置 → 音源包」自行安装（官方 manifest 或直链），可多包共存。
- * 应用侧只保留 astral 后端与引擎两条网络通道——平台官方接口、聚合线路等
- * URL 只允许出现在音源包构建产物里（qt-sources，scripts/build-sources.mjs）。
- *
- * - local 源 → 本地扫描单元，在线动作不适用（ensureScript 直接报错）；
- * - 引擎未就绪/调用失败 → 抛出带原因的统一错误（engineError）；
- * - 取链（playUrl）特殊：播放由 Rust 引擎主导，脚本路径通过
- *   resolvePlayUrl() 预解析 + set_resolved_play_url 回填引擎缓存接入；
- *   引擎未命中缓存时经 playurl_bridge 再问一次前端。失败返回空串；
- *   缺播放包时派发 qt-play-pack-missing 事件（PlayPackPrompt 弹安装引导）。
- */
+/** All platform data and playback calls use the same isolated plugin runtime. */
+import type { PlayUrlLine, ResolveOptions } from "@/source-engine/client";
 import * as ipc from "@/services/ipc";
-import { t } from "@/lib/i18n";
 import type {
   Album,
   Artist,
@@ -42,7 +24,7 @@ import type {
   MusicInfo,
   Source,
 } from "@/source-scripts/qt-contract/contract";
-import { engineInvoke, engineResolve, engineSnapshot, queryEngineMeta, INVOKE_TIMEOUT_MS } from "@/source-engine/client";
+import { engineInvoke, engineResolve, engineSnapshot, queryEnginePlugin, INVOKE_TIMEOUT_MS } from "@/source-engine/client";
 import { rememberPlayUrlLine, rememberPlayUrlMiss } from "./playurl-line";
 // 包内 parseSheet 入口不可用（老包 / 引擎未就绪）时的本地回退实现
 import { parsePlaylistInput as localParsePlaylistInput } from "@/lib/playlist-link";
@@ -53,7 +35,7 @@ import { assertSourceEnabled, isSourcePolicyError, sourceEnabled, sourcePolicyRe
 
 // ---------- 引擎调用 ----------
 
-/** 引擎（数据包）不可用时抛的错：按引擎生命周期给出可操作的原因 */
+/** 引擎（音源插件）不可用时抛的错：按引擎生命周期给出可操作的原因 */
 function engineError(entry: string): Error {
   const snap = engineSnapshot();
   switch (snap.phase) {
@@ -70,7 +52,7 @@ function engineError(entry: string): Error {
 }
 
 /**
- * 音源数据接口统一调用：全部经引擎窗口转给音源包入口（__qtEntries）。
+ * 音源数据接口统一调用：全部经引擎窗口转给音源插件入口（__qtEntries）。
  * 引擎不可用 / 入口报错 / 超时 / 返回结构不符 → 抛 engineError 类错误。
  *
  * @param entry bundle 入口名（qt-entries.ts 的 __qtEntries 键）
@@ -83,7 +65,7 @@ async function sourceCall<T>(
   pick: (payload: Record<string, unknown>) => T | undefined,
   timeoutMs?: number,
 ): Promise<T> {
-  const local = ["sourceRegistry", "bundleInfo", "setAuth", "clearAuth", "getSourceQualities", "parseSheet"].includes(entry);
+  const local = ["sourceRegistry", "pluginInfo", "setAuth", "clearAuth", "getSourceQualities", "parseSheet"].includes(entry);
   await waitSourcePolicy();
   if (!local && typeof args.source === "string") assertSourceEnabled(args.source);
   const policyToken = sourcePolicyRevision();
@@ -94,7 +76,7 @@ async function sourceCall<T>(
     payload = await engineInvoke(entry, args, timeoutMs ?? INVOKE_TIMEOUT_MS);
   } catch (err) {
     // bundle 明确报错（入口不存在 / 入口内部失败）：带出原文，便于定位与提示更新
-    throw new Error(`音源包调用失败：${err instanceof Error ? err.message : String(err)}`, {
+    throw new Error(`音源插件调用失败：${err instanceof Error ? err.message : String(err)}`, {
       cause: err,
     });
   }
@@ -102,16 +84,17 @@ async function sourceCall<T>(
   if (!local && policyToken !== sourcePolicyRevision()) throw new Error("音乐源设置已变化，请重试");
   const picked = pick(payload);
   if (picked === undefined || picked === null) {
-    throw new Error(`音源包返回结构不符（${entry}）`);
+    throw new Error(`音源插件返回结构不符（${entry}）`);
   }
   return picked;
 }
 
 // ---------- scheme 分发 ----------
 
-export async function sourceAvailability(track: Track, quality: string, check = false): Promise<import("./qt-contract/contract").SourceAvailability> {
+export async function sourceAvailability(track: Track, quality: string, check = false, candidate?: Track): Promise<import("./qt-contract/contract").SourceAvailability> {
   return sourceCall("sourceAvailability", {
     platform: track.platform, ...fromAppTrack(track), duration: track.duration, quality, check,
+    ...(candidate ? { preferred: { platform: candidate.platform, targetSong: fromAppTrack(candidate), strict: true } } : {}),
   }, (payload) => typeof payload.state === "string" && typeof payload.expiresAt === "number"
     ? payload as unknown as import("./qt-contract/contract").SourceAvailability : undefined);
 }
@@ -153,6 +136,27 @@ function fromAppTrack(track: Track): MusicInfo {
     isrc: track.isrc,
     durationReliable: track.durationReliable,
   };
+}
+
+export interface RouteOption {
+  platform: string;
+  lineId: string;
+  platformName: string;
+  name: string;
+  quality: string;
+}
+
+export function playbackRouteOptions(track: Track, quality: string): Promise<RouteOption[]> {
+  return sourceCall("routeOptions", { platform: track.platform, quality, purpose: "play" },
+    data => Array.isArray(data.lines) ? data.lines as RouteOption[] : undefined);
+}
+
+export async function searchSwitchCandidates(track: Track, quality: string, page: number, size: number) {
+  const batches = await sourceCall<{ source: Source; list: MusicInfo[] }[]>(
+    "switchCandidates", { platform: track.platform, quality, song: fromAppTrack(track), page, size },
+    data => Array.isArray(data.batches) ? data.batches : undefined,
+  );
+  return batches.map(({ source, list }) => ({ source, tracks: list.map(t => toAppTrack(t, source)) }));
 }
 
 function toAppPlaylist(item: { id: string; platform: Source; name: string; picUrl: string; playCount: string; description?: string | null; tracks?: MusicInfo[]; complete?: boolean }, ): Playlist {
@@ -219,14 +223,14 @@ export interface SearchSourceBatch {
  * 「聚合搜索只用哪几个音源」的入参归一化：空数组/undefined 都当「没限制」。
  *
  * 包侧（META_REVISION 6 起的 searchAll/searchMany）拿到 `sources` 会在**发请求前**
- * 就只查这几个源；老数据包忽略这个字段，所以门面收到应答后还要再过一遍
+ * 就只查这几个源；老音源插件忽略这个字段，所以门面收到应答后还要再过一遍
  * `pickBatches`（见下）——两处过滤是幂等的，宁可重复一次也别让用户关掉的源漏进来。
  */
 function aggregateFilter(sources?: readonly string[]): string[] | undefined {
   return sources && sources.length > 0 ? [...sources] : undefined;
 }
 
-/** 按选中音源过滤批次（老数据包兜底；新包已经过滤过，这里是幂等的） */
+/** 按选中音源过滤批次（老音源插件兜底；新包已经过滤过，这里是幂等的） */
 function pickBatches<T extends { source: string }>(
   batches: T[],
   sources?: readonly string[],
@@ -271,9 +275,9 @@ export async function searchAllBatches(
 
 /** 多关键词聚合搜索的选项 */
 export interface AggregateSearchOptions {
-  /** 关键词之间的并发（数据包侧 worker 池；缺省 3，包侧 clamp 1..8） */
+  /** 关键词之间的并发（音源插件侧 worker 池；缺省 3，包侧 clamp 1..8） */
   concurrency?: number;
-  /** 整批预算（毫秒）：超预算时数据包返回已搜到的部分并置 `truncated` */
+  /** 整批预算（毫秒）：超预算时音源插件返回已搜到的部分并置 `truncated` */
   budgetMs?: number;
   /** 只用这几个音源（缺省/空 = 全部；包侧过滤 + 门面兜底，见 `aggregateFilter`） */
   sources?: readonly string[];
@@ -293,21 +297,21 @@ export interface AggregateSearchResult {
   truncated: boolean;
 }
 
-/** 数据包 `searchMany` 应答里单个关键词的原始形状（契约字段可能缺省，映射时兜住） */
+/** 音源插件 `searchMany` 应答里单个关键词的原始形状（契约字段可能缺省，映射时兜住） */
 interface RawKeywordGroup {
   keyword: string;
   ok?: boolean;
   batches?: { source: Source; list: MusicInfo[] }[];
 }
 
-/** 数据包 `searchMany` 应答的原始形状 */
+/** 音源插件 `searchMany` 应答的原始形状 */
 interface RawSearchManyPayload {
   groups: RawKeywordGroup[];
   truncated?: boolean;
 }
 
 /**
- * 关键词归一化：与数据包 `batch-search.ts` 同规则（折叠空白 + 小写去重、
+ * 关键词归一化：与音源插件 `batch-search.ts` 同规则（折叠空白 + 小写去重、
  * 保留首次出现的原文、最多 32 个），保证 `groups` 与传进来的关键词一一对齐。
  */
 function normalizeKeywords(keywords: string[]): string[] {
@@ -325,36 +329,25 @@ function normalizeKeywords(keywords: string[]): string[] {
   return out;
 }
 
-/** 数据包缺入口（旧包）与「引擎未就绪」「接口执行失败」区分开：只有前者能换成「该更新包了」 */
+/** 音源插件缺入口（旧包）与「引擎未就绪」「接口执行失败」区分开：只有前者能换成「该更新包了」 */
 function isMissingEntryError(err: unknown): boolean {
   const text = err instanceof Error ? err.message : String(err);
   return text.includes("缺少") || text.includes("入口不存在");
 }
 
-/**
- * 老数据包缺入口时的统一提示。
- *
- * 2026-10-24 起「多源聚合」一律住数据包（DESIGN §1.2 架构原则）：宿主不再保留
- * 逐源扇出 + 本地合并的兜底实现 —— 那份逻辑和包内是同一套规则，两处各写一份
- * 必然漂移（包修了去重/排序，app 还是旧的），所以缺入口时只提示升级，不静默
- * 降级成「少几个源」的结果让用户以为是搜索没结果。
- */
-function packOutdated(entry: string, requires: string): Error {
-  return new Error(
-    `数据包版本过旧：当前数据包缺少 ${entry} 入口（需要 ${requires} 及以上）。` +
-      "请到「设置 → 音源包」更新数据包后重试",
-  );
+function missingCapability(entry: string): Error {
+  return new Error(`当前平台插件未提供 ${entry}，请在插件中心检查更新或选择其他平台`);
 }
 
 /**
  * 多关键词聚合搜索：一次进去搜 N 个词，每个词内四源并发。
  *
- * 为什么把「扇出」放进数据包：
+ * 为什么把「扇出」放进音源插件：
  * - 并发上限、单源超时、逐词失败隔离都是**音源层**的事，各端（PC / 安卓 /
  *   以后的 APP）各写一份必然漂移；包内一份实现，换包即升级；
  * - N 个关键词不再需要 N 次跨窗口 invoke（也不需要宿主自己排队）。
  *
- * 兼容：老数据包没有该入口时抛 `packOutdated`（提示更新数据包），不再退回
+ * 兼容：老音源插件没有该入口时抛 `missingCapability`（提示更新音源插件），不再退回
  * app 侧扇出 —— 与 `searchMergedPage` / `getAllLatestSongs` 同一口径。
  */
 export async function searchManyBatches(
@@ -393,7 +386,7 @@ export async function searchManyBatches(
     );
   } catch (err) {
     if (!isMissingEntryError(err)) throw err;
-    throw packOutdated("searchMany", "数据包 2026.10.22.1（META_REVISION 6）");
+    throw missingCapability("searchMany");
   }
   const groups: AggregateKeywordGroup[] = payload.groups.map((group) => ({
     keyword: String(group.keyword ?? ""),
@@ -410,7 +403,7 @@ export async function searchManyBatches(
   return { groups, truncated: payload.truncated === true };
 }
 
-// ---------- 合并去重的聚合搜索（数据包 searchMerged） ----------
+// ---------- 合并去重的聚合搜索（音源插件 searchMerged） ----------
 
 /** 合并版聚合搜索的选项 */
 export interface MergedSearchOptions {
@@ -420,7 +413,7 @@ export interface MergedSearchOptions {
   preferSource?: string;
 }
 
-/** 数据包 `searchMerged` 应答的原始形状：每条都带「它来自哪个源」 */
+/** 音源插件 `searchMerged` 应答的原始形状：每条都带「它来自哪个源」 */
 interface RawSearchMergedPayload {
   list: { source: Source; song: MusicInfo }[];
   /** 这一页里是否有**任一源**返回了满页（分页收尾的唯一依据，见 `searchMergedPage`） */
@@ -438,7 +431,7 @@ export interface MergedSearchPage {
 /**
  * 聚合搜索（**合并去重后的单列表**）：搜索页「聚合」模式用。
  *
- * 为什么合并放进数据包（META_REVISION 7）：这和 `searchMany` 是同一个判断 ——
+ * 为什么合并放进音源插件（META_REVISION 7）：这和 `searchMany` 是同一个判断 ——
  * 「多源结果怎么合、重复怎么判、哪条更合适」属**音源层**的知识（各平台的标题写法、
  * 版本后缀、元数据完整度都在包那边最清楚），放在 app 里就等于每个端各写一份，
  * 换个端/换个人维护就开始漂移。包内一次调用直接给「一条像样的结果」，宿主只渲染。
@@ -447,7 +440,7 @@ export interface MergedSearchPage {
  * 比 `size` 会永远判成「到底了」，后面的歌就再也翻不出来；而各源原始条数只有包侧
  * 知道。
  *
- * 兼容：旧数据包没有该入口时抛 `packOutdated`（提示更新数据包）。2026-10-24 删掉了
+ * 兼容：旧音源插件没有该入口时抛 `missingCapability`（提示更新音源插件）。2026-10-24 删掉了
  * 原先「app 侧 `searchAllBatches` + `mergeAggregateTracks` 本地合并」的兜底 ——
  * 那份合并规则和包内必须保持一致，留着只会漂移（见 DESIGN §1.2）。
  */
@@ -474,7 +467,7 @@ export async function searchMergedPage(
     );
   } catch (err) {
     if (!isMissingEntryError(err)) throw err;
-    throw packOutdated("searchMerged", "数据包 2026.10.22.1（META_REVISION 7）");
+    throw missingCapability("searchMerged");
   }
   const allow = filter ? new Set<string>(filter) : null;
   // 门面再按勾选集过滤一遍：旧包忽略 `sources` 时这里是唯一保证（幂等）
@@ -560,7 +553,7 @@ export async function getAlbumDetail(
 }
 
 /**
- * 搜索类接口的每页条数上限 —— **由音源包声明，宿主不再持有清单**。
+ * 搜索类接口的每页条数上限 —— **由音源插件声明，宿主不再持有清单**。
  *
  * 上游对超限请求的处理方式完全不同，必须按音源取真实上限，「满页 = 还有下一页」
  * 的推断才成立（否则详情页会少一大截或一页不返回）。历史上这张表写死在宿主：
@@ -569,7 +562,7 @@ export async function getAlbumDetail(
  * 2026-10 全开放改造后，上限搬到包侧 platforms/*.ts 的 `searchPageMax` 自述，
  * 经 `sourceRegistry` 入口下发；新增音源只需在包里声明，宿主自动跟随。
  *
- * 未声明（旧版数据包 / 引擎未就绪）时按 DEFAULT_SEARCH_PAGE_MAX 兜底；
+ * 未声明（旧版音源插件 / 引擎未就绪）时按 DEFAULT_SEARCH_PAGE_MAX 兜底；
  * 本地源不走网络接口，同样取兜底值。
  */
 export const DEFAULT_SEARCH_PAGE_MAX = 50;
@@ -644,7 +637,7 @@ async function callArtistSongsPayload(
 /**
  * 本页之后是否还有。
  *
- * 2026-10-07：数据包开始给权威 `hasMore`（走真 id 时就是平台模块算出的 isEnd）——
+ * 2026-10-07：音源插件开始给权威 `hasMore`（走真 id 时就是平台模块算出的 isEnd）——
  * 歌手作品是「按名搜一批、再按 singer.mid 过滤出本人」的**过滤型**列表，逐页条数
  * 天然不齐（实测 QQ 周杰伦 100/90/96/93/77/70/61/52/37/23），按「本页条数 < pageSize」
  * 推断会在真正到底之前收尾（正是「pc 768 首 / 移动 998 首」的成因）。
@@ -659,27 +652,13 @@ function hasMoreOf(payload: { hasMore?: boolean }, songCount: number): boolean {
 
 // ---------- 取链（脚本预解析 + 回填引擎缓存） ----------
 
-/**
- * 数据包取链入口的「未装播放包」错误标记。
- * 与 qt-sources meta-entries.ts 的 PLAY_PACK_MISSING_MESSAGE 前缀保持一致：
- * 引擎页 resolve 失败时把错误文本带回来，这里据此弹安装引导。
- */
-export const PLAY_PACK_MISSING_MARKER = "未安装播放音源包";
-
-/** 取链失败原因若为缺播放包 → 派发全局事件（PlayPackPrompt 弹安装引导） */
-function maybeEmitPlayPackMissing(errText: string, track: Track): void {
-  if (errText.includes(PLAY_PACK_MISSING_MARKER)) {
-    window.dispatchEvent(new CustomEvent("qt-play-pack-missing", { detail: track }));
+function notifyMissingPlugin(error: string, track: Track): void {
+  if (/请先安装对应的平台插件|音乐源未安装或已关闭/.test(error)) {
+    window.dispatchEvent(new CustomEvent("qt-plugin-missing", { detail: track }));
   }
 }
 
-/**
- * 预解析播放地址（播放动作发起前调用）：
- * 只走音源引擎窗口——数据包/播放包都按本地安装状态装配，就绪才参与，
- * 超时/失败静默。解析结果回填 Rust 引擎的 PlayUrl 缓存，引擎播放时命中
- * 缓存直接使用。包内自带多线路换源与跨源兜底；返回空串 = 本次取链失败
- * （由引擎兜底/报错）。
- */
+/** 获取当前平台的播放地址，成功后按播放用途写入原生缓存。 */
 export async function resolvePlayUrl(
   track: Track,
   quality: Quality,
@@ -696,7 +675,7 @@ export async function resolvePlayUrl(
  * 「网络质量差一点就疯狂不可用」。
  *
  * `referer` 随地址一并回填：宿主（播放 range_reader / 下载 download.rs）拿
- * 这个地址去 CDN 取字节时要带的头，由音源包按源声明下发（B 站部分 CDN 节点
+ * 这个地址去 CDN 取字节时要带的头，由音源插件按源声明下发（B 站部分 CDN 节点
  * 无 Referer 直接 403）。空串 = 不发。
  *
  * `size` / `actualQuality` 是 2026-10-06 加的「取链诚实性」字段：包侧在 Range
@@ -704,10 +683,24 @@ export async function resolvePlayUrl(
  * 知道「请求的是 flac」，于是下载把 320k 的文件命名成 `.flac` —— 虚标。
  * `size = null` / `actualQuality = ""` 表示这次没测出来，调用方按未知处理。
  */
+export interface DetailedPlayUrl {
+  url: string;
+  stalled: boolean;
+  referer: string;
+  size: number | null;
+  actualQuality: string;
+  cacheEpoch?: number;
+  resolvedQuality?: string;
+  line?: PlayUrlLine | null;
+  officialNote?: string;
+  error?: string;
+}
+
 export async function resolvePlayUrlDetailed(
   track: Track,
   quality: Quality,
-): Promise<{ url: string; stalled: boolean; referer: string; size: number | null; actualQuality: string; cacheEpoch?: number }> {
+  { deferCache, ...options }: ResolveOptions & { deferCache?: boolean } = {},
+): Promise<DetailedPlayUrl> {
   // 提前返回的两条路径都直接带字面量返回；落到末尾 return 的路径上，
   // try / catch 两路都会先赋值（resolved.stalled / true），声明处无需初始化。
   let stalled: boolean;
@@ -723,45 +716,35 @@ export async function resolvePlayUrlDetailed(
   try {
     const cacheEpoch = await ipc.playUrlCacheEpoch();
     const policyToken = sourcePolicyRevision();
-    const resolved = await engineResolve(source, fromAppTrack(track), quality);
+    const resolved = await engineResolve(source, fromAppTrack(track), quality, options);
     if (policyToken !== sourcePolicyRevision()) throw new Error("音乐源设置已变化，请重试");
     if (isSourcePolicyError(resolved.error)) throw new Error(resolved.error);
     if (resolved.url.length > 0) {
-      // 命中线路与地址一起记（管理端「当前播放地址」要显示走的是哪条源）：
-      // 地址被引擎缓存复用，线路必须跟着地址走，不能只看最后一次取链
-      // officialNote = 官方前置线路的尝试结论（非空 = 官方没走成，落了第三方）
-      rememberPlayUrlLine(track, quality, resolved.line, resolved.officialNote);
-      // 回填时连 Referer 一起写进引擎缓存：缓存里的地址后续由播放/下载直接
-      // 取字节，没有头就等于把能播的地址变成 403（见 EngineResolved.referer）
-      await ipc.setResolvedPlayUrl(
-        track,
-        quality,
-        resolved.url,
-        resolved.referer,
-        resolved.size,
-        resolved.actualQuality,
-        cacheEpoch,
-      );
-      return {
-        url: resolved.url,
-        stalled: false,
-        referer: resolved.referer,
-        size: resolved.size,
-        actualQuality: resolved.actualQuality,
-        cacheEpoch,
-      };
+      if (!deferCache && (options.purpose ?? "play") === "play") {
+        await ipc.setResolvedPlayUrl(track, quality, resolved.url, resolved.referer, resolved.size,
+          resolved.actualQuality, cacheEpoch);
+        rememberPlayUrlLine(track, quality, resolved.line, resolved.officialNote);
+      }
+      const { url, referer, size, actualQuality, line, officialNote, resolvedQuality } = resolved;
+      return { url, stalled: false, referer, size, actualQuality, cacheEpoch,
+        ...(deferCache ? { line, officialNote, resolvedQuality } : {}) };
     }
     // 失败死因（逐线路 trace）也记下来：面板显示「上次取链死因」，
     // 否则「取不到地址」在 PC 上完全不可诊断（2026-09-24 kg 不换源即此类）
-    rememberPlayUrlMiss(track, quality, resolved.error);
-    maybeEmitPlayPackMissing(resolved.error, track);
+    if ((options.purpose ?? "play") === "play") {
+      rememberPlayUrlMiss(track, quality, resolved.error);
+      notifyMissingPlugin(resolved.error, track);
+    }
     stalled = resolved.stalled;
+    if (options.preferred?.strict) throw new Error(resolved.error || "指定线路当前不可用");
   } catch (e) {
     // 引擎层已尽力（多线路换源 + 跨源兜底）：本次播放失败
-    if (isSourcePolicyError(e)) throw e;
+    if (options.preferred?.strict || isSourcePolicyError(e)) throw e;
     const msg = e instanceof Error ? e.message : String(e);
-    rememberPlayUrlMiss(track, quality, msg);
-    maybeEmitPlayPackMissing(msg, track);
+    if ((options.purpose ?? "play") === "play") {
+      rememberPlayUrlMiss(track, quality, msg);
+      notifyMissingPlugin(msg, track);
+    }
     stalled = true;
   }
   return { url: "", stalled, referer: "", size: null, actualQuality: "" };
@@ -805,7 +788,7 @@ export async function getTrackCover(track: Track): Promise<string> {
 /**
  * 歌单分享链接 / 裸 ID 解析（2026-10-06，报告 §4 第 11 项）。
  *
- * 解析的权威实现已下沉到音源包（`qt-sources/src/actions/sheet-import.ts`，
+ * 解析的权威实现已下沉到音源插件（`qt-sources/src/actions/sheet-import.ts`，
  * 入口 `parseSheet`）——此前 PC 的 lib/playlist-link.ts 与安卓
  * services/music-api.ts 各写一份且已漂移（安卓缺 kg 原生 ID、缺显式 id 提取、
  * 缺 .html 还原）。本函数优先调包内入口，拿不到（老包 26 入口、引擎未就绪、
@@ -909,7 +892,7 @@ export async function getCharts(source: SourceId): Promise<Chart[]> {
 
 /**
  * 全源聚合榜单。**宿主 PC 端已不再使用**（排行榜页与发现页都改为按音源取，
- * 见 ChartsPage / DiscoverPage），保留是因为它是数据包对外契约的一部分
+ * 见 ChartsPage / DiscoverPage），保留是因为它是音源插件对外契约的一部分
  * （allCharts 入口，其它宿主/安卓端仍在用）。
  */
 export async function getAllCharts(): Promise<Chart[]> {
@@ -1018,7 +1001,7 @@ async function accountInvoke(entry: "accountDailySongs" | "accountFmNext", args:
       timer = setTimeout(() => { closed = true; reject(new AccountRecommendationError("ENGINE_UNAVAILABLE")); }, INVOKE_TIMEOUT_MS);
     });
     try {
-      if (engineSnapshot().phase !== "ready") await Promise.race([queryEngineMeta(), unavailable]);
+      if (engineSnapshot().phase !== "ready") await Promise.race([queryEnginePlugin(String(args.source)), unavailable]);
     } catch {
       throw new AccountRecommendationError("ENGINE_UNAVAILABLE");
     }
@@ -1046,7 +1029,10 @@ async function accountInvoke(entry: "accountDailySongs" | "accountFmNext", args:
     if (typeof answer.error === "string" && answer.error) {
       const safe = safeAccountRecommendationError(new Error(answer.error));
       if (safe.code === "UPSTREAM" && answer.error.startsWith("入口不存在:")) throw new AccountRecommendationError("UNSUPPORTED");
-      if (safe.code === "UPSTREAM" && answer.error.startsWith("未安装数据包，数据接口不可用")) throw new AccountRecommendationError("ENGINE_UNAVAILABLE");
+      if (safe.code === "UPSTREAM" &&
+        /^(?:平台插件未加载|请先安装对应的平台插件|当前平台未启用此数据功能|未安装数据包，数据接口不可用)/.test(answer.error)) {
+        throw new AccountRecommendationError("ENGINE_UNAVAILABLE");
+      }
       throw safe;
     }
     if (typeof answer.result !== "string") throw new AccountRecommendationError("MALFORMED_RESPONSE");
@@ -1154,9 +1140,9 @@ export async function accountFmNext(source: SourceId, accountId: string, cursor?
 // ---------- 注册表 ----------
 
 /**
- * 数据包声明的音源/音质清单（`__qtEntries.sourceRegistry`）。
+ * 音源插件声明的音源/音质清单（`__qtEntries.sourceRegistry`）。
  * 音源 id/名称/色值与音质档位的**唯一真源**在 qt-sources 的 registry.ts，
- * 宿主 UI 的选项列表一律从这里取。引擎未就绪 / 旧版数据包无该入口 /
+ * 宿主 UI 的选项列表一律从这里取。引擎未就绪 / 旧版音源插件无该入口 /
  * 返回结构不符 → null（调用方按空清单处理，本地音乐不受影响）。
  */
 export async function getSourceRegistry(): Promise<SourceRegistry | null> {
@@ -1177,7 +1163,7 @@ export async function getSourceRegistry(): Promise<SourceRegistry | null> {
           typeof (q as RegistryLike).id === "string" &&
           typeof (q as RegistryLike).name === "string",
       );
-      if (!srcOk || !qOk || sources.length === 0) return undefined;
+      if (!srcOk || !qOk) return undefined;
       return { sources: sources as SourceRegistry["sources"], qualities: qualities as SourceRegistry["qualities"],
         sourcePolicyVersion: typeof p.sourcePolicyVersion === "number" ? p.sourcePolicyVersion : undefined };
     });
@@ -1186,7 +1172,7 @@ export async function getSourceRegistry(): Promise<SourceRegistry | null> {
     if (registry !== null) registrySnapshot = registry;
     return registry;
   } catch {
-    // 引擎启动中 / 入口不存在（旧版数据包）：不算错误，交给上层重试
+    // 引擎启动中 / 入口不存在（旧版音源插件）：不算错误，交给上层重试
     return null;
   }
 }
@@ -1197,7 +1183,7 @@ interface RegistryLike {
   name: unknown;
 }
 
-/** 数据包 `allLatest` 应答：v8 起每条曲目自带 platform（交错合并已在包内完成） */
+/** 音源插件 `allLatest` 应答：v8 起每条曲目自带 platform（交错合并已在包内完成） */
 interface RawAllLatestPayload {
   list: (MusicInfo & { platform?: Source })[];
 }
@@ -1208,11 +1194,11 @@ interface RawAllLatestPayload {
  * 为什么必须住包内（2026-10-24 起，DESIGN §1.2）：最新流的合并节奏、单源超时、
  * 「哪些源支持翻页」都是音源层的知识；放在宿主就等于 PC / 安卓各写一份。以前的
  * 实现（逐源调 `latest` + 宿主交错）之所以存在，是因为包 `allLatest` 回的是裸
- * `MusicInfo`、多源混批后无法归属 `platform`（取链依赖它）。数据包 v8 起每条都
+ * `MusicInfo`、多源混批后无法归属 `platform`（取链依赖它）。音源插件 v8 起每条都
  * 带 `platform`，宿主只做「映射 + 截断」。
  *
- * 兼容：旧包缺 `allLatest` 入口或回执不带 `platform` 时抛 `packOutdated`，提示
- * 更新数据包；不再退回宿主逐源扇出。调用方（每日推荐的 latest 路）自己 catch
+ * 兼容：旧包缺 `allLatest` 入口或回执不带 `platform` 时抛 `missingCapability`，提示
+ * 更新音源插件；不再退回宿主逐源扇出。调用方（每日推荐的 latest 路）自己 catch
  * 降级，不让整单失败。
  */
 export async function getAllLatestSongs(limit: number, offset: number): Promise<Track[]> {
@@ -1225,7 +1211,7 @@ export async function getAllLatestSongs(limit: number, offset: number): Promise<
     );
   } catch (err) {
     if (!isMissingEntryError(err)) throw err;
-    throw packOutdated("allLatest", "数据包 2026.10.22.2（META_REVISION 8）");
+    throw missingCapability("allLatest");
   }
   const out: Track[] = [];
   for (const item of payload.list) {
@@ -1236,7 +1222,7 @@ export async function getAllLatestSongs(limit: number, offset: number): Promise<
   }
   // 旧包（REV 7）入口在、但条目不带 platform：不能猜源，否则取链会串平台
   if (out.length === 0 && payload.list.length > 0) {
-    throw packOutdated("allLatest（带 platform 的版本）", "数据包 2026.10.22.2（META_REVISION 8）");
+    throw missingCapability("allLatest（带 platform 的版本）");
   }
   return out;
 }
@@ -1259,9 +1245,9 @@ export async function getAllHotWords(sources?: readonly string[]): Promise<strin
   );
 }
 
-// ---------- 音源账号登录（v9 数据包：官方扫码 + 两面凭据注入） ----------
+// ---------- 音源账号登录（v9 音源插件：官方扫码 + 两面凭据注入） ----------
 
-/** 已登录账号的用户展示信息（数据包 authUser/authQrPoll 下发） */
+/** 已登录账号的用户展示信息（音源插件 authUser/authQrPoll 下发） */
 export interface SourceAuthUser {
   id: string;
   nickname: string;
@@ -1296,12 +1282,7 @@ export async function authDailyCheckIn(source: SourceId, cookie: string): Promis
   return authCall("authDailyCheckIn", () => sourceCall("authDailyCheckIn", { source, cookie }, (payload) => {
     if ((payload.status !== "claimed" && payload.status !== "unavailable") || typeof payload.message !== "string") return undefined;
     return { status: payload.status, message: payload.message };
-  }), (entry) => packOutdated(entry, t("sourcePack.metaRevision", { rev: 22 })));
-}
-
-/** v9 入口的缺包提示（与 searchMany/searchMerged 同口径） */
-function packOutdatedV9(entry: string): Error {
-  return packOutdated(entry, "数据包 2026.10.24.1（META_REVISION 9）");
+  }));
 }
 
 /** 包侧下发的 user 对象 → 展示模型（字段缺失按空值兜底；完全不是对象返回 null） */
@@ -1323,7 +1304,7 @@ function normalizeAuthUser(raw: unknown): SourceAuthUser | null {
 async function authCall<T>(
   entry: string,
   run: () => Promise<T>,
-  outdated: (missingEntry: string) => Error = packOutdatedV9,
+  outdated: (missingEntry: string) => Error = missingCapability,
 ): Promise<T> {
   try {
     return await run();
@@ -1333,16 +1314,11 @@ async function authCall<T>(
   }
 }
 
-/** v12 入口的缺包提示（getSourceQualities：生效音质档位清单判定收拢进包内） */
-function packOutdatedV12(entry: string): Error {
-  return packOutdated(entry, "数据包 2026.10.24.17（META_REVISION 12）");
-}
-
 /**
  * 某源当前生效的音质档位清单（v12）：登录态 → 官方清单的判定、会员档过滤、
- * 旧档名别名表全部由数据包决定（它持有播放面凭据与 officialQualities 自述），
+ * 旧档名别名表全部由音源插件决定（它持有播放面凭据与 officialQualities 自述），
  * 宿主只把账号会员档作为数据传入。官方清单未生效时 mode="platform"、
- * qualities 为空，调用方回落注册表普通子集。旧包缺入口 → 提示更新数据包。
+ * qualities 为空，调用方回落注册表普通子集。旧包缺入口 → 提示更新音源插件。
  */
 export async function fetchSourceQualityProfile(
   source: SourceId,
@@ -1380,7 +1356,7 @@ export async function fetchSourceQualityProfile(
     );
   } catch (err) {
     if (!isMissingEntryError(err)) throw err;
-    throw packOutdatedV12("getSourceQualities");
+    throw missingCapability("getSourceQualities");
   }
 }
 
@@ -1441,7 +1417,7 @@ export async function authQrCompleteVerification(
   await authCall("authQrCompleteVerification", () =>
     sourceCall("authQrCompleteVerification", { source, key }, (payload) =>
       payload.ok === true ? true : undefined,
-    ), (entry) => packOutdated(entry, t("sourcePack.metaRevision", { rev: 41 })),
+    ),
   );
 }
 
@@ -1518,11 +1494,6 @@ export interface SourceSmsChallenge {
   message: string;
 }
 
-/** v13 入口的缺包提示（authSendSms/authLoginByPhone/authLoginByPassword） */
-function packOutdatedV13(entry: string): Error {
-  return packOutdated(entry, "数据包 2026.10.24.19（META_REVISION 13）");
-}
-
 /** 发送短信验证码（登录动作直连官方端点，不经凭据包装器） */
 export async function authSendSms(
   source: SourceId,
@@ -1539,7 +1510,7 @@ export async function authSendSms(
     );
   } catch (err) {
     if (!isMissingEntryError(err)) throw err;
-    throw packOutdatedV13("authSendSms");
+    throw missingCapability("authSendSms");
   }
 }
 
@@ -1559,7 +1530,7 @@ export async function authLoginByPhone(
   const cookie = typeof result.credential?.cookie === "string" ? result.credential.cookie : "";
   const user = normalizeAuthUser(result.user);
   if (cookie.length === 0 || user === null) {
-    throw new Error("短信登录失败：数据包应答缺凭据");
+    throw new Error("短信登录失败：音源插件应答缺凭据");
   }
   return { cookie, user };
 }
@@ -1580,15 +1551,15 @@ export async function authLoginByPassword(
   const cookie = typeof result.credential?.cookie === "string" ? result.credential.cookie : "";
   const user = normalizeAuthUser(result.user);
   if (cookie.length === 0 || user === null) {
-    throw new Error("密码登录失败：数据包应答缺凭据");
+    throw new Error("密码登录失败：音源插件应答缺凭据");
   }
   return { cookie, user };
 }
 
 /**
- * 灌入/清除登录态（数据包引擎的内存工作副本）。持久真源在设置库
- * （lib/source-auth.ts），这里只是把「当前该不该用」投给数据包：
- * 引擎每次重装数据包后由 ensureSourceAuthInjected 重灌。
+ * 灌入/清除登录态（音源插件引擎的内存工作副本）。持久真源在设置库
+ * （lib/source-auth.ts），这里只是把「当前该不该用」投给音源插件：
+ * 引擎每次重装音源插件后由 ensureSourceAuthInjected 重灌。
  */
 export async function authSetCredential(
   scope: SourceAuthScope,
@@ -1627,11 +1598,6 @@ export interface SourceAccountPlaylist {
   owned: boolean;
 }
 
-/** v18 入口的缺包提示（accountPlaylists） */
-function packOutdatedV18(entry: string): Error {
-  return packOutdated(entry, "数据包 2026.10.26.3（META_REVISION 14）");
-}
-
 /** 拉取登录账户在平台侧的歌单清单（v18）。包侧应答 { list: [...] }：
  *  id/name 非空字符串的条目才收（形状不对/字段缺失的坏条目直接丢弃），
  *  顺序保持包侧下发顺序。未登录/包旧抛错由调用方决定展示。 */
@@ -1667,10 +1633,9 @@ export async function accountPlaylists(source: SourceId): Promise<SourceAccountP
           return out;
         },
       ),
-    packOutdatedV18,
+    missingCapability,
   );
 }
 
 // ---------- MV ----------
-// MV/视频接口已随双音源包架构移除（播放包不再产出 videoUrl，客户端全链路删除）。
 

@@ -6,7 +6,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/source-scripts", () => ({
-  searchAllBatches: vi.fn(async () => []),
+  searchSwitchCandidates: vi.fn(async () => []),
 }));
 
 import {
@@ -15,7 +15,7 @@ import {
   normalizeMatchText,
   scoreCandidate,
 } from "@/lib/source-switch";
-import { searchAllBatches } from "@/source-scripts";
+import { searchSwitchCandidates } from "@/source-scripts";
 import type { Track } from "@/types";
 
 function track(platform: string, title: string, singer: string, id = title): Track {
@@ -59,24 +59,24 @@ describe("换源：聚合搜索候选", () => {
 
   it("空关键词直接返回空数组，不打搜索", async () => {
     expect(await findSourceCandidates(track("kuwo", "", ""))).toEqual([]);
-    expect(searchAllBatches).not.toHaveBeenCalled();
+    expect(searchSwitchCandidates).not.toHaveBeenCalled();
   });
 
   it("同一首的并发查询只请求一次，优先相同版本和相近时长", async () => {
     const target = { ...WANT, duration: 221 };
-    vi.mocked(searchAllBatches).mockClear().mockResolvedValueOnce([{ source: "qq", tracks: [
+    vi.mocked(searchSwitchCandidates).mockClear().mockResolvedValueOnce([{ source: "qq", tracks: [
       { ...target, platform: "qq", id: "live", version: "Live" },
       { ...target, platform: "qq", id: "long", duration: 340 },
       { ...target, platform: "qq", id: "match", duration: 220 },
     ] }]);
     const [first, second] = await Promise.all([findSourceCandidates(target), findSourceCandidates(target)]);
-    expect(searchAllBatches).toHaveBeenCalledOnce();
+    expect(searchSwitchCandidates).toHaveBeenCalledOnce();
     expect(first[0].track.id).toBe("match");
     expect(second).toEqual(first);
   });
 
   it("同源剔除、跨源去重、0 分剔除、按分降序", async () => {
-    vi.mocked(searchAllBatches).mockResolvedValueOnce([
+    vi.mocked(searchSwitchCandidates).mockResolvedValueOnce([
       {
         source: "kugou",
         tracks: [
@@ -100,39 +100,39 @@ describe("换源：聚合搜索候选", () => {
     const many = Array.from({ length: 30 }, (_, i) =>
       track("kugou", `稻香${i}`, "周杰伦", `k${i}`),
     );
-    vi.mocked(searchAllBatches).mockResolvedValueOnce([{ source: "kugou", tracks: many }]);
+    vi.mocked(searchSwitchCandidates).mockResolvedValueOnce([{ source: "kugou", tracks: many }]);
     const res = await findSourceCandidates(WANT);
     expect(res).toHaveLength(20);
   });
 
   it("搜索失败时抛错由调用方展示", async () => {
-    vi.mocked(searchAllBatches).mockRejectedValueOnce(new Error("网络不可用"));
+    vi.mocked(searchSwitchCandidates).mockRejectedValueOnce(new Error("网络不可用"));
     await expect(findSourceCandidates(WANT)).rejects.toThrow("网络不可用");
   });
 
   it("同一首歌第二次取用缓存，不再打搜索", async () => {
-    vi.mocked(searchAllBatches).mockResolvedValue([
+    vi.mocked(searchSwitchCandidates).mockResolvedValue([
       { source: "kugou", tracks: [track("kugou", "稻香", "周杰伦", "k1")] },
     ]);
     const first = await findSourceCandidates(WANT);
-    const callsAfterFirst = vi.mocked(searchAllBatches).mock.calls.length;
+    const callsAfterFirst = vi.mocked(searchSwitchCandidates).mock.calls.length;
     const second = await findSourceCandidates(WANT);
     expect(second).toEqual(first);
-    expect(vi.mocked(searchAllBatches).mock.calls.length).toBe(callsAfterFirst);
+    expect(vi.mocked(searchSwitchCandidates).mock.calls.length).toBe(callsAfterFirst);
   });
 
   it("force 才真正重搜一次", async () => {
-    vi.mocked(searchAllBatches).mockResolvedValue([
+    vi.mocked(searchSwitchCandidates).mockResolvedValue([
       { source: "kugou", tracks: [track("kugou", "稻香", "周杰伦", "k1")] },
     ]);
     await findSourceCandidates(WANT);
-    const before = vi.mocked(searchAllBatches).mock.calls.length;
+    const before = vi.mocked(searchSwitchCandidates).mock.calls.length;
     await findSourceCandidates(WANT, { force: true });
-    expect(vi.mocked(searchAllBatches).mock.calls.length).toBe(before + 1);
+    expect(vi.mocked(searchSwitchCandidates).mock.calls.length).toBe(before + 1);
   });
 
   it("不同歌各存一份，互不串味", async () => {
-    vi.mocked(searchAllBatches)
+    vi.mocked(searchSwitchCandidates)
       .mockResolvedValueOnce([{ source: "kugou", tracks: [track("kugou", "稻香", "周杰伦", "k1")] }])
       .mockResolvedValueOnce([{ source: "migu", tracks: [track("migu", "晴天", "周杰伦", "m1")] }]);
     const a = await findSourceCandidates(WANT);

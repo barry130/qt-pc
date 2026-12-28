@@ -77,7 +77,7 @@ export async function previewPlaylistFollow(pid: string): Promise<FollowPreview>
   const [remote, local] = await Promise.all([getPlaylistDetail(record.source, record.sourceId), ipc.getPlaylistTracks(pid)]);
   assertSourcePolicyCurrent(policyRevision);
   if (ctx.epoch !== await ipc.likeSessionEpoch()) throw new Error("账号已变化，请重新检查");
-  if (!remote.name || remote.complete !== true) throw new Error("来源未返回完整歌单，本次未修改。请更新数据包或稍后重试");
+  if (!remote.name || remote.complete !== true) throw new Error("来源未返回完整歌单，本次未修改。请更新音源插件或稍后重试");
   const remoteTracks = [...new Map((remote.tracks ?? []).map(t => [keyOf(t), t])).values()];
   const delta = mergeFollow(record.baseline, remoteTracks.map(keyOf), local.map(keyOf), record.suppressed, record.protectedKeys);
   const additions = new Set(delta.add); const removals = new Set(delta.remove);

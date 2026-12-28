@@ -15,7 +15,7 @@ import { cn } from "@/lib/utils";
 export { ONBOARDING_KEY } from "@/lib/storageKeys";
 import { ONBOARDING_KEY } from "@/lib/storageKeys";
 
-/** 在线源卡片文案：清单（名称）来自数据包注册表，引导只补充统一的说明 */
+/** 在线源卡片文案：清单（名称）来自音源插件注册表，引导只补充统一的说明 */
 const ONLINE_SOURCE_DESC = "在线音乐源，可搜索、听歌单";
 
 /**
@@ -27,7 +27,7 @@ export function OnboardingPage(): React.JSX.Element {
   const navigate = useNavigate();
   const activeSourceId = useMusicSourceStore((s) => s.activeSourceId);
   const setActiveSource = useMusicSourceStore((s) => s.setActiveSource);
-  // 在线音源卡片来自数据包注册表（本地音乐固定第一张；引擎装载后自动出现）
+  // 在线音源卡片来自音源插件注册表（本地音乐固定第一张；引擎装载后自动出现）
   const onlineSources = useSourceRegistryStore((s) => s.sources);
   const ensureRegistry = useSourceRegistryStore((s) => s.ensure);
 
@@ -79,7 +79,7 @@ export function OnboardingPage(): React.JSX.Element {
             <h1 className="mt-4 text-lg font-semibold">欢迎使用轻听</h1>
             <p className="mt-2 text-sm leading-relaxed text-muted-foreground">
               一个安静的本地音乐播放器。先把电脑里的音乐收进曲库，
-              也能按需安装音源包扩展在线试听；不登录也可以使用。
+              也能按需安装音源插件扩展在线试听；不登录也可以使用。
             </p>
           </section>
         )}
@@ -130,7 +130,7 @@ export function OnboardingPage(): React.JSX.Element {
               })}
             </div>
             <p className="mt-3 text-center text-2xs leading-relaxed text-muted-foreground">
-              在线音源需在「设置 → 音源包」安装音源包后可用，可以先选本地音乐，之后再装。
+              在线音源需在「设置 → 插件中心」安装音源插件后可用，可以先选本地音乐，之后再装。
             </p>
           </section>
         )}
@@ -159,7 +159,7 @@ export function OnboardingPage(): React.JSX.Element {
           </section>
         )}
 
-        {step === 2 && mode !== "local" && <p className="mt-4 text-center text-sm text-muted-foreground">{mode === "later" ? "以后可在设置里安装音源包，或在本地曲库添加文件夹。" : onlineSources.length ? "已选择在线音源，可以开始搜索音乐。" : "开始使用后将打开音源包设置，安装数据包用于搜索，播放包用于试听。"}</p>}
+        {step === 2 && mode !== "local" && <p className="mt-4 text-center text-sm text-muted-foreground">{mode === "later" ? "以后可在设置里安装音源插件，或在本地曲库添加文件夹。" : onlineSources.length ? "已选择在线音源，可以开始搜索音乐。" : "接下来将打开插件中心，选择想用的音乐平台即可搜索和试听。"}</p>}
         <div className="mt-8 flex items-center justify-between">
           <Button
             variant="ghost"

@@ -74,8 +74,7 @@ vi.mock("@/services/ipc", () => ({
     ipcState.store.set(key, value);
     return Promise.resolve();
   },
-  SOURCE_META_CHANGED_EVENT: "source-meta-changed",
-  SOURCE_PACK_CHANGED_EVENT: "source-pack-changed",
+  SOURCE_PLUGINS_CHANGED_EVENT: "source-plugins-changed",
   LOCAL_PLATFORM: "local",
   listMyPlaylists: () => Promise.resolve(ipcState.mine),
   isPlaylistFavorited: (platform: string, id: string) => {
@@ -282,7 +281,7 @@ describe("accountSyncPreview（平台侧全量清单 + 本地收藏态）", () =
     expect((err as Error).message).toBe(PACK_OUTDATED_MSG);
   });
 
-  it("已登录但「数据请求使用登录态」关着 → 抛可识别错误、不调数据包", async () => {
+  it("已登录但「数据请求使用登录态」关着 → 抛可识别错误、不调音源插件", async () => {
     seedAccount();
     seedToggles("bili", false);
     scriptsState.error = "未登录";
@@ -921,13 +920,13 @@ describe("SourceAccountsPage：注册表外的残留账号", () => {
     );
   }
 
-  it("补一张残留卡：名字是原始 id + 标「音源包已卸载」，登录入口消失但保留退出", async () => {
+  it("补一张残留卡：名字是原始 id + 标「音源插件已卸载」，登录入口消失但保留退出", async () => {
     seedOrphanAccount();
     render(<SourceAccountsPage />);
 
     // 注册表只有 bili，netease 只能靠残留卡出现（名字就是原始 id）
     expect(await screen.findByText("netease")).toBeTruthy();
-    expect(screen.getByText("音源包已卸载")).toBeTruthy();
+    expect(screen.getByText("音源插件已卸载")).toBeTruthy();
     // 残留卡只给展示与退出（包都没了，登录入口一条都不给）
     expect(screen.getByText("退出")).toBeTruthy();
     // 唯一的登录入口属于注册表里的 bili 卡，残留卡不出登录按钮
@@ -941,8 +940,8 @@ describe("SourceAccountsPage：注册表外的残留账号", () => {
       render(<SourceAccountsPage />);
 
       expect(await screen.findByText("netease")).toBeTruthy();
-      expect(screen.getByText("音源包未就绪")).toBeTruthy();
-      expect(screen.queryByText("音源包已卸载")).toBeNull();
+      expect(screen.getByText("音源插件未就绪")).toBeTruthy();
+      expect(screen.queryByText("音源插件已卸载")).toBeNull();
     } finally {
       registryState.snapshot.ready = true;
     }
