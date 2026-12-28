@@ -211,6 +211,17 @@
           if (entry === "sourcePolicyStatus" && args?.refresh === true) await refresh(false);
           await pending;
           if (kind === "status") return reply(status);
+          if (entry === "validatePluginRoute") {
+            QuietMusicHost.validateRoute(args.route, args.manifest);
+            return reply({ result: JSON.stringify({ ok: true }) });
+          }
+          if (entry === "validatePluginManifest") {
+            QuietMusicHost.validateManifest(args.manifest);
+            return reply({ result: JSON.stringify({ ok: true }) });
+          }
+          if (entry === "defaultPluginRoutes") {
+            return reply({ result: JSON.stringify({ fallback: QuietMusicHost.defaultRoutes(args.platform) }) });
+          }
           if (!runtime) throw new Error(status.detail || "插件引擎尚未就绪");
           if (entry === "sourcePolicyStatus") {
             return reply({ result: JSON.stringify({ metaSupported: true, playSupported: true, message: "" }) });

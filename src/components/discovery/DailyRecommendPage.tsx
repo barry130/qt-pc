@@ -3,7 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { useT } from "@/lib/i18n";
 import { useNavigate } from "@tanstack/react-router";
 import { listen } from "@tauri-apps/api/event";
-import { SOURCE_META_CHANGED_EVENT, SOURCE_PACK_CHANGED_EVENT } from "@/services/ipc";
+import { SOURCE_PLUGINS_CHANGED_EVENT } from "@/services/ipc";
 import { onAccountRecommendationContextChange } from "@/lib/account-recommendation";
 import { safeAccountRecommendationError } from "@/lib/account-recommendation-error";
 import { RefreshCw, SlidersHorizontal } from "lucide-react";
@@ -166,18 +166,14 @@ export function DailyRecommendPage(): React.JSX.Element {
     });
     let disposed = false;
     const unlisteners: Array<() => void> = [];
-    const onPackChanged = (event: { payload: unknown }): void => {
-      const payload = event.payload;
-      if (payload !== null && typeof payload === "object" && "kind" in payload && payload.kind === "play") return;
+    const onPluginChanged = (): void => {
       if (useRecommendationSourceStore.getState().daily.origin !== "account") return;
       initialEngineNoticeRef.current = true;
       refresh();
     };
-    for (const event of [SOURCE_META_CHANGED_EVENT, SOURCE_PACK_CHANGED_EVENT]) {
-      void listen(event, onPackChanged).then((unlisten) => {
-        if (disposed) unlisten(); else unlisteners.push(unlisten);
-      }).catch(() => undefined);
-    }
+    void listen(SOURCE_PLUGINS_CHANGED_EVENT, onPluginChanged).then((unlisten) => {
+      if (disposed) unlisten(); else unlisteners.push(unlisten);
+    }).catch(() => undefined);
     return () => {
       disposed = true;
       stopSelection();

@@ -14,8 +14,7 @@ import {
 import { onEnginePhaseChange } from "@/source-engine/client";
 import { useMusicSourceStore } from "@/stores/musicSource";
 import {
-  SOURCE_META_CHANGED_EVENT,
-  SOURCE_PACK_CHANGED_EVENT,
+  SOURCE_PLUGINS_CHANGED_EVENT,
 } from "@/services/ipc";
 import { SOURCE_PLAY_LOGIN_CHANGED_EVENT, sourceVipTierOf } from "@/lib/source-auth";
 import {
@@ -130,41 +129,24 @@ function bindPolicyListener(): void {
   registerCleanup(() => window.removeEventListener(SOURCE_POLICY_CHANGED_EVENT, onPolicyChanged));
 }
 
-/** 播放包安装/切换/卸载会热切换引擎页：若注册表还没取到（首次 ensure 时
- *  引擎未就绪），换页完成后补取。模块内只绑一次。 */
-let packListenerBound = false;
-function bindPackListener(): void {
-  if (packListenerBound) return;
-  packListenerBound = true;
-  void listen(SOURCE_PACK_CHANGED_EVENT, () => {
-    if (useSourceRegistryStore.getState().ready) return;
-    const retry = (): void => {
-      void useSourceRegistryStore.getState().ensure();
+let pluginListenerBound = false;
+function bindPluginListener(): void {
+  if (pluginListenerBound) return;
+  pluginListenerBound = true;
+  const reload = (): void => {
+    const fetch = () => {
+      if (!disposed) void useSourceRegistryStore.getState().refresh();
     };
-    scheduleRetry(retry, 800);
-    scheduleRetry(retry, 2500);
-  }).then(registerCleanup).catch(() => {
-    packListenerBound = false;
-  });
-}
-
-/** 数据包安装/启用/卸载/回滚会热装载引擎的 meta 槽：注册表由数据包声明，
- *  新包可能整个换掉内容（新源上线、功能面翻转），所以**不看 ready、一律强制
- *  refresh**。引擎页接到同一广播后要 fetch+import 新包才换 entries，立即取
- *  会撞到旧注册表——与播放包监听同款的延迟重试兜住这个装载窗口。模块内只绑一次。 */
-let metaListenerBound = false;
-function bindMetaListener(): void {
-  if (metaListenerBound) return;
-  metaListenerBound = true;
-  void listen(SOURCE_META_CHANGED_EVENT, () => {
-    const retry = (): void => {
-      void useSourceRegistryStore.getState().refresh();
-    };
-    scheduleRetry(retry, 800);
-    scheduleRetry(retry, 2500);
-  }).then(registerCleanup).catch(() => {
-    metaListenerBound = false;
-  });
+    if (inflight) void inflight.then(fetch, fetch);
+    else fetch();
+  };
+  void listen<{ phase: string }>("source-engine-status", event => {
+    if (event.payload?.phase === "ready") reload();
+  }).then(registerCleanup).catch(() => undefined);
+  void listen(SOURCE_PLUGINS_CHANGED_EVENT, () => {
+    // Retry if the ready event was emitted before registration.
+    scheduleRetry(reload, 1200);
+  }).then(registerCleanup).catch(() => { pluginListenerBound = false; });
 }
 
 /** 引擎 error→ready 自愈（后台重探恢复）不广播 source-pack-changed——直接
@@ -183,8 +165,7 @@ function bindPhaseHook(): void {
 
 async function load(set: (partial: Partial<SourceRegistryStore>) => void): Promise<void> {
   if (disposed) return;
-  bindPackListener();
-  bindMetaListener();
+  bindPluginListener();
   bindPhaseHook();
   bindProfileListeners();
   bindPolicyListener();
@@ -210,8 +191,7 @@ async function load(set: (partial: Partial<SourceRegistryStore>) => void): Promi
       });
       return;
     }
-    // 内容有实际变化才递增世代：source-meta-changed 的两次延迟重试
-    // （800/2500ms）会各跑一次 refresh，包内容没变就不让常驻页白刷一轮。
+    // Keep warm pages mounted when either acknowledgement returns the same catalog.
     const changed =
       !before.ready ||
       JSON.stringify(before.catalog) !== JSON.stringify(registry.sources) ||

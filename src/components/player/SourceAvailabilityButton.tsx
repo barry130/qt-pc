@@ -3,7 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { sourceAvailability } from "@/source-scripts";
 import { sourcePlayQualityOf, SOURCE_QUALITIES_CHANGED_EVENT } from "@/lib/source-quality";
 import { SOURCE_PLAY_LOGIN_CHANGED_EVENT } from "@/lib/source-auth";
-import { SOURCE_META_CHANGED_EVENT, SOURCE_PACK_CHANGED_EVENT } from "@/services/ipc";
+import { SOURCE_PLUGINS_CHANGED_EVENT } from "@/services/ipc";
 import { useSourceLabelFn } from "@/stores/sourceRegistry";
 import type { SourceAvailability } from "@/source-scripts/qt-contract/contract";
 import type { Track } from "@/types";
@@ -31,12 +31,12 @@ export function SourceAvailabilityButton({ track }: { track: Track }): React.JSX
     }).catch(() => undefined);
     window.addEventListener(SOURCE_PLAY_LOGIN_CHANGED_EVENT, reset);
     window.addEventListener(SOURCE_QUALITIES_CHANGED_EVENT, reset);
-    const listeners = [SOURCE_META_CHANGED_EVENT, SOURCE_PACK_CHANGED_EVENT].map(event => listen(event, reset).catch(() => () => undefined));
+    const listener = listen(SOURCE_PLUGINS_CHANGED_EVENT, reset);
     return () => {
       requestGeneration.current++;
       window.removeEventListener(SOURCE_PLAY_LOGIN_CHANGED_EVENT, reset);
       window.removeEventListener(SOURCE_QUALITIES_CHANGED_EVENT, reset);
-      for (const listener of listeners) void listener.then(unlisten => unlisten()).catch(() => undefined);
+      void listener.then(unlisten => unlisten()).catch(() => undefined);
     };
   }, [key]);
   useEffect(() => {

@@ -27,9 +27,8 @@ import { useExternalOpen } from "@/hooks/useExternalOpen";
 import { useUpdateCheck } from "@/hooks/useUpdateCheck";
 import { useSourceUpdateCheck } from "@/hooks/useSourceUpdateCheck";
 import { useSourceAuthKeepalive } from "@/hooks/useSourceAuthKeepalive";
-import { PlayPackPrompt } from "@/components/PlayPackPrompt";
+import { PluginGuide, MissingPluginPrompt } from "@/components/PluginGuide";
 import { SourceUpdatePrompt } from "@/components/SourceUpdatePrompt";
-import { MetaPackGuide } from "@/components/MetaPackGuide";
 import { useAppearanceStore } from "@/stores/appearance";
 import { toastError } from "@/stores/toast";
 import { usePlayerStore } from "@/stores/player";
@@ -450,11 +449,11 @@ export function AppShell(): React.JSX.Element {
         <UpdateDialog />
         <QtNoticeDialog />
         {/* 在线取链缺播放包时的可操作提示（跳设置页安装） */}
-        <PlayPackPrompt />
+        <MissingPluginPrompt />
         {/* 音源包更新提示（发现可用更新时逐条确认，数据包优先） */}
         <SourceUpdatePrompt />
         {/* 未装数据包时的首页全屏引导（只指路设置页，不带下载动作） */}
-        <MetaPackGuide />
+        <PluginGuide />
       </ErrorBoundary>
 
       {/* 拖拽入窗提示：从系统里把音频/文件夹拖到窗口上，松手即开始播放（见 useExternalOpen）。

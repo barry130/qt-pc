@@ -31,7 +31,7 @@ import {
   type SourceAuthUser,
 } from "@/source-scripts";
 import { onEnginePhaseChange } from "@/source-engine/client";
-import { SOURCE_META_CHANGED_EVENT, SOURCE_PACK_CHANGED_EVENT } from "@/services/ipc";
+import { SOURCE_PLUGINS_CHANGED_EVENT } from "@/services/ipc";
 import { sourceEnabled, sourcePolicyRevision, waitSourcePolicy } from "@/lib/source-policy";
 import { isSourceAuthExpiredError } from "@/lib/source-auth-error";
 
@@ -613,19 +613,14 @@ async function reconcileSourceAuth(source: string): Promise<void> {
   }
 }
 
-/** 全量重灌（引擎（重）装数据包后的对账动作）。静默失败：注入失败不该打断
- * 启动/换包流程，下一次触发时机（引擎转 ready / 换包事件）会再试。 */
+/** Replay each platform independently, including after a plugin reload. */
 export async function ensureSourceAuthInjected(): Promise<void> {
   bindInjectionHooks();
   try {
     const accounts = await readSourceAuthAccounts();
     for (const source of Object.keys(accounts)) {
-      await applySourceAuthForSource(source);
+      await applySourceAuthForSource(source).catch(() => undefined);
     }
-    // 凭据（重）灌入后广播登录态变化：注册表据此重查包侧 getSourceQualities
-    // 判定官方清单。不广播的话，导入新数据包/引擎重建后 profile 会停留在
-    // 重灌前那次「无凭据 → platform」的结果上（2026-10-25 QQ 下拉不切官方档
-    // 的根因）。
     emitPlayLoginChanged();
   } catch {
     // 引擎未就绪等：交给 phase/事件钩子的下一次重放
@@ -646,13 +641,11 @@ function bindInjectionHooks(): void {
     }
     void ensureSourceAuthInjected();
   });
-  for (const event of [SOURCE_META_CHANGED_EVENT, SOURCE_PACK_CHANGED_EVENT]) {
-    void listen(event, () => {
-      resetMetaInjectionEpoch();
-      // 与注册表刷新同款延迟重试：引擎页接到广播后要 fetch+import 新包，
-      // 立即注入会打到旧实例（或装载中）上
-      window.setTimeout(() => void ensureSourceAuthInjected(), 800);
-      window.setTimeout(() => void ensureSourceAuthInjected(), 2500);
-    }).catch(() => undefined);
-  }
+  void listen(SOURCE_PLUGINS_CHANGED_EVENT, resetMetaInjectionEpoch).catch(() => undefined);
+  // A policy change can recreate a platform instance without a phase transition.
+  void listen<{ phase: string }>("source-engine-status", event => {
+    if (event.payload?.phase !== "ready") return;
+    resetMetaInjectionEpoch();
+    void ensureSourceAuthInjected();
+  }).catch(() => undefined);
 }
