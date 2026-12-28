@@ -7,7 +7,7 @@ import { PlaybackSection } from "@/components/settings/sections/PlaybackSection"
 import { PlayerBarSection } from "@/components/settings/sections/PlayerBarSection";
 import { SoundSection } from "@/components/settings/sections/SoundSection";
 import { GeneralSection } from "@/components/settings/sections/GeneralSection";
-import { SourcePackageSection } from "@/components/settings/sections/SourcePackageSection";
+import { PluginCenter } from "@/components/settings/sections/PluginCenter";
 import { AboutSection } from "@/components/settings/sections/AboutSection";
 import { ShortcutSection } from "@/components/settings/sections/ShortcutSection";
 import { DownloadSection } from "@/components/settings/sections/DownloadSection";
@@ -159,7 +159,7 @@ export function SettingsPage(props: { section: string; focus?: string; locationK
       ) : props.section === "dislike" ? (
         <DislikeSection />
       ) : props.section === "source-package" ? (
-        <SourcePackageSection />
+        <PluginCenter />
       ) : props.section === "shortcut" ? (
         <ShortcutSection />
       ) : props.section === "about" ? (

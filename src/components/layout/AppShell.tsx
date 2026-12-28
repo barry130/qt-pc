@@ -27,9 +27,8 @@ import { useExternalOpen } from "@/hooks/useExternalOpen";
 import { useUpdateCheck } from "@/hooks/useUpdateCheck";
 import { useSourceUpdateCheck } from "@/hooks/useSourceUpdateCheck";
 import { useSourceAuthKeepalive } from "@/hooks/useSourceAuthKeepalive";
-import { PlayPackPrompt } from "@/components/PlayPackPrompt";
+import { PluginGuide, MissingPluginPrompt } from "@/components/PluginGuide";
 import { SourceUpdatePrompt } from "@/components/SourceUpdatePrompt";
-import { MetaPackGuide } from "@/components/MetaPackGuide";
 import { useAppearanceStore } from "@/stores/appearance";
 import { toastError } from "@/stores/toast";
 import { usePlayerStore } from "@/stores/player";
@@ -113,18 +112,18 @@ export function AppShell(): React.JSX.Element {
       .catch(() => undefined);
   }, []);
   useUpdateCheck();
-  // 播放音源包启动静默检查（只更新已装的官方包；未安装时不打扰）
+  // 播放音源插件启动静默检查（只更新已装的官方包；未安装时不打扰）
   useSourceUpdateCheck();
   // 音源账号后台保活：启动 20s 后首检 + 每 6h 校验/轮换已登录凭据（静默）
   useSourceAuthKeepalive();
-  // 音源/音质注册表：数据包声明的清单是所有音源选项的唯一来源，启动拉一次
+  // 音源/音质注册表：音源插件声明的清单是所有音源选项的唯一来源，启动拉一次
   // （幂等；引擎未就绪时保持未加载，后续 ensure/refresh 会再试）
   const ensureRegistry = useSourceRegistryStore((s) => s.ensure);
   useEffect(() => {
     void ensureRegistry();
   }, [ensureRegistry]);
 
-  // 音源账号登录态注入：数据包引擎（重）装载后要把已存凭据重灌给引擎内存副本
+  // 音源账号登录态注入：音源插件引擎（重）装载后要把已存凭据重灌给引擎内存副本
   // （引擎每次热切换/换包都从零开始）；引擎未就绪时静默，phase 转 ready 会重放
   useEffect(() => {
     void ensureSourceAuthInjected();
@@ -449,12 +448,12 @@ export function AppShell(): React.JSX.Element {
         {/* 更新弹窗（启动自动检查发现新版本时弹出，§15.3） */}
         <UpdateDialog />
         <QtNoticeDialog />
-        {/* 在线取链缺播放包时的可操作提示（跳设置页安装） */}
-        <PlayPackPrompt />
-        {/* 音源包更新提示（发现可用更新时逐条确认，数据包优先） */}
+        {/* 在线取链缺音源插件时的可操作提示（跳设置页安装） */}
+        <MissingPluginPrompt />
+        {/* 音源插件更新提示（按平台确认） */}
         <SourceUpdatePrompt />
-        {/* 未装数据包时的首页全屏引导（只指路设置页，不带下载动作） */}
-        <MetaPackGuide />
+        {/* 未装音源插件时的首页全屏引导（只指路设置页，不带下载动作） */}
+        <PluginGuide />
       </ErrorBoundary>
 
       {/* 拖拽入窗提示：从系统里把音频/文件夹拖到窗口上，松手即开始播放（见 useExternalOpen）。

@@ -4,14 +4,14 @@ import { createContext, Script } from "node:vm";
 import { describe, expect, it, vi } from "vitest";
 
 const html = readFileSync(new URL("../src-tauri/src/source_engine_page.html", import.meta.url), "utf8");
-const pageModule = html.match(/<script\s+type="module">([\s\S]*?)<\/script>/)?.[1];
+const pageModule = html.match(/<script\s+type="module">([\s\S]*?)<\/script>/)?.[1] ?? "";
 if (!pageModule) throw new Error("source-engine page module missing");
 
 /** Execute the real page, not a copy of its private guard. Both IPC and fetch are fake boundaries. */
 async function openEngine(href = "http://tauri.localhost/source-engine/index.html", rtcLockedByNative = false) {
   const nativeFetch = vi.fn(async (_input: unknown, _init?: RequestInit) => new Response("", { status: 200 }));
   const invoke = vi.fn(async (command: string) => command === "source_state"
-    ? { packs: [], activeMetaId: null, activePackId: null }
+    ? { schema: 4, revision: 1, platform: 1103, plugins: [], routes: {} }
     : null);
   const networkConstructors = Object.fromEntries([
     "XMLHttpRequest", "WebSocket", "EventSource", "Worker", "SharedWorker",
@@ -34,7 +34,8 @@ async function openEngine(href = "http://tauri.localhost/source-engine/index.htm
       "RTCDataChannel", "RTCIceGatherer", "RTCIceTransport", "RTCDtlsTransport", "WebTransport",
     ]) Object.defineProperty(context, name, { value: undefined, writable: false, configurable: false });
   }
-  await new Script(`(async () => { ${pageModule} })()`, { filename: "source_engine_page.html" })
+  const host = readFileSync(new URL("../src-tauri/src/plugin_host.js", import.meta.url), "utf8");
+  await new Script(`(async () => { ${pageModule.replace("/*__PLUGIN_HOST__*/", () => host)} })()`, { filename: "source_engine_page.html" })
     .runInContext(context, { timeout: 1_000 });
   expect(invoke).toHaveBeenCalledWith("source_state");
   expect(nativeFetch).not.toHaveBeenCalled();
@@ -112,7 +113,7 @@ describe("source-engine real-page network boundary", () => {
   it("keeps IPC/local loading when native DocumentStart already froze RTC APIs", async () => {
     const page = await openEngine(undefined, true);
     await page.fetch("ipc://localhost/test", { method: "POST", body: "IPC_CANARY" });
-    await page.fetch("/script/fake/meta-bundle.js");
+    await page.fetch("/engine/runtime.js");
     expect(page.nativeFetch).toHaveBeenCalledTimes(2);
     for (const constructor of Object.values(page.networkConstructors)) expect(constructor).not.toHaveBeenCalled();
   });
@@ -140,7 +141,7 @@ describe("source-engine real-page network boundary", () => {
   it.each([
     "http://ipc.localhost/test", "http://ipc.localhost:80/test",
     "https://ipc.localhost/test", "https://ipc.localhost:443/test", "ipc://localhost/test",
-    "/script/fake/meta-bundle.js", "./meta-bundle.js", "http://tauri.localhost/script/fake/chain.json",
+    "/engine/runtime.js", "./runtime.js", "http://tauri.localhost/engine/runtime.json",
   ])("keeps genuine IPC and same-origin endpoint %s", async (url) => {
     const page = await openEngine();
     await page.fetch(url, { method: "POST", body: "IPC_CANARY" });
@@ -175,10 +176,10 @@ describe("source-engine real-page network boundary", () => {
 
   it("does not equate two opaque custom-scheme origins ('null')", async () => {
     const page = await openEngine("qtres://localhost/source-engine/index.html");
-    await page.fetch("/script/fake/chain.json");
-    await page.fetch("qtres://localhost/script/fake/chain.json");
-    await expect(page.fetch("qtres://audit.invalid/script/fake/chain.json")).rejects.toThrow();
-    await expect(page.fetch("other://localhost/script/fake/chain.json")).rejects.toThrow();
+    await page.fetch("/engine/runtime.json");
+    await page.fetch("qtres://localhost/engine/runtime.json");
+    await expect(page.fetch("qtres://audit.invalid/engine/runtime.json")).rejects.toThrow();
+    await expect(page.fetch("other://localhost/engine/runtime.json")).rejects.toThrow();
     expect(page.nativeFetch).toHaveBeenCalledTimes(2);
   });
 });

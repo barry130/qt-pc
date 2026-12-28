@@ -19,9 +19,9 @@ export const messages = defineFragment({
     "settings.about.updateCheckFailed": "检查失败：{error}",
     // 数据目录（§8.2 便携模式）
     "settings.about.dataDir": "数据目录",
-    "settings.about.dataDirHint": "曲库、音源包、缓存与日志的本地落点",
+    "settings.about.dataDirHint": "曲库、音源插件、缓存与日志的本地落点",
     "settings.about.dataDirHintPortable":
-      "便携模式：曲库、音源包、缓存与日志都在程序旁边，整个文件夹拷到新机器即可继续用",
+      "便携模式：曲库、音源插件、缓存与日志都在程序旁边，整个文件夹拷到新机器即可继续用",
     "settings.about.portable": "便携",
     // 凭据安全状态（S03：安全仓库不可用时只在内存里）
     "settings.about.sessionMemoryOnly": "登录状态未持久化",
@@ -64,9 +64,9 @@ export const messages = defineFragment({
     "settings.about.updateFound": "New version {version}{size} found — you'll be asked to confirm",
     "settings.about.updateCheckFailed": "Update check failed: {error}",
     "settings.about.dataDir": "Data folder",
-    "settings.about.dataDirHint": "Where the library, source packs, cache and logs are stored",
+    "settings.about.dataDirHint": "Where the library, source plugins, cache and logs are stored",
     "settings.about.dataDirHintPortable":
-      "Portable mode: library, source packs, cache and logs live next to the app — copy the whole folder to another machine and carry on",
+      "Portable mode: library, source plugins, cache and logs live next to the app — copy the whole folder to another machine and carry on",
     "settings.about.portable": "Portable",
     "settings.about.sessionMemoryOnly": "Sign-in not saved",
     "settings.about.sessionMemoryOnlyBadge": "This session only",

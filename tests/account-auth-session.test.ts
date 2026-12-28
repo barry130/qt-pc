@@ -27,8 +27,7 @@ vi.mock("@tauri-apps/api/core", () => ({
     if (command === "set_setting") { boundary.settings.set(String(args.key), String(args.value)); return; }
     if (command === "clear_play_url_cache") return 0;
     if (command === "source_state") return {
-      activeMetaId: boundary.meta.id,
-      packs: [{ id: boundary.meta.id, kind: "meta", versionCode: boundary.meta.code }],
+      revision: Number(boundary.meta.revision), plugins: [{ enabled: true, manifest: { id: boundary.meta.id, platform: "wyy", versionCode: boundary.meta.code } }],
     };
     throw new Error(`Unexpected native command in owned fixture: ${command}`);
   },
@@ -134,7 +133,7 @@ beforeEach(async () => {
   boundary.request = async ({ requestId, kind, entry, args }) => {
     try {
       if (kind === "status") {
-        dispatch("source-engine-response", { requestId, phase: boundary.phase, code: 1, meta: boundary.meta, pack: null });
+        dispatch("source-engine-response", { requestId, phase: boundary.phase, revision: Number(boundary.meta.revision), plugins: [{ id: boundary.meta.id, platform: "wyy", code: boundary.meta.code }] });
         return;
       }
       if (kind !== "invoke" || !entry || !entries[entry]) throw new Error(`Unexpected owned source entry: ${entry}`);
@@ -172,7 +171,7 @@ describe(`account metadata session sharing through ${integrationEntry ? "real re
   it("the first successful save observes a metadata reset before any recommendation context is prepared", async () => {
     // beforeEach used the public save API, but no preparation or ensure API yet.
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    dispatch("source-meta-changed", {});
+    dispatch("source-plugins-changed", {});
     boundary.meta = { id: "owned-meta", code: 2, revision: "18" };
     entries.clearAuth({ scope: "meta" });
     const context = await recommendations.getAccountRecommendationContext("daily");
@@ -285,12 +284,12 @@ describe(`account metadata session sharing through ${integrationEntry ? "real re
     const old = await recommendations.getAccountRecommendationContext("daily");
     const engine = await import("@/source-engine/client");
     boundary.phase = "error";
-    await engine.queryEngineMeta();
+    await engine.queryEnginePlugin("wyy");
     entries.clearAuth({ scope: "meta" });
     expect(recommendations.accountRecommendationContextIsCurrent(old)).toBe(false);
     const gate = holdMetaAck();
     boundary.phase = "ready";
-    await engine.queryEngineMeta();
+    await engine.queryEnginePlugin("wyy");
     let prepared = false;
     const preparing = auth.prepareSourceMetaAuth("wyy").then(snapshot => { prepared = true; return snapshot; });
     try {
@@ -310,7 +309,7 @@ describe(`account metadata session sharing through ${integrationEntry ? "real re
     await recommendations.getAccountRecommendationContext("daily");
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const gate = holdMetaAck();
-    dispatch("source-pack-changed", {});
+    dispatch("source-plugins-changed", {});
     entries.clearAuth({ scope: "meta" });
     let prepared = false;
     const preparing = recommendations.getAccountRecommendationContext("daily").then(context => { prepared = true; return context; });
@@ -332,7 +331,7 @@ describe(`account metadata session sharing through ${integrationEntry ? "real re
     const oldAck = holdMetaAck();
     const old = auth.prepareSourceMetaAuth("wyy").then(snapshot => ({ snapshot }), error => ({ error }));
     await requireNewAck(oldAck, old);
-    dispatch("source-meta-changed", {});
+    dispatch("source-plugins-changed", {});
     const newAck = holdMetaAck();
     oldAck.release();
     try {
@@ -353,7 +352,7 @@ describe(`account metadata session sharing through ${integrationEntry ? "real re
   it("a freshly loaded metadata slot is authenticated before use and delayed retries preserve its pending FM", async () => {
     const old = await recommendations.getAccountRecommendationContext("daily");
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    dispatch("source-meta-changed", {});
+    dispatch("source-plugins-changed", {});
     // Native now selects a fresh slot; its public auth entries start empty.
     boundary.meta = { id: "owned-meta", code: 2, revision: "18" };
     entries.clearAuth({ scope: "meta" });

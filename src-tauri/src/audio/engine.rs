@@ -23,7 +23,7 @@ use rodio::{Player, Source};
 use crate::db::store::{self, PlayState};
 use crate::db::Database;
 use crate::provider::types::{self, Track};
-use crate::provider::url_cache::PlayUrlCache;
+use crate::provider::url_cache::{PlayPurpose, PlayUrlCache};
 use cpal::traits::{DeviceTrait, HostTrait};
 use serde::{Deserialize, Serialize};
 use tauri::Emitter;
@@ -5729,7 +5729,9 @@ fn schedule_recovery_probe(inner: &EngineInner) {
         for attempt in 1..=RECOVERY_PROBE_LIMIT {
             tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
             // 探测：真取一次链。成功说明网络与音源都回来了。
-            let probe = crate::resolve_play_url_script(&app, &cache, &track, quality.clone()).await;
+            let probe = crate::resolve_play_url_script(
+                &app, &cache, &track, quality.clone(), PlayPurpose::Play,
+            ).await;
             if probe.is_ok() {
                 let _ = tx.send(AudioCmd::Recovered { load_generation: 0 });
                 log::debug!("[queue] 第{attempt}次恢复探测成功，重开自动切歌");
@@ -6063,6 +6065,22 @@ fn spawn_load_job(job: LoadJob) {
 }
 
 impl LoadJob {
+    fn purpose(&self) -> PlayPurpose {
+        if self.preload { PlayPurpose::Preload } else { PlayPurpose::Play }
+    }
+
+    fn route_key(&self) -> String {
+        self.purpose().key(self.track.platform.as_str(), &self.track.id, crate::quality_str(&self.quality))
+    }
+
+    fn explicit_selection(&self) -> Option<crate::provider::url_cache::ResolvedPlayUrl> {
+        if self.preload { return None; }
+        let target = self.target.as_ref()?;
+        self.cache.get(&PlayUrlCache::intent_key(
+            self.track.platform.as_str(), &self.track.id, target.generation,
+        ))
+    }
+
     async fn dispatch_remote(self, source: PlaySource) {
         let Some(connection) = self.remote.clone() else {
             return;
@@ -6085,17 +6103,15 @@ impl LoadJob {
             && result
                 .as_ref()
                 .is_err_and(|error| error.starts_with("媒体地址不可读取"))
+            && self.explicit_selection().is_none()
         {
-            self.cache.invalidate(&PlayUrlCache::cache_key(
-                self.track.platform.as_str(),
-                &self.track.id,
-                crate::quality_str(&self.quality),
-            ));
+            self.cache.invalidate(&self.route_key());
             match crate::resolve_play_url_script(
                 &self.app,
                 &self.cache,
                 &self.track,
                 self.quality.clone(),
+                self.purpose(),
             )
             .await
             {
@@ -6239,7 +6255,9 @@ impl LoadJob {
         // 总开关 `play.localFirst=false` 时整段跳过（find_online_local_file
         // 内部查库）：用户要在线高音质时不能被本地文件截和（连老的
         // 「已下载文件离线播」一起关）。
-        if let Some(db) = self.history_db.clone()
+        let selected = self.explicit_selection();
+        if selected.is_none()
+            && let Some(db) = self.history_db.clone()
             && let Some(hit) = crate::local_first::find_online_local_file(&db, &self.track).await
         {
             log::debug!(
@@ -6253,16 +6271,13 @@ impl LoadJob {
             return;
         }
 
-        // 取链（脚本线路）：缓存命中直接用（前端切歌时预解析回填）；未命中经
-        // playurl_bridge 问前端脚本包，前端按「换源顺序」跨源解析后回填缓存。
-        // 原生 Rust Provider 已删除，前端脚本线路是唯一的第三方取链路径。
-        let resolved = crate::resolve_play_url_script(
-            &self.app,
-            &self.cache,
-            &self.track,
-            self.quality.clone(),
-        )
-        .await;
+        let explicit = selected.is_some();
+        let resolved = match selected {
+            Some(hit) => Ok(hit),
+            None => crate::resolve_play_url_script(
+                &self.app, &self.cache, &self.track, self.quality.clone(), self.purpose(),
+            ).await,
+        };
         match resolved {
             Ok(hit) => {
                 let url = hit.url;
@@ -6300,6 +6315,10 @@ impl LoadJob {
                         size_bytes,
                     ),
                     Err(first_err) => {
+                        if explicit {
+                            self.dispatch_failed_message("load", format!("指定线路打开失败：{first_err}"), false);
+                            return;
+                        }
                         // 文件本身就超出单曲缓冲上限：这不是地址问题 —— 重取地址、
                         // 换线路都改变不了文件长度，白跑一轮还会把这首的地址缓存
                         // 白白作废。直接按内容问题报错，给一句看得懂的提示。
@@ -6318,17 +6337,13 @@ impl LoadJob {
                         // 打开流失败最常见两种：休眠唤醒后的半死连接、缓存的
                         // 签名 URL 已过期 —— 作废缓存重取一次再打开，仍失败才算真失败
                         log::warn!("[queue] 打开音频流失败（{first_err}），作废缓存 URL 重取一次");
-                        let key = PlayUrlCache::cache_key(
-                            self.track.platform.as_str(),
-                            &self.track.id,
-                            crate::quality_str(&self.quality),
-                        );
-                        self.cache.invalidate(&key);
+                        self.cache.invalidate(&self.route_key());
                         match crate::resolve_play_url_script(
                             &self.app,
                             &self.cache,
                             &self.track,
                             self.quality.clone(),
+                            self.purpose(),
                         )
                         .await
                         {

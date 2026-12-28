@@ -18,8 +18,8 @@ pub const VERSION_NAME: &str = "3.1.2";
 /// 升级接口比对用的版本号（后端按平台 type 下发的 version 参数）
 pub const VERSION_CODE: i64 = 312;
 
-/// 宿主契约版本（音源包与本机的接口版本，两端同步抬高）
-pub const HOST_API_VERSION: i64 = 1;
+/// 宿主契约版本（平台插件与本机的接口版本，两端同步抬高）
+pub const HOST_API_VERSION: i64 = 2;
 
 /// 本地联调后端
 pub const DEV_BASE_URL: &str = "http://localhost:27000/api/v1/";
@@ -46,7 +46,7 @@ pub const UPDATE_TYPE: &str = "1104";
 pub const UPDATE_TYPE: &str = "1105";
 
 /// 平台号（数值形态），与 UPDATE_TYPE 同源，供 JSON 请求体 / URL 查询参数使用。
-/// 音源包 manifest 与装载上报走这个值：绝不能另写字面量，否则三平台会漂移。
+/// 平台插件 manifest 与装载上报走这个值：绝不能另写字面量，否则三平台会漂移。
 #[cfg(target_os = "windows")]
 pub const PLATFORM_CODE: i64 = 1103;
 #[cfg(target_os = "linux")]
@@ -91,7 +91,7 @@ mod tests {
         assert_eq!(s(&c["version"]["name"]), super::VERSION_NAME);
         assert_eq!(c["version"]["code"].as_i64().unwrap(), super::VERSION_CODE);
         assert_eq!(
-            c["sourcePack"]["hostApiVersion"].as_i64().unwrap(),
+            c["sourcePlugin"]["hostApiVersion"].as_i64().unwrap(),
             super::HOST_API_VERSION
         );
         assert_eq!(s(&c["backend"]["dev"]), super::DEV_BASE_URL);

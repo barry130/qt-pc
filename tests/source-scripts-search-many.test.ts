@@ -1,12 +1,12 @@
 /**
  * facade 多关键词聚合搜索（searchManyBatches）测试。
  *
- * 「一次进去搜 N 个词、词内四源并发、逐词失败隔离」这层住在数据包
+ * 「一次进去搜 N 个词、词内四源并发、逐词失败隔离」这层住在插件宿主
  * （qt-sources 的 `searchMany` 入口）；app 侧只剩一件事：把包应答映射成 `Track`
  * （与 `searchAllBatches` 同一套映射）。
  *
  * 2026-10-24 起 app 侧不再保留「旧包退回本地扇出」的兜底（DESIGN §1.2）：装在
- * 老包上时直接抛「数据包版本过旧」，避免两端各写一份聚合规则后漂移。
+ * 老包上时直接抛「插件需要更新」，避免两端各写一份聚合规则后漂移。
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 vi.mock("@/services/ipc", async (importOriginal) => ({
@@ -33,7 +33,7 @@ function info(id: string, name: string, singer: string): Record<string, unknown>
   return { id, name, singer, album: "", picUrl: "", interval: 200, musicId: null };
 }
 
-describe("searchManyBatches（数据包多关键词聚合）", () => {
+describe("searchManyBatches（插件宿主多关键词聚合）", () => {
   afterEach(() => {
     resetEngineState(engineMock);
   });
@@ -102,26 +102,26 @@ describe("searchManyBatches（数据包多关键词聚合）", () => {
     await expect(mod.searchManyBatches(["周杰伦"], 1, 10)).rejects.toThrow(/音源接口执行失败/);
   });
 
-  it("旧数据包没有 searchMany 入口 → 报「数据包版本过旧」，不再退回 app 侧扇出", async () => {
+  it("旧插件宿主没有 searchMany 入口 → 报「插件需要更新」，不再退回 app 侧扇出", async () => {
     const mod = await import("@/source-scripts");
     engineMock.errors.set(
       "searchMany",
-      "当前数据包缺少「searchMany」接口，请到「设置 → 音源包」更新数据包",
+      "入口不存在: searchMany",
     );
     engineMock.fallback = {
       batches: [{ source: "wyy", list: [info("s1", "晴天", "周杰伦")] }],
     };
 
     await expect(mod.searchManyBatches(["周杰伦", "陈奕迅"], 1, 10, { concurrency: 2 })).rejects.toThrow(
-      /数据包版本过旧：当前数据包缺少 searchMany 入口（需要 数据包 2026\.10\.22\.1（META_REVISION 6） 及以上）/,
+      /当前平台插件未提供/,
     );
     // 关键：不再逐词调 searchAll
     expect(engineMock.calls.map((call) => call.entry)).toEqual(["searchMany"]);
   });
 
-  it("旧包报错文案提到「设置 → 音源包」，用户知道该去哪更新", async () => {
+  it("旧包报错文案提到「插件中心」，用户知道该去哪更新", async () => {
     const mod = await import("@/source-scripts");
     engineMock.errors.set("searchMany", "缺少入口");
-    await expect(mod.searchManyBatches(["周杰伦"], 1, 10)).rejects.toThrow(/设置 → 音源包/);
+    await expect(mod.searchManyBatches(["周杰伦"], 1, 10)).rejects.toThrow(/插件中心/);
   });
 });

@@ -5,8 +5,13 @@ import type { Track } from "@/types";
 
 const io = vi.hoisted(() => ({
   peek: vi.fn(), search: vi.fn(), clear: vi.fn(), getState: vi.fn(),
-  invoke: vi.fn(), write: vi.fn(), settings: new Map<string, string>(),
+  resolve: vi.fn(), invoke: vi.fn(), write: vi.fn(), settings: new Map<string, string>(),
 }));
+vi.mock("@/source-scripts", () => ({
+  playbackRouteOptions: async () => [{ platform: "qq", lineId: "a", name: "可用线路", platformName: "QQ", quality: "320" }],
+  resolvePlayUrlDetailed: io.resolve, sourceAvailability: async () => ({ state: "unknown", expiresAt: 0 }),
+}));
+vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {}, emit: async () => {} }));
 vi.mock("@/lib/source-switch", () => ({ peekSourceCandidates: io.peek, findSourceCandidates: io.search }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: io.invoke }));
 vi.mock("@/stores/player", async (importOriginal) => ({
@@ -32,13 +37,14 @@ beforeEach(() => {
   localStorage.clear();
   io.clear.mockResolvedValue({ clearedCount: 1 });
   io.settings.clear();
+  io.resolve.mockReset().mockResolvedValue({ url: "https://audio.invalid/one", cacheEpoch: 1, line: null });
   io.write.mockImplementation(async (key: string, value: string) => { io.settings.set(key, value); });
   io.invoke.mockImplementation(async (command: string, args?: { key: string; value?: string }) => {
     if (command === "get_setting") return io.settings.get(args!.key) ?? null;
     if (command === "set_setting") return io.write(args!.key, args!.value);
     if (command === "clear_play_url_cache") return io.clear();
     if (command === "begin_play_intent") return 1;
-    if (command === "abandon_play_intent") return;
+    if (command === "abandon_play_intent" || command === "set_resolved_play_url") return;
     throw new Error(`Unexpected final native IPC: ${command}`);
   });
   io.peek.mockReturnValue([{ track: track("wyy"), score: 100 }]);
@@ -51,11 +57,35 @@ describe("manual source choice", () => {
     const storageWrite = io.write;
     const ui = render(<SourceSwitchPanel track={original} onPick={onPick} />);
     fireEvent.click(ui.getByText(candidate.title));
-    await waitFor(() => expect(onPick).toHaveBeenCalledWith(candidate, original, expect.any(Promise)));
+    await waitFor(() => expect(onPick).toHaveBeenCalledWith(original, original, expect.any(Promise)));
     expect(storageWrite.mock.calls.filter(([_key, value]) => value.startsWith("["))).toHaveLength(1);
     expect(await preferredSource(original)).toEqual(candidate);
     expect(io.clear).toHaveBeenCalledTimes(1);
     storageWrite.mockClear();
+  });
+
+  it("resolves once on its native ticket, with no preference write or ordinary cache invalidation", async () => {
+    const original = track("qq"), onPick = vi.fn();
+    const ui = render(<SourceSwitchPanel track={original} onPick={onPick} />);
+    fireEvent.click(ui.getByText("仅本次"));
+    fireEvent.click(await ui.findByText("可用线路"));
+    await waitFor(() => expect(onPick).toHaveBeenCalledWith(original, original, expect.any(Promise)));
+    expect(io.invoke).toHaveBeenCalledWith("set_resolved_play_url", expect.objectContaining({ playIntent: 1 }));
+    expect(io.resolve).toHaveBeenCalledWith(original, expect.any(String), expect.objectContaining({
+      preferred: { platform: "qq", lineId: "a", strict: true },
+    }));
+    expect(io.write).not.toHaveBeenCalled();
+    expect(io.clear).not.toHaveBeenCalled();
+  });
+
+  it("does not persist a failed manual route", async () => {
+    io.resolve.mockRejectedValueOnce(new Error("线路已停用"));
+    const onPick = vi.fn();
+    const ui = render(<SourceSwitchPanel track={track("qq")} onPick={onPick} />);
+    fireEvent.click(await ui.findByText("可用线路"));
+    await ui.findByText("线路已停用");
+    expect(io.write).not.toHaveBeenCalled();
+    expect(onPick).not.toHaveBeenCalled();
   });
 
   it("does not play when preference persistence fails", async () => {
@@ -98,7 +128,7 @@ describe("manual source choice", () => {
     fireEvent.click(ui.getByText("新版本1"));
     // Native settings have acknowledged, but cleanup is still deliberately
     // pending: dispatch must not wait for cleanup or change its exact promise.
-    await waitFor(() => expect(onPick).toHaveBeenCalledWith(track("wyy"), track("qq", "1"), cacheClear.promise));
+    await waitFor(() => expect(onPick).toHaveBeenCalledWith(track("qq", "1"), track("qq", "1"), cacheClear.promise));
     ui.rerender(<SourceSwitchPanel track={track("qq", "2")} onPick={onPick} />);
     await act(async () => { cacheClear.resolve({ clearedCount: 1 }); });
     expect(onPick).toHaveBeenCalledTimes(1);

@@ -1,13 +1,5 @@
-//! 音源引擎窗口（双音源包架构，均在线安装、不再内置基线）：
-//! 隐藏 webview，加载 qtres:// 引擎页（qtres.rs 内嵌 glue），页面里按本地
-//! 状态装载生效数据包（meta-bundle.js，数据接口），再装配播放音源包。
-//! 未装数据包 = 数据面下线（页面进 ready 态，数据接口按「未安装」口径报错；
-//! 主窗口首页全屏引导安装）。主窗口经事件与之 RPC
-//! （src/source-engine/client.ts），取链失败回退本地播放，不阻塞。
-//!
-//! - 与 lyric_window 同模式：动态创建、不进 tauri.conf.json、常驻不退出
-//! - 换播放包 = Rust 广播 `source-pack-changed` → 引擎页在同一上下文里
-//!   installPlayPack 热切换，**不再重建/重载本窗口**（?smoke=1 仅手动排障用）
+//! Hidden engine for the local plugin host. Only the native verified-loader IPC
+//! can read official scripts. Plugin revisions are reloaded without replacing the window.
 
 use tauri::webview::NewWindowResponse;
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
@@ -15,8 +7,7 @@ use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
 pub const SOURCE_ENGINE_LABEL: &str = "source-engine";
 
 /// 引擎页地址（Windows/WebView2 会把 qtres:// 规范化为 http://qtres.localhost/）。
-/// `smoke=1`：装配播放包后追加一次真实取链冒烟（仅手动排障用；换包热切换
-/// 时引擎页自己就会带冒烟）。
+/// 查询参数仅用于诊断。
 pub(crate) fn engine_url(smoke: bool) -> tauri::Url {
     let url = if smoke {
         "qtres://localhost/engine/index.html?smoke=1"

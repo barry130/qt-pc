@@ -1,9 +1,13 @@
 import { useEffect } from "react";
-import { isSourcePolicyError } from "@/lib/source-policy";
+import { clearPlayUrlLines } from "@/source-scripts/playurl-line";
+import { clearSourceSwitchCache } from "@/lib/source-switch";
+import { SOURCE_PLUGINS_CHANGED_EVENT } from "@/services/ipc";
+import { SOURCE_PLAY_LOGIN_CHANGED_EVENT } from "@/lib/source-auth";
+import { isSourcePolicyError, SOURCE_POLICY_CHANGED_EVENT } from "@/lib/source-policy";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { peekQualityCeiling, normalizeQualityForSource, resolvePlayUrlWithFallback } from "@/lib/quality-fallback";
+import { clearQualityCeilingCache, peekQualityCeiling, normalizeQualityForSource, resolvePlayUrlWithFallback } from "@/lib/quality-fallback";
 import {
   broadcastPlayUrlLine,
   PLAY_URL_LINE_REQUEST_EVENT,
@@ -30,6 +34,7 @@ interface PlayUrlRequest {
   requestId: number;
   track: Track;
   quality: Quality;
+  purpose?: "play" | "preload" | "download";
 }
 
 async function answer(req: PlayUrlRequest): Promise<void> {
@@ -60,14 +65,14 @@ async function answer(req: PlayUrlRequest): Promise<void> {
     // 引擎主导的换歌（自然播完自动切歌 / 随机下一首 / 打开流失败重取）走的
     // 就是这条路径，不回退的话 QQ 有声书章节这类「只有 128k 一档文件」的曲目
     // 会表现成「点一下能放、自动播下一集就报无法播放」。
-    const res = await resolvePlayUrlWithFallback(req.track, wanted);
+    const res = await resolvePlayUrlWithFallback(req.track, wanted, { purpose: req.purpose ?? "play", refresh: true });
     url = res.url;
     stalled = res.stalled;
     referer = res.referer;
     size = res.size;
     actualQuality = res.actualQuality;
     if (res.quality.length > 0) hitQuality = res.quality;
-    if (url.length > 0 && res.quality !== (res.requestedQuality ?? wanted) && known === null) {
+    if ((req.purpose ?? "play") === "play" && url.length > 0 && res.quality !== (res.requestedQuality ?? wanted) && known === null) {
       // 不静默降档：让用户知道听到的是 128K 而不是请求的档位
       toast(`当前音源只能提供 ${qualityShortLabel(res.quality)}：${req.track.title}`);
     }
@@ -95,13 +100,22 @@ async function answer(req: PlayUrlRequest): Promise<void> {
   // 桌面歌词窗口读不到宿主侧的线路记忆（各窗口独立 JS 上下文），广播命中线路供它
   // 判断「当前地址是否跨源兜底」并按目标源重取歌词（取链漏斗里也已广播一次，这里
   // 是引擎主导换歌时的即时一次；重复广播幂等，对端按曲目 id 覆盖）。
-  broadcastPlayUrlLine(req.track, hitQuality as Quality);
+  if ((req.purpose ?? "play") === "play") broadcastPlayUrlLine(req.track, hitQuality as Quality);
 }
 
 export function usePlayUrlBridge(): void {
   useEffect(() => {
     if (getCurrentWindow().label !== MAIN_WINDOW_LABEL) return;
     let disposed = false;
+    const resetRoutes = () => {
+      clearSourceSwitchCache();
+      clearQualityCeilingCache();
+      clearPlayUrlLines();
+    };
+    const pluginWatch = listen(SOURCE_PLUGINS_CHANGED_EVENT, resetRoutes);
+    void pluginWatch.catch(() => undefined);
+    window.addEventListener(SOURCE_PLAY_LOGIN_CHANGED_EVENT, resetRoutes);
+    window.addEventListener(SOURCE_POLICY_CHANGED_EVENT, resetRoutes);
     let unlisten: UnlistenFn | null = null;
     let unlistenRequest: UnlistenFn | null = null;
     void (async () => {
@@ -138,6 +152,9 @@ export function usePlayUrlBridge(): void {
     })();
     return () => {
       disposed = true;
+      window.removeEventListener(SOURCE_PLAY_LOGIN_CHANGED_EVENT, resetRoutes);
+      window.removeEventListener(SOURCE_POLICY_CHANGED_EVENT, resetRoutes);
+      void pluginWatch.then(stop => stop()).catch(() => undefined);
       unlisten?.();
       unlistenRequest?.();
     };

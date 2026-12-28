@@ -60,7 +60,7 @@ const ALLOWED_REQUEST_METHODS: [&str; 7] =
 /// 同时约束已知长度和分块传输的响应。
 const MAX_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
 
-fn source_request_error(error: reqwest::Error) -> String {
+pub(crate) fn source_request_error(error: reqwest::Error) -> String {
     // 音源 URL 的查询参数可能含登录凭据，错误消息只保留故障类别。
     if error.is_timeout() {
         "音源请求超时，请稍后重试".into()
@@ -73,7 +73,7 @@ fn source_request_error(error: reqwest::Error) -> String {
     }
 }
 
-async fn read_source_body(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8>, String> {
+pub(crate) async fn read_source_body(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8>, String> {
     if let Some(len) = response.content_length()
         && len > limit as u64
     {
@@ -125,7 +125,7 @@ static SOURCE_BUILTIN_MANUAL_CLIENT_CACHE: std::sync::OnceLock<
     std::sync::RwLock<(u64, reqwest::Client)>,
 > = std::sync::OnceLock::new();
 
-fn source_builtin_manual_client() -> reqwest::Client {
+pub(crate) fn source_builtin_manual_client() -> reqwest::Client {
     crate::net_config::shared_async_client(&SOURCE_BUILTIN_MANUAL_CLIENT_CACHE, || {
         crate::net_config::configure(
             reqwest::Client::builder()
@@ -304,15 +304,15 @@ pub async fn cmd_set_resolved_play_url(
     size: Option<u64>,
     actual_quality: Option<String>,
     cache_epoch: u64,
+    play_intent: Option<u64>,
 ) -> Result<(), ProviderError> {
     if url.is_empty() {
         return Ok(());
     }
-    let key = PlayUrlCache::cache_key(
-        track.platform.as_str(),
-        &track.id,
-        crate::quality_str(&quality),
-    );
+    let key = match play_intent {
+        Some(generation) => PlayUrlCache::intent_key(track.platform.as_str(), &track.id, generation),
+        None => PlayUrlCache::cache_key(track.platform.as_str(), &track.id, crate::quality_str(&quality)),
+    };
     if !state.url_cache.set_if_current(
         key,
         crate::provider::url_cache::ResolvedPlayUrl {
@@ -1120,9 +1120,10 @@ pub async fn cmd_clear_web_cache(app: tauri::AppHandle) -> Result<AudioCacheClea
 #[tauri::command(rename = "clear_play_url_cache")]
 pub async fn cmd_clear_play_url_cache(
     state: State<'_, AppState>,
+    keep_play_intent: Option<u64>,
 ) -> Result<RuntimeCacheClearResult, String> {
     Ok(RuntimeCacheClearResult {
-        cleared_count: state.url_cache.clear() as u64,
+        cleared_count: state.url_cache.clear_except_intent(keep_play_intent) as u64,
     })
 }
 
@@ -5267,7 +5268,9 @@ async fn launch_download(
         return Ok(());
     };
 
-    let resolved = match resolve_play_url_script(&app, &url_cache, &track, quality.clone()).await {
+    let resolved = match resolve_play_url_script(
+        &app, &url_cache, &track, quality.clone(), crate::provider::url_cache::PlayPurpose::Download,
+    ).await {
         Ok(r) => r,
         Err(e) => {
             // 取址失败必须摘掉登记表：否则 `is_active` 永远为真，用户点「继续」

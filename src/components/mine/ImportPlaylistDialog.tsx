@@ -19,7 +19,7 @@ import * as ipc from "@/services/ipc";
  * - 导入歌曲：解析链接 → 拉全量曲目预览 → 新建/选一个我方歌单整单拷入；
  * - 收藏歌单：解析链接 → 收藏在线歌单（只落元数据，曲目打开详情时再取）。
  * 识别不出平台（纯数字 ID）时可手动指定；完成后由调用方负责刷新与跳转。
- * 可选平台来自数据包注册表（未就绪时只剩自动识别）。
+ * 可选平台来自音源插件注册表（未就绪时只剩自动识别）。
  */
 export function ImportPlaylistDialog(props: {
   onClose: () => void;
@@ -60,7 +60,7 @@ export function ImportPlaylistDialog(props: {
 
   const forced = platform === "" ? undefined : platform;
 
-  // 平台清单来自数据包注册表：挂载时拉一次（幂等），加载后选项自动出现
+  // 平台清单来自音源插件注册表：挂载时拉一次（幂等），加载后选项自动出现
   useEffect(() => {
     void ensureRegistry();
   }, [ensureRegistry]);
@@ -391,7 +391,7 @@ export function ImportPlaylistDialog(props: {
           <div className="space-y-1.5">
             <Checkbox label="跟随原歌单更新" checked={follow} disabled={busy || preview.complete !== true}
               onChange={event => setFollow(event.target.checked)} />
-            <p className="text-2xs leading-relaxed text-muted-foreground">{preview.complete === true ? "本设备每天检查，保留你手动添加和删除的歌曲。" : "来源未确认列表完整，更新数据包后可开启。"}</p>
+            <p className="text-2xs leading-relaxed text-muted-foreground">{preview.complete === true ? "本设备每天检查，保留你手动添加和删除的歌曲。" : "来源未确认列表完整，更新音源插件后可开启。"}</p>
           </div>
         )}
         {result && <p role="status" className="text-xs leading-relaxed text-primary">{result}</p>}

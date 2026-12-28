@@ -8,6 +8,7 @@ import type {
 } from "@/types";
 import * as ipc from "@/services/ipc";
 import { peekQualityCeiling, normalizeQualityForSource, resolvePlayUrlWithFallback } from "@/lib/quality-fallback";
+import type { PreferredLine } from "@/source-scripts/source-update";
 import { sourcePlayQualityOf } from "@/lib/source-quality";
 import { qualityShortLabel } from "@/lib/quality";
 import { toast } from "@/stores/toast";
@@ -136,7 +137,13 @@ export function isPlayActionCurrent(ticket: number): boolean {
 const preparedActionBrand: unique symbol = Symbol("PreparedPlayAction");
 /** An original click's reservation, never a new intent created after persistence. */
 export interface PreparedPlayAction { readonly [preparedActionBrand]: true }
-type PreparedRecord = { gen: number; nativeTicket: number; expectedRevision?: number; phase: "reserved" | "bound" | "consumed" | "released" };
+type PreparedRecord = {
+  gen: number;
+  nativeTicket: number;
+  expectedRevision?: number;
+  phase: "reserved" | "bound" | "consumed" | "released";
+  selected?: { track: Track; publish: () => void };
+};
 const preparedActions = new WeakMap<PreparedPlayAction, PreparedRecord>();
 const preparedDependencies = new WeakMap<Promise<unknown>, PreparedRecord>();
 
@@ -154,6 +161,26 @@ export async function reservePlayAction(expectedRevision?: number): Promise<Prep
 export function isPreparedPlayActionCurrent(handle: PreparedPlayAction): boolean {
   const record = preparedActions.get(handle);
   return record?.phase === "reserved" && record.gen === playActionSeq;
+}
+
+/** Resolve before saving. A failed selection cannot overwrite the durable preference. */
+export async function resolvePreparedLine(handle: PreparedPlayAction, track: Track, preferred: PreferredLine): Promise<number> {
+  const record = preparedActions.get(handle);
+  if (!record || !isPreparedPlayActionCurrent(handle)) throw new Error("播放操作已取消");
+  const quality = normalizeQualityForSource(track.platform, sourcePlayQualityOf(track.platform));
+  const result = await resolvePlayUrlWithFallback(track, quality, {
+    preferred: { ...preferred, strict: true }, refresh: true, playIntent: record.nativeTicket,
+    current: () => isPreparedPlayActionCurrent(handle),
+    deferLine: publish => { record.selected = { track, publish }; },
+  });
+  if (!result.url || !record.selected) throw new Error("这条线路暂时无法播放");
+  return record.nativeTicket;
+}
+
+function preparedLine(dependency: Promise<unknown> | undefined, track: Track | undefined) {
+  const selected = dependency ? preparedDependencies.get(dependency)?.selected : undefined;
+  return selected && selected.track.platform === track?.platform && selected.track.id === track.id
+    ? selected.publish : undefined;
 }
 
 /** Preserve the actual cleanup promise passed through the existing callback. */
@@ -517,10 +544,12 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
       if (gen !== playActionSeq) return;
       if (beforeResolve) await beforeResolve;
       if (gen !== playActionSeq) return;
-      await preResolvePlayUrl(track, gen);
+      const publish = preparedLine(beforeResolve, track);
+      if (!publish) await preResolvePlayUrl(track, gen);
       if (gen !== playActionSeq) return;
       // 队列增删全在 Rust 引擎线程原子完成，前端只镜像 queue-changed。
       await ipc.playTrack(track, sourcePlayQualityOf(track.platform), playIntent);
+      if (gen === playActionSeq) publish?.();
     } finally {
       abandonPlayIntent(playIntent);
     }
@@ -547,13 +576,15 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
       if (!current()) return { applied: false, ticket: gen, target: null };
       if (beforeResolve) await beforeResolve;
       if (!current()) return { applied: false, ticket: gen, target: null };
-      if (pausedPositionMs === undefined) await preResolvePlayUrl(tracks[startIndex], gen, signal);
+      const publish = preparedLine(beforeResolve, tracks[startIndex]);
+      if (pausedPositionMs === undefined && !publish) await preResolvePlayUrl(tracks[startIndex], gen, signal);
       if (!current()) return { applied: false, ticket: gen, target: null };
       const receipt = pausedPositionMs !== undefined
         ? await ipc.playQueue(tracks, startIndex, playIntent, expectedRevision, pausedPositionMs)
         : expectedRevision === undefined
           ? await ipc.playQueue(tracks, startIndex, playIntent)
           : await ipc.playQueue(tracks, startIndex, playIntent, expectedRevision);
+      if (receipt.applied && current()) publish?.();
       return { applied: receipt.applied, ticket: gen, target: receipt.target,
         ...(receipt.queueRevision === undefined ? {} : { queueRevision: receipt.queueRevision }) };
     } finally {

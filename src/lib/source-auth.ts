@@ -1,19 +1,19 @@
 /**
  * 音源账号登录：凭据的持久真源 + 「数据/播放两面是否使用登录态」**按源独立**
- * 的开关 + 向数据包引擎的懒注入（v9 数据包契约）。
+ * 的开关 + 向音源插件引擎的懒注入（v9 音源插件契约）。
  *
- * 职责边界（与数据包内 auth-store 分工）：
- * - 这里是**持久层**：Cookie 与用户信息存本机设置库，卸载重装数据包、
- *   重启应用都不丢；数据包内只有引擎内存工作副本，引擎每次重装/热切换
- *   都从零开始，所以注入必须跟着「数据包装载完成」重放。
+ * 职责边界（与音源插件内 auth-store 分工）：
+ * - 这里是**持久层**：Cookie 与用户信息存本机设置库，卸载重装音源插件、
+ *   重启应用都不丢；音源插件内只有引擎内存工作副本，引擎每次重装/热切换
+ *   都从零开始，所以注入必须跟着「音源插件装载完成」重放。
  * - 「是否使用登录态」体现在**灌不灌**：某源的某面开关关闭 = 只 clear 该源
- *   该面的凭据（数据包收到的是「这个源的这类请求一律匿名」），别的源不受牵连。
+ *   该面的凭据（音源插件收到的是「这个源的这类请求一律匿名」），别的源不受牵连。
  *
  * 注入时机（与 stores/sourceRegistry.ts 的注册表刷新同一套路）：
  * - AppShell 挂载 ensure 一次（引擎多半还没就绪，靠下面的钩子兜）；
  * - 引擎相位转 ready（含 error→ready 自愈）；
  * - source-meta-changed / source-pack-changed：两事件都会热切换引擎页
- *   （重新 import 数据包 = auth-store 清零），延迟重试跨过装载窗口。
+ *   （重新 import 音源插件 = auth-store 清零），延迟重试跨过装载窗口。
  */
 import { listen } from "@tauri-apps/api/event";
 import * as ipc from "@/services/ipc";
@@ -31,7 +31,7 @@ import {
   type SourceAuthUser,
 } from "@/source-scripts";
 import { onEnginePhaseChange } from "@/source-engine/client";
-import { SOURCE_META_CHANGED_EVENT, SOURCE_PACK_CHANGED_EVENT } from "@/services/ipc";
+import { SOURCE_PLUGINS_CHANGED_EVENT } from "@/services/ipc";
 import { sourceEnabled, sourcePolicyRevision, waitSourcePolicy } from "@/lib/source-policy";
 import { isSourceAuthExpiredError } from "@/lib/source-auth-error";
 
@@ -450,7 +450,7 @@ async function setToggle(source: string, scope: SourceAuthScope, on: boolean): P
 
 // ---------- 官方线路档位（v10：登录态下档位展示整体切官方清单） ----------
 //
-// 官方档位清单本身由数据包注册表下发（SourceAuthCaps.officialQualities，
+// 官方档位清单本身由音源插件注册表下发（SourceAuthCaps.officialQualities，
 // stores/sourceRegistry.ts 消费）；这里只负责把「该源播放面登录态是否生效」
 // 以可同步读、可订阅的形态暴露给档位展示逻辑（useSourceQualities /
 // clampQualityForPlatform / quality-fallback）——判定口径与包侧官方前置
@@ -479,7 +479,7 @@ function emitPlayLoginChanged(): void {
 
 /**
  * 该源登录账号的会员档（v11：官方档位按账号等级展示——VIP 展示到 VIP 级
- * 档位，SVIP 展示到 SVIP 级）。判定读账号记录里数据包 authUser/authQrPoll
+ * 档位，SVIP 展示到 SVIP 级）。判定读账号记录里音源插件 authUser/authQrPoll
  * 下发的 vipLabel（wyy：黑胶VIP/黑胶SVIP）。
  * 返回 null = 档位未知（没登录/账号记录里没有会员信息）——调用方按「不过滤」
  * 处理（多展示不隐藏，官方接口拿不到的档会降档回落，功能不坏）。
@@ -492,7 +492,7 @@ export function sourceVipTierOf(source: string): "none" | "vip" | "svip" | null 
   return "none";
 }
 
-// ---------- 注入（把「当前该不该用」投给数据包引擎） ----------
+// ---------- 注入（把「当前该不该用」投给音源插件引擎） ----------
 
 /** 单源应用（按源逐面对账）：有凭据的面按开关 set，开关关的面显式 clear——
  * 清单源单面而不是整面，别的源不受牵连。无凭据时两面清干净（引擎里可能
@@ -578,7 +578,7 @@ export function prepareSourceMetaAuth(source: string): Promise<SourceMetaAuthSna
       assertCurrent();
       const ready = await injectMetaAuthOnce(source, account, revision);
       assertCurrent();
-      if (!ready) throw new Error("ACCOUNT_AUTH_CHANGED: 数据包授权会话已改变，请重新获取");
+      if (!ready) throw new Error("ACCOUNT_AUTH_CHANGED: 音源插件授权会话已改变，请重新获取");
     });
     return { sourceId: source, accountId: account.user.id, nickname: account.user.nickname,
       accountSession: account.savedAt, authRevision: revision };
@@ -613,19 +613,14 @@ async function reconcileSourceAuth(source: string): Promise<void> {
   }
 }
 
-/** 全量重灌（引擎（重）装数据包后的对账动作）。静默失败：注入失败不该打断
- * 启动/换包流程，下一次触发时机（引擎转 ready / 换包事件）会再试。 */
+/** Replay each platform independently, including after a plugin reload. */
 export async function ensureSourceAuthInjected(): Promise<void> {
   bindInjectionHooks();
   try {
     const accounts = await readSourceAuthAccounts();
     for (const source of Object.keys(accounts)) {
-      await applySourceAuthForSource(source);
+      await applySourceAuthForSource(source).catch(() => undefined);
     }
-    // 凭据（重）灌入后广播登录态变化：注册表据此重查包侧 getSourceQualities
-    // 判定官方清单。不广播的话，导入新数据包/引擎重建后 profile 会停留在
-    // 重灌前那次「无凭据 → platform」的结果上（2026-10-25 QQ 下拉不切官方档
-    // 的根因）。
     emitPlayLoginChanged();
   } catch {
     // 引擎未就绪等：交给 phase/事件钩子的下一次重放
@@ -646,13 +641,11 @@ function bindInjectionHooks(): void {
     }
     void ensureSourceAuthInjected();
   });
-  for (const event of [SOURCE_META_CHANGED_EVENT, SOURCE_PACK_CHANGED_EVENT]) {
-    void listen(event, () => {
-      resetMetaInjectionEpoch();
-      // 与注册表刷新同款延迟重试：引擎页接到广播后要 fetch+import 新包，
-      // 立即注入会打到旧实例（或装载中）上
-      window.setTimeout(() => void ensureSourceAuthInjected(), 800);
-      window.setTimeout(() => void ensureSourceAuthInjected(), 2500);
-    }).catch(() => undefined);
-  }
+  void listen(SOURCE_PLUGINS_CHANGED_EVENT, resetMetaInjectionEpoch).catch(() => undefined);
+  // A policy change can recreate a platform instance without a phase transition.
+  void listen<{ phase: string }>("source-engine-status", event => {
+    if (event.payload?.phase !== "ready") return;
+    resetMetaInjectionEpoch();
+    void ensureSourceAuthInjected();
+  }).catch(() => undefined);
 }

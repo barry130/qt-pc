@@ -3,8 +3,8 @@ export type AccountRecommendationErrorCode =
   | "AUTH_CHANGED" | "NETWORK" | "RATE_LIMIT" | "UPSTREAM" | "MALFORMED_RESPONSE"
   | "INVALID_ARGS" | "ENGINE_UNAVAILABLE" | "PACK_LOADING" | "STALE_CONTEXT" | "EMPTY";
 const messages: Record<AccountRecommendationErrorCode, string> = {
-  SOURCE_DISABLED: "所选音乐源已关闭，请在音源包管理中启用或选择其他推荐来源。",
-  UNSUPPORTED: "所选平台暂不支持账号推荐，请切换到「应用推荐」或更新音源包。",
+  SOURCE_DISABLED: "所选音乐源已关闭，请在插件中心中启用或选择其他推荐来源。",
+  UNSUPPORTED: "所选平台暂不支持账号推荐，请切换到「应用推荐」或更新音源插件。",
   AUTH_REQUIRED: "请先在侧边栏「音源平台管理」中登录所选音源。",
   META_DISABLED: "所选音源的数据面登录授权已关闭，请在音源平台管理页中明确开启；播放面权限不会自动改变。",
   AUTH_EXPIRED: "平台登录态已失效，请重新登录所选音源账号。",
@@ -15,9 +15,9 @@ const messages: Record<AccountRecommendationErrorCode, string> = {
   UPSTREAM: "平台暂时无法提供账号推荐，请稍后重试。",
   MALFORMED_RESPONSE: "平台账号推荐应答格式无效，未使用应用算法替补。",
   INVALID_ARGS: "账号推荐参数无效，请重新选择音源和账号。",
-  ENGINE_UNAVAILABLE: "音源引擎尚未可用，请检查数据包后重试。",
-  PACK_LOADING: "音源包正在切换，加载完成后将重新获取。",
-  STALE_CONTEXT: "推荐来源、账号或音源包已改变，旧请求已丢弃。",
+  ENGINE_UNAVAILABLE: "音源引擎尚未可用，请检查音源插件后重试。",
+  PACK_LOADING: "音源插件正在切换，加载完成后将重新获取。",
+  STALE_CONTEXT: "推荐来源、账号或音源插件已改变，旧请求已丢弃。",
   EMPTY: "平台本次没有返回账号推荐歌曲，未使用应用算法补齐。",
 };
 export class AccountRecommendationError extends Error {

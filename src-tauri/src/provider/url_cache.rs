@@ -1,14 +1,30 @@
-//! 播放地址内存缓存（DESIGN §7.3）：键 `platform:trackId:quality`，10 分钟失效。
-//! R1：只进进程内存，不写 SQLite。
-//!
-//! 前端脚本包解析出的地址经 `set_resolved_play_url` 写入本缓存，
-//! 引擎播放/预取命中缓存直接使用。
+//! Process-local URL cache. Different playback purposes can have disjoint permissions.
 //!
 //! P2-5：旧实现只有"get 命中时惰性过期"，没有容量上限、也没有全量清扫 ——
 //! 长时间挂机 + 频繁换歌（每首歌都会按 音质 档缓存一条，跨源重取还会覆盖）
 //! 时表只涨不落。这里补上容量上限 + 按批清扫，超容量按"最旧"淘汰。
 
 use std::collections::HashMap;
+
+#[derive(Clone, Copy, Debug, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PlayPurpose {
+    Play,
+    Preload,
+    Download,
+}
+
+impl PlayPurpose {
+    pub fn key(self, platform: &str, id: &str, quality: &str) -> String {
+        let key = PlayUrlCache::cache_key(platform, id, quality);
+        match self {
+            Self::Play => key,
+            Self::Preload => format!("#preload:{key}"),
+            Self::Download => format!("#download:{key}"),
+        }
+    }
+}
+
 
 /// 单条缓存条目上限。
 ///
@@ -110,6 +126,12 @@ impl PlayUrlCache {
         format!("{platform}:{track_id}:{quality}")
     }
 
+    /// An explicit "play once" result belongs to the accepted native intent only.
+    pub fn intent_key(platform: &str, id: &str, generation: u64) -> String {
+        format!("#intent:{generation}:{platform}:{id}")
+    }
+
+
     /// 命中返回整条结果（含 referer / 实测体积 / 实测档位）；缓存条目自身的
     /// 时间戳原样返回，不得刷新为当前时间。
     ///
@@ -201,14 +223,25 @@ impl PlayUrlCache {
     ///
     /// 该缓存只存在进程内，清空后下一次播放会重新走前端音源脚本取链。
     pub fn clear(&self) -> usize {
+        self.clear_except_intent(None)
+    }
+
+    /// A confirmed manual route is the only entry allowed to survive its own
+    /// preference change. Login, policy and plugin changes always clear all.
+    pub fn clear_except_intent(&self, intent: Option<u64>) -> usize {
         let Ok(mut inner) = self.inner.lock() else {
             return 0;
         };
         inner.generation = inner.generation.wrapping_add(1);
         let count = inner.map.len();
-        inner.map.clear();
+        if let Some(intent) = intent {
+            let prefix = format!("#intent:{intent}:");
+            inner.map.retain(|key, _| key.starts_with(&prefix));
+        } else {
+            inner.map.clear();
+        }
         inner.inserts_since_sweep = 0;
-        count
+        count - inner.map.len()
     }
 
     /// 播放失败时作废缓存
@@ -229,6 +262,39 @@ impl Default for PlayUrlCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn route_cache_separates_purpose_and_intent() {
+        let cache = PlayUrlCache::new();
+        let normal = PlayPurpose::Play.key("qq", "42", "320");
+        let once = PlayUrlCache::intent_key("qq", "42", 7);
+        cache.set(normal.clone(), ResolvedPlayUrl {
+            url: "https://example.org/stream".into(), referer: String::new(),
+            size: None, actual_quality: "320".into(), fetched_at: 0,
+        });
+        assert!(cache.get(&normal).is_some());
+        assert!(cache.get(&PlayPurpose::Download.key("qq", "42", "320")).is_none());
+        assert!(cache.get(&PlayPurpose::Preload.key("qq", "42", "320")).is_none());
+        assert!(cache.get(&once).is_none());
+        assert_ne!(once, PlayUrlCache::intent_key("qq", "42", 8));
+    }
+
+    #[test]
+    fn manual_play_invalidates_old_routes_and_unrelated_tickets() {
+        let cache = PlayUrlCache::new();
+        let selected = PlayUrlCache::intent_key("qq", "one", 8);
+        let stale = PlayUrlCache::intent_key("qq", "one", 80);
+        let ordinary = PlayPurpose::Play.key("qq", "one", "320");
+        let generation = cache.generation();
+        for key in [&selected, &stale, &ordinary] {
+            cache.set(key.clone(), hit("https://media.example.org/audio", ""));
+        }
+        assert_eq!(cache.clear_except_intent(Some(8)), 2);
+        assert!(cache.get(&selected).is_some());
+        assert!(cache.get(&stale).is_none());
+        assert!(!cache.set_if_current(ordinary, hit("stale", ""), generation));
+        assert_eq!(cache.clear(), 1);
+    }
 
     #[test]
     fn invalidation_rejects_late_resolvers() {

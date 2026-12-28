@@ -37,7 +37,7 @@ export const PRIVATE_FILE = path.join(ROOT, "app.config.local.json");
 /** 读取并做最基本的形状校验（按 mtime 记忆：同一次进程里反复读不会读到半写状态） */
 export function loadConfig() {
   const cfg = readJsonCached(CONFIG_FILE, "app.config.json");
-  for (const key of ["product", "version", "sourcePack", "backend", "platform", "devServer"]) {
+  for (const key of ["product", "version", "sourcePlugin", "backend", "platform", "devServer"]) {
     if (!cfg[key]) throw new Error(`app.config.json 缺字段: ${key}`);
   }
   if (!["dev", "prod"].includes(cfg.backend.active)) {
@@ -129,8 +129,8 @@ pub const VERSION_NAME: &str = "${c.version.name}";
 /// 升级接口比对用的版本号（后端按平台 type 下发的 version 参数）
 pub const VERSION_CODE: i64 = ${c.version.code};
 
-/// 宿主契约版本（音源包与本机的接口版本，两端同步抬高）
-pub const HOST_API_VERSION: i64 = ${c.sourcePack.hostApiVersion};
+/// 宿主契约版本（平台插件与本机的接口版本，两端同步抬高）
+pub const HOST_API_VERSION: i64 = ${c.sourcePlugin.hostApiVersion};
 
 /// 本地联调后端
 pub const DEV_BASE_URL: &str = "${c.backend.dev}";
@@ -157,7 +157,7 @@ pub const UPDATE_TYPE: &str = "${c.platform.linux}";
 pub const UPDATE_TYPE: &str = "${c.platform.macos}";
 
 /// 平台号（数值形态），与 UPDATE_TYPE 同源，供 JSON 请求体 / URL 查询参数使用。
-/// 音源包 manifest 与装载上报走这个值：绝不能另写字面量，否则三平台会漂移。
+/// 平台插件 manifest 与装载上报走这个值：绝不能另写字面量，否则三平台会漂移。
 #[cfg(target_os = "windows")]
 pub const PLATFORM_CODE: i64 = ${c.platform.windows};
 #[cfg(target_os = "linux")]
@@ -202,7 +202,7 @@ mod tests {
         assert_eq!(s(&c["version"]["name"]), super::VERSION_NAME);
         assert_eq!(c["version"]["code"].as_i64().unwrap(), super::VERSION_CODE);
         assert_eq!(
-            c["sourcePack"]["hostApiVersion"].as_i64().unwrap(),
+            c["sourcePlugin"]["hostApiVersion"].as_i64().unwrap(),
             super::HOST_API_VERSION
         );
         assert_eq!(s(&c["backend"]["dev"]), super::DEV_BASE_URL);
@@ -438,11 +438,11 @@ function buildTargets(c) {
     },
     {
       file: "src/source-scripts/source-update.ts",
-      desc: "宿主契约版本（引擎包源码，值不变则不写盘）",
+      desc: "插件宿主契约版本",
       rules: [
         {
           re: /(HOST_API_VERSION\s*=\s*)\d+/,
-          to: (g) => `${g[1]}${c.sourcePack.hostApiVersion}`,
+          to: (g) => `${g[1]}${c.sourcePlugin.hostApiVersion}`,
         },
       ],
     },

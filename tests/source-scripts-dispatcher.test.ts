@@ -6,7 +6,7 @@
  * 无包/缺接口报错、resolvePlayUrl 回填命令被调用、命中线路与失败死因的记账；
  * local 源的第三方动作直接报错。
  *
- * 音源包**内部**（线路、方案、chain.json、__qtEntries）不随仓库分发，
+ * 音源插件**内部**（线路、方案、chain.json、__qtEntries）不随仓库分发，
  * 其实现与测试由独立渠道维护。
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -60,7 +60,7 @@ vi.mock("@/source-engine/client", () => ({
   }),
 }));
 
-describe("source-scripts dispatcher（纯音源包：app 只经引擎调用）", () => {
+describe("source-scripts dispatcher（纯音源插件：app 只经引擎调用）", () => {
   afterEach(() => {
     vi.resetModules();
     vi.clearAllMocks();
@@ -122,12 +122,12 @@ describe("source-scripts dispatcher（纯音源包：app 只经引擎调用）",
     );
   });
 
-  it("音源包返回结构不符：抛错而不是静默空结果", async () => {
+  it("音源插件返回结构不符：抛错而不是静默空结果", async () => {
     engineMock.phase = "ready";
     engineMock.invokeResult = {};
     const mod = await import("@/source-scripts");
     await expect(mod.getRecommendations("wyy", null, 1)).rejects.toThrow(
-      "音源包返回结构不符",
+      "音源插件返回结构不符",
     );
   });
 

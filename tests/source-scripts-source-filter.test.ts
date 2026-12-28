@@ -1,7 +1,7 @@
 /**
- * 聚合搜索的「只用这几个源」过滤（设置 → 音源包 → 聚合搜索音源）。
+ * 聚合搜索的「只用这几个源」过滤（插件中心 → 聚合搜索音源）。
  *
- * 过滤是双层的：数据包侧（新包）在发请求前就只查勾选的源；门面这层还要再过滤
+ * 过滤是双层的：插件宿主侧（新包）在发请求前就只查勾选的源；门面这层还要再过滤
  * 一遍应答 —— 因为装在旧包上时包会忽略 `sources` 字段，什么都不滤，关掉的源
  * 就会从旧包的应答里漏回来。这一层是旧包兼容的唯一保证，用用例锁住。
  */
@@ -111,11 +111,11 @@ describe("聚合搜索的源过滤", () => {
     expect(result.groups[0]?.batches.map((batch) => batch.source)).toEqual(["qq"]);
   });
 
-  it("旧包缺 searchMany 入口时直接报「数据包版本过旧」，不再扇出（也就不需要降级过滤）", async () => {
+  it("旧包缺 searchMany 入口时直接报「插件需要更新」，不再扇出（也就不需要降级过滤）", async () => {
     const mod = await import("@/source-scripts");
     engineMock.errors.set(
       "searchMany",
-      "当前数据包缺少「searchMany」接口，请到「设置 → 音源包」更新数据包",
+      "入口不存在: searchMany",
     );
     engineMock.fallback = {
       batches: [
@@ -126,7 +126,7 @@ describe("聚合搜索的源过滤", () => {
 
     await expect(
       mod.searchManyBatches(["周杰伦"], 1, 10, { sources: ["qq"] }),
-    ).rejects.toThrow(/数据包版本过旧/);
+    ).rejects.toThrow(/当前平台插件未提供/);
     expect(engineMock.calls.map((call) => call.entry)).toEqual(["searchMany"]);
   });
 });
