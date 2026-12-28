@@ -5,7 +5,7 @@ use base64::Engine;
 
 /// 官方发布公钥（ed25519 raw 32B，base64）。
 /// 与 qt-sources sources.config.json signing.publicKey、
-/// qt-uniappx services/pack-signature.uts OFFICIAL_SIGN_PUBKEY_B64 保持一致。
+/// qt-uniappx services/plugin-signature.uts OFFICIAL_SIGN_PUBKEY_HEX 保持一致。
 pub const OFFICIAL_SIGN_PUBKEY_B64: &str = "mOti+JoaX2Tn6VaP91E+TaYrth4oGaUqASv9Ot4NDcE=";
 
 /// 签名块起始标记（与 qt-sources scripts/sign-pack.mjs 同值）
@@ -113,7 +113,7 @@ mod tests {
 
     #[test]
     fn missing_block_reports_reason() {
-        let err = verify_official_signature("/*__QT_PACK__*/plain").unwrap_err();
+        let err = verify_official_signature("/*__QT_PLUGIN__*/plain").unwrap_err();
         assert!(err.contains("缺少官方签名"), "{err}");
     }
 
@@ -136,7 +136,7 @@ mod tests {
     fn verify_rejects_wrong_message() {
         // 签名对 TEST_MSG 有效；换一条消息必须验不过
         let sig = hex_to_bytes(TEST_SIG_HEX);
-        let other = b"/*__QT_PACK__*/tampered body";
+        let other = b"/*__QT_PLUGIN__*/tampered body";
         let err = verify_ed25519(other, &b64(&sig), TEST_PUBKEY_B64).unwrap_err();
         assert!(err.contains("签名不匹配"), "{err}");
     }

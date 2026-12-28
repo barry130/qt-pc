@@ -1209,12 +1209,12 @@ impl AstralClient {
         shared_http()
     }
 
-    /// 当前生效的后端基地址（音源包 manifest 直拼 URL 用）
+    /// 当前生效的后端基地址（平台插件目录 直拼 URL 用）
     pub fn base_url(&self) -> &str {
         &self.base_url
     }
 
-    /// 当前登录态下的 satoken（未登录 / 已登出为 None）。音源包 manifest 等
+    /// 当前登录态下的 satoken（未登录 / 已登出为 None）。平台插件目录 等
     /// 走 builtin_client 的自拼请求也需要随登录态附带 satoken。
     pub fn token(&self) -> Option<String> {
         self.session.read().expect("session lock").token.clone()
@@ -4239,7 +4239,7 @@ mod tests {
     #[test]
     fn sanitize_err_strips_urls_keeps_reason() {
         // reqwest 网络错误的典型形态（带请求地址）
-        let e = "error sending request for url (https://api.example.com/api/v1/app/source/manifest?platform=1103)";
+        let e = "error sending request for url (https://api.example.com/api/v1/app/source/plugins?platform=1103&hostApiVersion=2)";
         assert_eq!(sanitize_err(e), "error sending request for url (…)");
         let e2 = "Astral 请求失败: https://cdn.example.com/p/xyz/1 超时";
         assert_eq!(sanitize_err(e2), "Astral 请求失败: … 超时");
