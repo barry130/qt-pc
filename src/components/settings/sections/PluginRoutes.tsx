@@ -5,7 +5,7 @@ import { useT } from "@/lib/i18n";
 import { stripErrorUrls } from "@/lib/utils";
 import { engineInvoke } from "@/source-engine/client";
 import {
-  borrowable, canMatch, lineKey, moved, moveVisibleLine, orderedLines, removeLine, replaceRoutes, setOrder, supportsData,
+  borrowable, canMatch, lineKey, moved, moveVisibleLine, orderedLines, removeLine, replaceRoutes, routeQualityName, setOrder, supportsData, withExternalLines,
 } from "@/source-scripts/plugin-routes";
 import {
   OFFICIAL_PLATFORMS, saveRoutes, type DataCapability, type HttpLine, type LineDescriptor, type LineRef, type PlatformRoutes,
@@ -101,9 +101,9 @@ export function PluginRoutes({ state, manifest, defaults, onClose, onSaved }: {
       if (!Array.isArray(response?.lines)) throw new Error(t("plugin.verify"));
       const items = (response.lines as (LineRef & { quality: string })[]).map(ref => {
         const meta = state.plugins.find(slot => slot.manifest.platform === ref.platform)?.manifest;
-        const line = meta?.lines.find(item => item.id === ref.lineId)
+        const line = (meta && withExternalLines(state, meta).lines.find(item => item.id === ref.lineId))
           ?? state.routes[ref.platform]?.customLines?.find(item => item.id === ref.lineId);
-        return [meta?.name ?? ref.platform, line?.name ?? ref.lineId, ref.quality].join(" · ");
+        return [meta?.name ?? ref.platform, line?.name ?? ref.lineId, line?.requiresLogin ? routeQualityName(meta, ref.quality) : ref.quality].join(" · ");
       });
       setPreview({ ...query, lines: items });
     } catch (reason) { setError(stripErrorUrls(String(reason))); }
@@ -151,7 +151,7 @@ export function PluginRoutes({ state, manifest, defaults, onClose, onSaved }: {
             </Select>
             <Select className="w-36" aria-label={t("plugin.allQualities")} value={quality} onChange={e => setQuality(e.target.value)}>
               <option value="">{t("plugin.allQualities")}</option>
-              {qualities.map(key => <option key={key} value={key}>{key}</option>)}
+              {qualities.map(key => <option key={key} value={key}>{routeQualityName(manifest, key)}</option>)}
             </Select>
             <Button variant="ghost" onClick={() => setDraft(setOrder(draft, purpose, quality))}>{t("plugin.inherit")}</Button>
           </div>
@@ -172,7 +172,7 @@ export function PluginRoutes({ state, manifest, defaults, onClose, onSaved }: {
                       </>}
                     </div>
                     <div className="flex flex-wrap items-center gap-3 text-muted-foreground">
-                      <span className="break-all">{line.qualities.join(" · ")}</span>
+                      <span className="break-all">{line.qualities.map(id => line.requiresLogin ? routeQualityName(manifest, id) : id).join(" · ")}</span>
                       {line.borrow !== false && platform !== "bili" &&
                         <Checkbox label={t("plugin.borrow")} checked={!draft.noBorrow?.includes(line.id)}
                           onChange={() => patch({ noBorrow: toggle(draft.noBorrow, line.id) })} />}
@@ -196,7 +196,7 @@ export function PluginRoutes({ state, manifest, defaults, onClose, onSaved }: {
           {preview && preview.purpose === (purpose || "play") && preview.quality === (quality || "320") && (
             <div role="status">
               <p className="font-medium">{t("plugin.activeOrder", {
-                purpose: t(`plugin.${preview.purpose as "play" | "preload" | "download"}`), quality: preview.quality,
+                purpose: t(`plugin.${preview.purpose as "play" | "preload" | "download"}`), quality: routeQualityName(manifest, preview.quality),
               })}</p>
               {preview.lines.length ? <ol className="list-inside list-decimal">
                 {preview.lines.map((line, index) => <li key={index}>{line}</li>)}
@@ -243,10 +243,10 @@ export function PluginRoutes({ state, manifest, defaults, onClose, onSaved }: {
           <Checkbox label={t("plugin.aggregate")} checked={!draft.hideAggregate}
             onChange={() => patch({ hideAggregate: !draft.hideAggregate })} />
           {(["lyric", "cover"] as const).map(kind => {
-            const choices = state.plugins.filter(({ enabled, manifest: meta }) => {
+            const choices = state.plugins.filter(({ enabled, locked, manifest: meta }) => {
               const local = meta.platform === platform;
               const routes = local ? draft : state.routes[meta.platform] ?? {};
-              if (!enabled || !supportsData(meta, kind) || routes.disabledData?.includes(kind)) return false;
+              if (!enabled || locked || !supportsData(meta, kind) || routes.disabledData?.includes(kind)) return false;
               return local || (meta.platform !== "bili" && platform !== "bili" && canMatch(meta, routes));
             }).map(({ manifest: meta }) => ({ ref: meta.platform, name: meta.name }));
             const useWyy = platform !== "bili" && platform !== "wyy" && (platform === "kg" || kind === "cover");

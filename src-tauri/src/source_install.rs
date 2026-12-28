@@ -1,5 +1,6 @@
 //! Platform plugin store. Only the state pointer is mutable. A complete artifact is
 //! verified before staging, before commit and again before the engine evaluates it.
+mod compat;
 mod legacy;
 mod offline;
 
@@ -33,6 +34,10 @@ struct Version {
     manifest: Value,
     sha256: String,
     source_url: Option<String>,
+    #[serde(default)]
+    encrypted: bool,
+    #[serde(skip)]
+    key: Option<compat::SessionKey>,
 }
 
 impl Version {
@@ -309,20 +314,18 @@ fn parse(contents: &str) -> Result<Value, String> {
 
 fn verify(dir: &Path, version: &Version) -> Result<String, String> {
     let contents = read_text(&file_path(dir, &version.sha256)?, MAX_SIZE)?;
-    if digest(contents.as_bytes()) != version.sha256 || parse(&contents)? != version.manifest {
-        return Err("插件内容与安装时不一致".into());
-    }
-    Ok(contents)
+    compat::checked(version, contents)
 }
 
 fn state_at(dir: &Path) -> Result<Store, String> {
     let path = dir.join("state.json");
     if !path.exists() { return Ok(Store::default()); }
     let text = read_text(&path, 16 * MAX_SIZE)?;
-    let store: Store = serde_json::from_str(&text).map_err(|_| "插件设置无法解析，请检查本地文件")?;
+    let mut store: Store = serde_json::from_str(&text).map_err(|_| "插件设置无法解析，请检查本地文件")?;
     if store.schema != 4 || store.plugins.len() > LIMIT {
         return Err("插件设置版本不兼容".into());
     }
+    compat::restore(&mut store.plugins);
     Ok(store)
 }
 
@@ -349,6 +352,7 @@ fn update(app: &AppHandle, change: impl FnOnce(&mut Store, &Path) -> Result<(), 
             .chain(&s.previous)).map(|v| v.sha256.clone()).collect();
         change(&mut store, &dir)?;
         persist(&dir, &mut store)?;
+        compat::commit(&store.plugins);
         for hash in old_files {
             if !store.plugins.iter().any(|s| s.active.sha256 == hash ||
                 s.previous.as_ref().is_some_and(|v| v.sha256 == hash))
@@ -365,9 +369,7 @@ fn update(app: &AppHandle, change: impl FnOnce(&mut Store, &Path) -> Result<(), 
 
 fn install(dir: &Path, store: &mut Store, preview: &Preview) -> Result<(), String> {
     let version = &preview.version;
-    if parse(&preview.contents)? != version.manifest || digest(preview.contents.as_bytes()) != version.sha256 {
-        return Err("安装预览已失效".into());
-    }
+    compat::checked(version, preview.contents.clone())?;
     if store.plugins.iter().any(|s| s.active.platform() == version.platform() && s.active.id() != version.id()) {
         return Err("已有其他插件负责这个平台".into());
     }
@@ -385,7 +387,8 @@ fn install(dir: &Path, store: &mut Store, preview: &Preview) -> Result<(), Strin
         let revoked = is_revoked(&store.revoked_versions, &slot.active);
         let recovery = revoked && preview.replaces_revoked == Some(slot.active.code());
         if (version.code() < slot.active.code() && !recovery) ||
-            (version.code() == slot.active.code() && version.sha256 != slot.active.sha256) {
+            (version.code() == slot.active.code() && version.sha256 != slot.active.sha256
+                && !compat::external(&version.manifest)) {
             return Err("更新必须递增插件版本号，请使用回退功能切换上一版".into());
         }
         if version.sha256 != slot.active.sha256 {
@@ -397,6 +400,7 @@ fn install(dir: &Path, store: &mut Store, preview: &Preview) -> Result<(), Strin
             }
         } else {
             slot.active.source_url.clone_from(&version.source_url);
+            slot.active.key.clone_from(&version.key);
         }
         slot.error = None;
     } else {
@@ -415,7 +419,7 @@ fn rollback(dir: &Path, slot: &mut Slot, revoked: &Revocations) -> Result<(), St
     if is_revoked(revoked, previous) || is_revoked(revoked, &slot.active) {
         return Err("涉及已撤销的版本，请使用官方目录恢复".into());
     }
-    verify(dir, previous)?;
+    compat::check_stored(dir, previous)?;
     if previous.id() != slot.active.id() || previous.platform() != slot.active.platform() {
         return Err("回退版本标识不匹配".into());
     }
@@ -425,9 +429,7 @@ fn rollback(dir: &Path, slot: &mut Slot, revoked: &Revocations) -> Result<(), St
     Ok(())
 }
 
-fn stage(dir: &Path, contents: String, source_url: Option<String>) -> Result<Value, String> {
-    let manifest = parse(&contents)?;
-    let version = Version { manifest, sha256: digest(contents.as_bytes()), source_url };
+fn stage_version(dir: &Path, contents: String, version: Version) -> Result<Value, String> {
     let store = state_at(dir)?;
     if is_revoked(&store.revoked_versions, &version) { return Err("该插件版本已撤销".into()); }
     let current = store.plugins.iter().find(|s| s.active.id() == version.id());
@@ -438,7 +440,7 @@ fn stage(dir: &Path, contents: String, source_url: Option<String>) -> Result<Val
     previews.retain(|preview| preview.created.elapsed() < Duration::from_secs(600));
     if previews.len() >= 12 { previews.remove(0); }
     let token = format!("{:032x}", fastrand::u128(..));
-    let result = json!({ "token": token, "manifest": version.manifest, "sha256": version.sha256,
+    let result = json!({ "token": token, "manifest": version.manifest, "sha256": version.sha256, "encrypted": version.encrypted,
         "size": contents.len(), "sourceUrl": version.source_url, "installed": expected.is_some(), "recovery": replaces_revoked.is_some() });
     previews.push(Preview { token, created: Instant::now(), version, contents, expected, replaces_revoked });
     Ok(result)
@@ -481,12 +483,27 @@ pub async fn cmd_source_state(app: AppHandle) -> Result<Value, String> {
         }
         // Isolate disk corruption to the affected plugin. Never trust an editable JSON record
         // to decide whether a descriptor can be executed or can receive account data.
-        if let Err(error) = verify(&dir, &slot.active) {
+        let result = if slot.active.encrypted && slot.active.key.is_none() {
+            compat::check_stored(&dir, &slot.active)
+        } else {
+            verify(&dir, &slot.active).and_then(|text| {
+                if slot.active.encrypted && slot.active.manifest["format"] == "http" {
+                    slot.active.manifest = parse(&text)?;
+                }
+                Ok(())
+            })
+        };
+        if let Err(error) = result {
             slot.enabled = false;
             slot.error = Some(error);
         }
     }
-    let mut value = serde_json::to_value(store).map_err(|e| e.to_string())?;
+    let mut value = serde_json::to_value(&store).map_err(|e| e.to_string())?;
+    for (index, slot) in store.plugins.iter().enumerate() {
+        if slot.active.encrypted {
+            value["plugins"][index]["locked"] = slot.active.key.is_none().into();
+        }
+    }
     value["legacyDetected"] = Value::Bool(!pending.is_empty() || custom);
     value["legacyPending"] = json!(pending);
     value["legacyCustom"] = custom.into();
@@ -504,6 +521,52 @@ pub async fn cmd_source_plugin_read(app: AppHandle, id: String, revision: u64) -
     if is_revoked(&store.revoked_versions, &slot.active) { return Err("该插件版本已撤销".into()); }
     if slot.active.manifest["format"] != "script" { return Err("HTTP 插件不能执行".into()); }
     verify(&dir, &slot.active)
+}
+
+#[tauri::command(rename = "source_plugin_external")]
+pub async fn cmd_source_plugin_external(
+    app: AppHandle, token: Option<String>, id: Option<String>, revision: Option<u64>,
+) -> Result<String, String> {
+    if let Some(token) = token { return compat::inspect(&token); }
+    let _lock = WRITE_LOCK.lock().map_err(|_| "插件存储忙")?;
+    let dir = root(&app);
+    let store = state_at(&dir)?;
+    if Some(store.revision) != revision { return Err("插件状态已变化".into()); }
+    let slot = store.plugins.iter().find(|s| Some(s.active.id()) == id.as_deref() && s.enabled
+        && compat::external(&s.active.manifest)).ok_or("该脚本未启用")?;
+    verify(&dir, &slot.active)
+}
+
+#[tauri::command(rename = "source_plugin_identified")]
+pub async fn cmd_source_plugin_identified(app: AppHandle, token: String, manifest: Value) -> Result<Value, String> {
+    compat::identified(&root(&app), &token, manifest)
+}
+
+#[tauri::command(rename = "source_plugin_decrypt")]
+pub async fn cmd_source_plugin_decrypt(app: AppHandle, token: String, code: String) -> Result<Value, String> {
+    compat::unlock_candidate(&root(&app), &token, &code)
+}
+
+#[tauri::command(rename = "source_plugin_discard")]
+pub async fn cmd_source_plugin_discard(token: String) -> Result<(), String> {
+    compat::discard(&token)?;
+    PREVIEWS.lock().map_err(|_| "插件预览忙")?.retain(|file| file.token != token);
+    Ok(())
+}
+
+#[tauri::command(rename = "source_plugin_unlock")]
+pub async fn cmd_source_plugin_unlock(app: AppHandle, id: String, revision: u64, code: String) -> Result<u64, String> {
+    update(&app, |store, dir| {
+        if store.revision != revision { return Err("插件状态已变化，请刷新".into()); }
+        let slot = store.plugins.iter_mut().find(|s| s.active.id() == id && s.active.encrypted)
+            .ok_or("找不到此加密插件")?;
+        if is_revoked(&store.revoked_versions, &slot.active) { return Err("该版本已撤销".into()); }
+        slot.active.key = Some(compat::SessionKey::from_code(&code)?);
+        verify(dir, &slot.active)?;
+        slot.enabled = true;
+        slot.error = None;
+        Ok(())
+    })
 }
 
 async fn official_catalog(client: &crate::astral::AstralClient) -> Result<Value, String> {
@@ -569,7 +632,7 @@ pub async fn cmd_source_plugin_stage(
         || sha256.is_some_and(|hash| !hash.eq_ignore_ascii_case(&digest(contents.as_bytes()))) {
         return Err("文件与插件目录的大小或摘要不符".into());
     }
-    stage(&root(&app), contents, source)
+    compat::prepare(&root(&app), contents, source)
 }
 
 #[tauri::command(rename = "source_plugin_file")]
@@ -577,10 +640,10 @@ pub async fn cmd_source_plugin_file(app: AppHandle) -> Result<Option<Value>, Str
     let dir = root(&app);
     tauri::async_runtime::spawn_blocking(move || {
         let path = app.dialog().file().set_title("选择平台插件")
-            .add_filter("轻听平台插件", &["qtplugin", "json"]).blocking_pick_file();
+            .add_filter("轻听插件、LX 和 MusicFree 脚本", &["qtplugin", "json", "js"]).blocking_pick_file();
         let Some(file) = path else { return Ok(None); };
         let contents = read_text(&file.into_path().map_err(|_| "文件路径无效")?, MAX_SIZE)?;
-        stage(&dir, contents, None).map(Some)
+        compat::prepare(&dir, contents, None).map(Some)
     }).await.map_err(|e| e.to_string())?
 }
 
@@ -634,11 +697,12 @@ pub async fn cmd_source_plugin_change(
         match action.as_str() {
             "enable" => {
                 if is_revoked(&store.revoked_versions, &slot.active) { return Err("该插件版本已撤销".into()); }
-                verify(dir, &slot.active)?;
+                compat::check_stored(dir, &slot.active)?;
                 slot.enabled = true;
                 slot.error = None;
             }
             "disable" => slot.enabled = false,
+            "lock" if slot.active.encrypted => slot.active.key = None,
             "pin" => slot.pinned = true,
             "unpin" => slot.pinned = false,
             "rollback" => rollback(dir, slot, &store.revoked_versions)?,
@@ -817,7 +881,7 @@ mod tests {
     fn preview(code: u64, old: Option<&Version>) -> Preview {
         let manifest = descriptor(code);
         let contents = manifest.to_string();
-        let version = Version { manifest, sha256: digest(contents.as_bytes()), source_url: None };
+        let version = Version { manifest, sha256: digest(contents.as_bytes()), source_url: None, encrypted: false, key: None };
         Preview { token: "sample".into(), created: Instant::now(), version, contents,
             expected: old.map(|v| v.sha256.clone()), replaces_revoked: None }
     }

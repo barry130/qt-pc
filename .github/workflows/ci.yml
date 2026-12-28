@@ -1,10 +1,6 @@
 name: CI
 
 on:
-  push:
-    # 试包分支由 Release 调用本工作流，避免重复消耗三平台运行器。
-    branches: ["**", "!ci/package-*"]
-  pull_request:
   workflow_call:
 
 permissions:

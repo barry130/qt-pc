@@ -8,7 +8,7 @@ const pageModule = html.match(/<script\s+type="module">([\s\S]*?)<\/script>/)?.[
 if (!pageModule) throw new Error("source-engine page module missing");
 
 /** Execute the real page, not a copy of its private guard. Both IPC and fetch are fake boundaries. */
-async function openEngine(href = "http://tauri.localhost/source-engine/index.html", rtcLockedByNative = false) {
+async function openEngine(href = "http://tauri.localhost/source-engine/index.html", rtcLockedByNative = false, external = "") {
   const nativeFetch = vi.fn(async (_input: unknown, _init?: RequestInit) => new Response("", { status: 200 }));
   type Handler = (event: { payload: Record<string, unknown> }) => Promise<void>;
   const callbacks: Handler[] = [];
@@ -17,9 +17,12 @@ async function openEngine(href = "http://tauri.localhost/source-engine/index.htm
   const state = { schema: 4, revision: 1, platform: 1103, plugins: [] as unknown[], routes: {} };
   const builtin = vi.fn<(url: string, options: RequestInit) => Promise<unknown>>();
   const invoke = vi.fn(async (command: string, args?: {
-    event: string; handler: number; payload: Record<string, unknown>; url: string; options: RequestInit;
+    manifest?: unknown; event: string; handler: number; payload: Record<string, unknown>; url: string; options: RequestInit;
   }) => {
     if (command === "source_state") return state;
+    if (command === "source_plugin_external") return external;
+    if (command === "source_plugin_identified") return { manifest: args?.manifest, token: "ok" };
+    if (command === "source_plugin_read") throw new Error("external scripts cannot be official");
     if (!args) return null;
     if (command === "plugin:event|listen") listeners.set(args.event, callbacks[args.handler]!);
     if (command === "plugin:event|emit") replies.set(args.event, args.payload);
@@ -35,6 +38,7 @@ async function openEngine(href = "http://tauri.localhost/source-engine/index.htm
   const location = new URL(href);
   const context = createContext({
     URL, URLSearchParams, Request, Response, TextEncoder, TextDecoder, setTimeout, clearTimeout,
+    atob, btoa, performance, crypto: globalThis.crypto,
     ...networkConstructors,
     location, navigator: { sendBeacon }, fetch: nativeFetch,
     Window: { prototype: { fetch: nativeFetch } }, Navigator: { prototype: { sendBeacon } },
@@ -48,7 +52,9 @@ async function openEngine(href = "http://tauri.localhost/source-engine/index.htm
     ]) Object.defineProperty(context, name, { value: undefined, writable: false, configurable: false });
   }
   const host = readFileSync(new URL("../src-tauri/src/plugin_host.js", import.meta.url), "utf8");
-  await new Script(`(async () => { ${pageModule.replace("/*__PLUGIN_HOST__*/", () => host)} })()`, { filename: "source_engine_page.html" })
+  const compat = external ? readFileSync(new URL("../src-tauri/src/compat_runtime.js", import.meta.url), "utf8") : "";
+  const code = pageModule.replace("/*__PLUGIN_HOST__*/", () => host).replace("/*__PLUGIN_COMPAT__*/", () => compat);
+  await new Script("(async () => { " + code + " })()", { filename: "source_engine_page.html" })
     .runInContext(context, { timeout: 1_000 });
   expect(invoke).toHaveBeenCalledWith("source_state");
   expect(nativeFetch).not.toHaveBeenCalled();
@@ -252,4 +258,25 @@ describe("source-engine real-page network boundary", () => {
     await expect(page.fetch("other://localhost/engine/runtime.json")).rejects.toThrow();
     expect(page.nativeFetch).toHaveBeenCalledTimes(2);
   });
+});
+
+it("inspects MusicFree in the shipped VM and removes its data source on lock", async () => {
+  const plugin = "module.exports={platform:'测试音乐',version:'2.1.0',search(query){" +
+    "if(typeof __TAURI_INTERNALS__!=='undefined'||typeof window!=='undefined')throw Error('host');" +
+    "return {data:[{id:'1',title:query,artist:'测试人'}]}}};";
+  const page = await openEngine(undefined, false, plugin);
+  const call = async (entry: string, args: Record<string, unknown> = {}) => {
+    const answer = await page.send({kind:"invoke", entry, args});
+    expect(answer.error).toBeUndefined();
+    return JSON.parse(String(answer.result));
+  };
+  const { manifest } = await call("inspectExternalPlugin", { token:"preview" });
+  expect(manifest.format).toBe("musicfree");
+  page.state.plugins = [{ enabled:true, manifest }];
+  await page.refresh();
+  expect((await call("search", {source:manifest.platform, keyword:"搜索测试"})).list[0].name).toBe("搜索测试");
+  page.state.plugins = [{ enabled:true, locked:true, manifest }];
+  await page.refresh();
+  expect((await call("sourceRegistry")).sources).toHaveLength(0);
+  expect(page.nativeFetch).not.toHaveBeenCalled();
 });

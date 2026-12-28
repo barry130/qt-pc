@@ -12,11 +12,12 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 beforeEach(() => invoke.mockReset());
 
 describe("plugin catalogs", () => {
-  it("accepts only HTTPS declarations or plugin files and rejects executable link imports", () => {
+  it("accepts HTTPS plugin files and isolated scripts without embedded credentials", () => {
     expect(HOST_API_VERSION).toBe(2);
     expect(isPluginLink("https://example.org/p.qtplugin?a=b")).toBe(true);
     expect(isPluginLink("https://example.org/p.json")).toBe(true);
-    for (const url of ["http://example.org/p.json", "https://example.org/music.js", "https://x@example.org/p.qtplugin", "invalid"]) {
+    expect(isPluginLink("https://example.org/music.js")).toBe(true);
+    for (const url of ["http://example.org/p.json", "https://example.org/music.exe", "https://x@example.org/p.qtplugin", "invalid"]) {
       expect(isPluginLink(url)).toBe(false);
     }
   });

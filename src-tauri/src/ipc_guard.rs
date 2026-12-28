@@ -8,7 +8,7 @@ use tauri::Runtime;
 use crate::lyric_window::LYRIC_WINDOW_LABEL;
 use crate::source_window::SOURCE_ENGINE_LABEL;
 
-/// 受限窗口只允许加载已验证的官方插件。
+/// 受限窗口只执行已验签的官方代码，第三方脚本只交给 QuickJS。
 pub(crate) const RESTRICTED_WINDOW: &str = SOURCE_ENGINE_LABEL;
 
 /// 受限窗口允许调用的应用命令 —— 即引擎页 `source_engine_page.html` 实际用到的全集。
@@ -21,6 +21,8 @@ pub(crate) const ENGINE_ALLOWED_COMMANDS: &[&str] = &[
     "source_state",
     "source_policy_get",
     "source_plugin_read",
+    "source_plugin_external",
+    "source_plugin_identified",
     "source_plugin_failed",
     "source_plugin_report",
 ];
@@ -152,6 +154,9 @@ mod tests {
             "source_plugin_change",
             "source_plugin_stage",
             "source_plugin_file",
+            "source_plugin_decrypt",
+            "source_plugin_discard",
+            "source_plugin_unlock",
             "source_plugin_repositories",
             "source_plugin_catalog",
             "source_plugin_routes",

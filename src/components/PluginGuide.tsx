@@ -29,7 +29,7 @@ export function PluginGuide(): React.JSX.Element | null {
   const refresh = useCallback(async () => {
     try {
       const state = await getSourceState();
-      setEmpty(!state.plugins.some(slot => slot.enabled));
+      setEmpty(!state.plugins.some(slot => slot.enabled && !slot.locked && slot.manifest.format !== "lx"));
       setLegacy(state.legacyDetected);
       setPendingUpgrade(!!state.legacyPending?.length);
     } catch {

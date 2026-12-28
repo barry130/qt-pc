@@ -110,14 +110,21 @@
   }
 
   function validateManifest(meta) {
-    check(record(meta) && meta.apiVersion === 2 && ["script", "http"].includes(meta.format), "仅支持 API 2 平台插件");
+    check(record(meta) && meta.apiVersion === 2 && ["script", "http", "lx", "musicfree"].includes(meta.format), "仅支持 API 2 平台插件");
     check(/^[a-z][a-z0-9_-]{0,31}$/.test(meta.platform) && validId(meta.platform) &&
       !["local", "podcast", "broadcast", "all", "aggregate", "download", "file"].includes(meta.platform) && validId(meta.id) && short(meta.name), "无效的平台或插件标识");
     check(Number.isSafeInteger(meta.versionCode) && meta.versionCode > 0 && short(meta.versionName), "无效的插件版本");
     check(Array.isArray(meta.systems) && meta.systems.length > 0 && meta.systems.every(Number.isSafeInteger), "未声明支持的系统");
     check(Array.isArray(meta.permissions) && meta.permissions.every(p => ["network", "account"].includes(p)), "无效的插件权限");
     const http = meta.format === "http";
-    if (http) {
+    const external = meta.format === "lx" || meta.format === "musicfree";
+    if (external) {
+      const prefix = meta.format === "lx" ? "lx" : "mf";
+      const hash = meta.id.slice(3);
+      check(/^[a-f0-9]{20}$/.test(hash) && meta.id === prefix + "." + hash && meta.platform === prefix + "_" + hash &&
+        !meta.auth && meta.permissions.length === 1 && meta.permissions[0] === "network", "外部脚本身份或权限无效");
+      if (prefix === "mf") check(record(meta.data) && Array.isArray(meta.methods), "MusicFree 数据能力无效");
+    } else if (http) {
       check(!reserved.includes(meta.platform) && !/^quietmusic\./i.test(meta.id) && !meta.auth &&
         meta.permissions.length === 1 && meta.permissions[0] === "network", "HTTP 插件不能占用官方平台或请求账号权限");
       check(Array.isArray(meta.domains) && meta.domains.length > 0 && meta.domains.length <= 20 &&
@@ -133,6 +140,13 @@
     const ids = new Set();
     for (const line of meta.lines) {
       validateLine(line, http, meta.domains);
+      if (external) {
+        const key = meta.id.replace(".", ":");
+        const target = { wy: "wyy", tx: "qq", kg: "kg", kw: "kw", mg: "migu" };
+        check(!line.requiresLogin && !line.request && line.kind === meta.format && line.qualities.every(q => ordinary.includes(q)) &&
+          (meta.format === "lx" ? own(target, line.lxSource) && target[line.lxSource] === line.targetPlatform &&
+            line.id === key + ":" + line.targetPlatform : line.id === key), "外部脚本线路声明无效");
+      }
       check(!ids.has(line.id), "重复的线路标识 " + line.id);
       ids.add(line.id);
     }
@@ -380,7 +394,15 @@
       results.clear();
       statuses.clear();
     };
-    const ordered = () => distinct([...policy.order, ...plugins.keys()]).filter(allowed);
+    const ordered = () => distinct([...policy.order, ...plugins.keys()]).filter(id => allowed(id) && metadata(id).format !== "lx");
+    const lxSlots = [...plugins.values()].filter(slot => slot.manifest.format === "lx" && slot.enabled !== false && slot.manifest.systems.includes(platform));
+    async function external(meta) {
+      const compat = options.compat || root.QuietMusicCompat;
+      check(compat && options.loadExternal && ["lx", "musicfree"].includes(meta.format), "第三方插件引擎不可用");
+      const source = await options.loadExternal(meta.id);
+      check(!disposed && typeof source === "string" && source.length, "插件已锁定或关闭");
+      return { compat, source };
+    }
     const api = async id => {
       const meta = available(id);
       check(meta.format === "script", "仅签名插件可用");
@@ -434,6 +456,8 @@
       const disabled = list(route(id).disabledData);
       if (disabled.includes(entry) || disabled.includes(feature)) return false;
       if (entry === "getSourceQualities") return true;
+      if (meta.format === "lx") return false;
+      if (meta.format === "musicfree") return !accountEntries.includes(entry) && feature !== "account" && meta.data?.[entry] === true;
       if (meta.format === "http") return !!meta.data?.[entry];
       if (accountEntries.includes(entry) || feature === "account") return !disabled.includes("account") && !!meta.auth && meta.permissions.includes("account");
       // Discovery can be absent while an existing album, chart or playlist remains readable.
@@ -443,11 +467,21 @@
 
     function allLines(id) {
       const meta = metadata(id);
-      return [...list(meta?.lines), ...list(route(id).customLines).map(line => ({ ...line, kind: "http", custom: true }))];
+      // Signed v2 manifests can still contain input aliases alongside their native tiers.
+      // Normalize a view only, preserving the signed descriptor for load-time verification.
+      const profile = list(meta?.auth?.officialQualities);
+      const lines = list(meta?.lines).map(line => {
+        if (!line.requiresLogin || !profile.length) return line;
+        const qualities = profile.map(item => item.id).filter(key => line.qualities.includes(key));
+        return { ...line, qualities };
+      });
+      const extensions = lxSlots.flatMap(({ manifest }) => manifest.lines.filter(line => line.targetPlatform === id)
+        .map(line => ({ ...line, provider: manifest.platform })));
+      return [...lines, ...extensions, ...list(route(id).customLines).map(line => ({ ...line, kind: "http", custom: true }))];
     }
 
     function registry() {
-      const sources = [...plugins.values()].filter(slot => slot.enabled !== false &&
+      const sources = [...plugins.values()].filter(slot => slot.manifest.format !== "lx" && slot.enabled !== false &&
         slot.manifest.systems.includes(platform)).map(({ manifest: meta, enabled }) => {
         const http = meta.format === "http";
         const info = http ? { name: meta.name, short: meta.short || meta.name, color: meta.color,
@@ -481,7 +515,11 @@
       const token = capture([id], "meta");
       let value;
       if (meta.format === "http") value = await httpData(meta, entry, args, request);
-      else {
+      else if (meta.format === "musicfree") {
+        const { compat, source } = await external(meta);
+        current(token);
+        value = await compat.data(source, meta, entry, args, (url, opts) => { current(token); return request(url, opts); }, platform);
+      } else {
         const pending = authWrites.get("meta/" + id);
         if (pending) await pending;
         current(token);
@@ -606,6 +644,19 @@
       return ordinary.find(key => aliases[key] === quality) || quality;
     };
 
+    function targetQualities(origin, target, line, tier) {
+      const aliases = metadata(target)?.auth?.officialAliases;
+      return distinct(tier.flatMap(key => {
+        const mapped = equivalent(origin, key);
+        const candidates = origin === target ? [key, mapped] : [mapped];
+        if (!line.requiresLogin) return candidates;
+        // A legacy alias can be a downgrade (e.g. 24-bit -> 16-bit). Only accept it
+        // in its actual tier so a strict request never silently falls through.
+        const native = own(aliases, mapped) ? aliases[mapped] : mapped;
+        return [native, ...candidates].filter(id => equivalent(target, id) === mapped);
+      }));
+    }
+
     function rankedLines(id, quality, purpose) {
       const prefs = route(id);
       const lines = allLines(id);
@@ -671,12 +722,8 @@
         if (rank && (prefs.strategy === "strict" || args.strictQuality)) break;
         for (const [position, choice] of choices.entries()) {
           const { line, platform: target } = choice;
-          const ids = distinct(tier.flatMap(key => {
-            const mapped = equivalent(args.platform, key);
-            const alias = metadata(target)?.auth?.officialAliases?.[mapped];
-            return [key, mapped, alias].filter(Boolean);
-          }));
-          if (choice.quality && !ids.includes(choice.quality)) continue;
+          const ids = targetQualities(args.platform, target, line, tier);
+          if (choice.quality && !ids.includes(choice.quality) && !tier.includes(choice.quality)) continue;
           const resolved = ids.find(key => line.qualities.includes(key));
           const key = keyOf(choice) + "/" + resolved;
           if (!resolved || seen.has(key)) continue;
@@ -768,7 +815,8 @@
         current(token);
         if (Date.now() >= deadline) break;
         const manifest = available(id);
-        const referer = manifest.format === "script" && !line.custom ? manifest.referer || "" : "";
+        const provider = line.kind === "lx" ? metadata(line.provider) : manifest.format === "musicfree" && !line.custom ? manifest : null;
+        const referer = manifest.format === "script" && !line.custom && !provider ? manifest.referer || "" : "";
         const ownBudget = !cross && !manual && (route(source).strategy || "original") === "original";
         const attemptDeadline = Math.min(deadline - (ownBudget ? reserve : 0),
           Date.now() + (manual && args.preferred.strict ? 8500 : 4200));
@@ -779,9 +827,20 @@
             const instance = manifest.format === "script" ? await api(id) : null;
             const resolver = line.custom || manifest.format === "http" ? line.request : null;
             current(token);
-            const value = resolver ? await httpRequest(resolver, {
-              ...song, platform: id, quality: resolver.qualityMap?.[task.quality] ?? task.quality,
-            }, request, line.custom ? undefined : manifest.domains) : await instance.resolve(line.id, song, task.quality);
+            let value;
+            if (provider) {
+              const { source, compat } = await external(provider);
+              current(token);
+              value = await compat.play(source, provider, line, song, task.quality, (url, opts) => {
+                current(token);
+                check(!cancelled, "取链超时");
+                return request(url, opts);
+              }, platform);
+            } else if (resolver) {
+              value = await httpRequest(resolver, {
+                ...song, platform: id, quality: resolver.qualityMap?.[task.quality] ?? task.quality,
+              }, request, line.custom ? undefined : manifest.domains);
+            } else value = await instance.resolve(line.id, song, task.quality);
             current(token);
             const url = media(value);
             check(!cancelled && url && Date.now() < attemptDeadline, "未取得可播放地址");
@@ -921,8 +980,15 @@
       pluginCheck: async ({ platform: id }) => {
         check(plugins.has(id), "平台插件未加载");
         // A disabled platform must never be initialized just to run a self-test.
-        if (!allowed(id)) return { ok: true, deferred: true };
-        if (metadata(id).format === "script") await api(id);
+        const slot = plugins.get(id);
+        const meta = slot.manifest;
+        if (!allowed(id) && !(meta.format === "lx" && lxSlots.includes(slot))) return { ok: true, deferred: true };
+        if (meta.format === "script") await api(id);
+        if (meta.format === "lx" || meta.format === "musicfree") {
+          const { compat, source } = await external(meta);
+          const inspected = await compat.inspect(source, platform);
+          check(inspected.id === meta.id && inspected.versionCode === meta.versionCode, "插件身份不匹配");
+        }
         return { ok: true };
       },
       pluginInfo: () => ({ hostApiVersion: 2, sourcePolicyVersion: 1, platforms: ordered() }),

@@ -23,7 +23,7 @@ function candidates(state: SourceStateVo, entries: CatalogEntry[]): CatalogEntry
 
 async function verifiedToken(offer: CatalogEntry): Promise<string | null> {
   const item = await previewPlugin(offer);
-  if (!item || item.installed) return null;
+  if (!item || "pending" in item || item.installed) return null;
   const result = await engineInvoke("validatePluginManifest", { manifest: item.manifest });
   return result?.ok === true ? item.token : null;
 }
