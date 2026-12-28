@@ -37,7 +37,7 @@ jobs:
           set -o pipefail
           (
             set -e
-            pnpm exec vitest run tests/plugin-center.test.tsx --configLoader native --reporter=verbose > "$RUNNER_TEMP/dialogs" 2>&1 || { grep -E 'FAIL |^Error:|^AssertionError:|^ *Tests|Test Files|^TypeError:|^SyntaxError:|TestingLibraryElementError|^Expected|^Received|^ +[❯]|^ *[+−-] |role="alert"|^ *[0-9]+\|' "$RUNNER_TEMP/dialogs" | cut -c1-170 | tail -65; exit 1; }
+            pnpm exec vitest run tests/plugin-center.test.tsx tests/source-engine-network-guard.test.ts --configLoader native --reporter=verbose > "$RUNNER_TEMP/dialogs" 2>&1 || { grep -E 'FAIL |^Error:|^AssertionError:|^ *Tests|Test Files|^TypeError:|^SyntaxError:|TestingLibraryElementError|^Expected|^Received|^ +[❯]|^ *[+−-] |role="alert"|^ *[0-9]+\|' "$RUNNER_TEMP/dialogs" | cut -c1-170 | tail -65; exit 1; }
             tail -7 "$RUNNER_TEMP/dialogs"
           ) 2>&1 | tee "$RUNNER_TEMP/step-2.log"
       - name: Check 3

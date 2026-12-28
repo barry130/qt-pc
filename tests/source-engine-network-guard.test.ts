@@ -10,9 +10,22 @@ if (!pageModule) throw new Error("source-engine page module missing");
 /** Execute the real page, not a copy of its private guard. Both IPC and fetch are fake boundaries. */
 async function openEngine(href = "http://tauri.localhost/source-engine/index.html", rtcLockedByNative = false) {
   const nativeFetch = vi.fn(async (_input: unknown, _init?: RequestInit) => new Response("", { status: 200 }));
-  const invoke = vi.fn(async (command: string) => command === "source_state"
-    ? { schema: 4, revision: 1, platform: 1103, plugins: [], routes: {} }
-    : null);
+  type Handler = (event: { payload: Record<string, unknown> }) => Promise<void>;
+  const callbacks: Handler[] = [];
+  const listeners = new Map<string, Handler>();
+  const replies = new Map<string, Record<string, unknown>>();
+  const state = { schema: 4, revision: 1, platform: 1103, plugins: [] as unknown[], routes: {} };
+  const builtin = vi.fn<(url: string, options: RequestInit) => Promise<unknown>>();
+  const invoke = vi.fn(async (command: string, args?: {
+    event: string; handler: number; payload: Record<string, unknown>; url: string; options: RequestInit;
+  }) => {
+    if (command === "source_state") return state;
+    if (!args) return null;
+    if (command === "plugin:event|listen") listeners.set(args.event, callbacks[args.handler]!);
+    if (command === "plugin:event|emit") replies.set(args.event, args.payload);
+    if (command === "builtin_request") return builtin(args.url, args.options);
+    return null;
+  });
   const networkConstructors = Object.fromEntries([
     "XMLHttpRequest", "WebSocket", "EventSource", "Worker", "SharedWorker",
     "RTCPeerConnection", "webkitRTCPeerConnection", "mozRTCPeerConnection",
@@ -21,11 +34,11 @@ async function openEngine(href = "http://tauri.localhost/source-engine/index.htm
   const sendBeacon = vi.fn(() => true);
   const location = new URL(href);
   const context = createContext({
-    URL, URLSearchParams, Request, Response, TextEncoder, TextDecoder,
+    URL, URLSearchParams, Request, Response, TextEncoder, TextDecoder, setTimeout, clearTimeout,
     ...networkConstructors,
     location, navigator: { sendBeacon }, fetch: nativeFetch,
     Window: { prototype: { fetch: nativeFetch } }, Navigator: { prototype: { sendBeacon } },
-    __TAURI_INTERNALS__: { invoke, transformCallback: vi.fn(() => 1) },
+    __TAURI_INTERNALS__: { invoke, transformCallback: (callback: Handler) => callbacks.push(callback) - 1 },
   });
   context.window = context;
   if (rtcLockedByNative) {
@@ -39,8 +52,65 @@ async function openEngine(href = "http://tauri.localhost/source-engine/index.htm
     .runInContext(context, { timeout: 1_000 });
   expect(invoke).toHaveBeenCalledWith("source_state");
   expect(nativeFetch).not.toHaveBeenCalled();
-  return { fetch: context.fetch as typeof fetch, nativeFetch, context, networkConstructors, sendBeacon };
+  const refresh = () => listeners.get("source-plugins-changed")!({ payload: {} });
+  let requestId = 0;
+  const send = async (payload: Record<string, unknown>) => {
+    const id = ++requestId;
+    await listeners.get("source-engine-request")!({ payload: { ...payload, requestId: id } });
+    const reply = replies.get("source-engine-response")!;
+    expect(reply.requestId).toBe(id);
+    return reply;
+  };
+  return { fetch: context.fetch as typeof fetch, nativeFetch, context, networkConstructors, sendBeacon,
+    state, builtin, refresh, send };
 }
+
+it("runs the desktop plugin RPC, preserves the original track and drops a disabled fallback on reload", async () => {
+  const page = await openEngine();
+  const plugin = (platform: string, ids: string[]) => ({
+    enabled: true,
+    manifest: {
+      apiVersion: 2, id: "test." + platform, platform, name: platform, versionName: "1", versionCode: 1,
+      format: "http", systems: [1103], permissions: ["network"], domains: ["example.org"],
+      data: { search: { url: "https://example.org/search?keyword={keyword}", path: "songs" } },
+      lines: ids.map(id => ({ id, name: id, qualities: ["320"], request: { url: "https://example.org/" + id + "/{id}" } })),
+    },
+  });
+  page.state.plugins = [plugin("origin", []), plugin("borrow", ["ignored", "selected"])];
+  const route = { fallback: [{ platform: "borrow", lineId: "selected" }] };
+  page.state.routes = { origin: route };
+  await page.refresh();
+  const invoke = async (entry: string, args: Record<string, unknown>) => {
+    const reply = await page.send({ kind: "invoke", entry, args });
+    expect(reply.error).toBeUndefined();
+    return JSON.parse(String(reply.result));
+  };
+  expect(await invoke("defaultPluginRoutes", { platform: "origin" })).toEqual({ fallback: [] });
+  expect(await invoke("validatePluginRoute", { route })).toEqual({ ok: true });
+  expect(await invoke("routePreview", { platform: "origin", quality: "320" })).toEqual({
+    lines: [{ platform: "borrow", lineId: "selected", quality: "320" }],
+  });
+  const song = { id: "123", name: "Moon", singer: "Star", interval: 180 };
+  const payload = { kind: "resolve", source: "origin", song, quality: "320", purpose: "download" };
+  page.builtin.mockResolvedValueOnce({ statusCode: 200, body: { songs: [{ ...song, id: "789" }] } })
+    .mockResolvedValueOnce({ statusCode: 200, body: "https://cdn.example.org/file.mp3" })
+    .mockResolvedValueOnce({ statusCode: 206, headers: {
+      "content-type": "audio/mpeg", "content-range": "bytes 0-63/7200000",
+    }, body: "ID3" });
+  expect(await page.send(payload)).toMatchObject({
+    url: "https://cdn.example.org/file.mp3", source: "origin", actualQuality: "320",
+    line: { platform: "borrow", lineId: "selected", kind: "cross", targetSong: { id: "789" } },
+  });
+  expect(page.builtin.mock.calls.map(([url]) => url)).toEqual([
+    "https://example.org/search?keyword=Moon%20Star", "https://example.org/selected/789", "https://cdn.example.org/file.mp3",
+  ]);
+  page.state.revision++;
+  page.state.routes = { origin: { fallback: [] } };
+  await page.refresh();
+  expect(await page.send(payload)).toMatchObject({ url: "", error: expect.stringContaining("没有符合设置的线路") });
+  expect(page.builtin).toHaveBeenCalledTimes(3);
+  expect(page.nativeFetch).not.toHaveBeenCalled();
+});
 
 describe("source-engine real-page network boundary", () => {
   it("cannot restore native fetch by replacing or deleting the guarded global", async () => {
