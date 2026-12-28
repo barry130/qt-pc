@@ -1,4 +1,4 @@
-d918315a2c86c547d4eedbd14f61567f07d56644 success 52281737682
+61a996b288834fb5614ea9bb8abcb6fdc4cf9d3b success 52288213135
 == step-1.log
 Progress: resolved 1, reused 0, downloaded 0, added 0
 Packages are hard linked from the content-addressable store to the virtual store.
@@ -29,20 +29,20 @@ $ eslint .
 
  RUN  v5.1.2 /home/runner/work/qt-pc/qt-pc
 
-··················
+····················
 
  Test Files  3 passed (3)
-      Tests  18 passed (18)
-   Start at  11:05:54
-   Duration  1.26s (environment 34%, tests 27%, transform 22%, import 16%, setup 1%)
+      Tests  20 passed (20)
+   Start at  11:46:23
+   Duration  1.27s (environment 33%, tests 27%, transform 24%, import 15%, setup 1%)
 
 == step-7.log
 == step-8.log
  Test Files  255 passed (255)
-      Tests  2736 passed (2736)
-   Start at  11:05:55
-   Duration  54.39s (tests 42%, environment 36%, import 16%, transform 5%, setup 1%, worker 1%)
+      Tests  2739 passed (2739)
+   Start at  11:46:25
+   Duration  55.11s (tests 41%, environment 36%, import 16%, transform 5%, setup 1%, worker 1%)
 
-    Isolate  255 workers spawned · ~265ms startup each (spawn + environment, per file)
-             at least ~22.24s faster with isolate: false — reuses workers across files instead of one per file
+    Isolate  255 workers spawned · ~270ms startup each (spawn + environment, per file)
+             at least ~22.69s faster with isolate: false — reuses workers across files instead of one per file
 
