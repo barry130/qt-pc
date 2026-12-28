@@ -314,7 +314,7 @@ export function SourceAccountsPage(): React.JSX.Element {
   const startWebLogin = (item: SourceCard): void => {
     if (!item.webLogin || webLoginBusy !== null) return;
     if (!sourceEnabled(item.id)) {
-      toast("该音乐源已关闭，可在插件中心中启用后登录");
+      toast("该音乐源已关闭，可在插件中心启用后登录");
       return;
     }
     setWebLoginBusy(item.id);

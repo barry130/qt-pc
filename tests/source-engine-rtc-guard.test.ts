@@ -101,7 +101,7 @@ describe("shared source-engine DocumentStart RTC artifact", () => {
       .runInContext(realm.frame);
     expect(realm.ipc).toHaveBeenCalledWith("source_state");
     await realm.frame.fetch("ipc://localhost/test", { method: "POST", body: "IPC_CANARY" });
-    await realm.frame.fetch("/script/synthetic/meta-bundle.js");
+    await realm.frame.fetch("/script/synthetic/quietmusic.test.qtplugin");
     expect(realm.fetch).toHaveBeenCalledTimes(2);
     for (const factory of Object.values(realm.factories)) expect(factory).not.toHaveBeenCalled();
   });
