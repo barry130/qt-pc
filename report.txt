@@ -1,152 +1,267 @@
-45e50641d5838ce89c329942d61730e5d5dab886 success 52222572251
+801f52d9ce5bc6d4d0560b244f2958e7e238b476 failure 52223913342
 == step-1.log
-test recognition::tests::cancellation_between_attempts_prevents_more_queries ... ok
-test recognition::tests::parses_song_metadata_and_audio_offset ... ok
-test recognition::tests::live_capture_errors_and_network_failures_are_not_catalog_misses ... ok
-test recognition::tests::quiet_first_window_does_not_prevent_a_later_music_match ... ok
-test recognition::tests::short_audio_is_only_queried_once ... ok
-test recognition::tests::retries_use_newly_recorded_audio_and_report_progress ... ok
-test recognition::tests::match_stops_retries_and_preserves_capture_relative_offset ... ok
-test recommend::tests::below_threshold_mix_is_hidden ... ok
-test recommend::tests::clearing_listen_stats_empties_mixes_and_history ... ok
-test recommend::tests::empty_db_has_no_mixes ... ok
-test recommend::tests::mix_tracks_by_key_and_unknown ... ok
-test recommend::tests::mixes_fixed_order_subtitles_and_covers ... ok
-test runtime_config::tests::dev_backend_ignores_private_config ... ok
-test runtime_config::tests::empty_suffix_list_matches_nothing ... ok
-test runtime_config::tests::host_match_is_not_a_suffix_trap ... ok
-test runtime_config::tests::normalized_input_still_matches ... ok
-test runtime_config::tests::private_config_applies_only_for_prod ... ok
-test runtime_config::tests::prod_backend_never_resolves_to_empty ... ok
-test runtime_config::tests::suffix_normalization ... ok
-test scrobble::tests::auth_responses_are_parsed ... ok
-test scrobble::tests::credentials_only_apply_when_enabled_and_connected ... ok
-test scrobble::tests::disabled_target_backlog_does_not_starve_enabled_one ... ok
-test scrobble::tests::flush_clears_queue_when_no_target_enabled ... ok
-test scrobble::tests::flush_retries_on_network_error_and_gives_up_on_auth_error ... ok
-test scrobble::tests::flush_sends_both_targets_and_marks_sent ... ok
-test scrobble::tests::lastfm_begin_and_finish_store_session ... ok
-test scrobble::tests::lastfm_errors_are_parsed_and_classified ... ok
-test scrobble::tests::listenbrainz_connect_validates_and_disconnect_clears ... ok
-test scrobble::tests::listenbrainz_now_playing_has_no_timestamp ... ok
-test scrobble::tests::listenbrainz_payload_is_import_with_listened_at ... ok
-test scrobble::tests::listenbrainz_validates_via_get_with_token_scheme ... ok
-test scrobble::tests::scrobble_params_use_contiguous_indices ... ok
-test scrobble::tests::scrobble_threshold_matches_lastfm_rules ... ok
-test scrobble::tests::settings_flags_default_to_off ... ok
-test scrobble::tests::signed_form_carries_signature_and_json_format ... ok
-test scrobble::tests::view_reports_connection_and_queue_state ... ok
-test search_bridge::tests::ready_flag_defaults_false ... ok
-test search_bridge::tests::reply_unknown_id_is_ignored ... ok
-test shortcuts::tests::custom_overrides_merge_with_defaults ... ok
-test shortcuts::tests::defaults_cover_all_actions_and_exclude_ctrl_f ... ok
-test shortcuts::tests::save_validates_and_reloads ... ok
-test single_instance::tests::forwards_arguments_to_the_running_desktop_and_releases_name ... ignored, requires an isolated dbus-run-session
-test smart_playlist::tests::bpm_filter_uses_tagged_tempo_only ... ok
-test smart_playlist::tests::empty_rules_return_the_whole_library ... ok
-test smart_playlist::tests::every_ui_sort_option_is_executable ... ok
-test smart_playlist::tests::like_rules_use_the_liked_songs_table ... ok
-test smart_playlist::tests::limit_and_sort_are_applied ... ok
-test smart_playlist::tests::missing_tracks_never_show_up ... ok
-test smart_playlist::tests::smart_playlist_round_trips_and_snapshots_as_static ... ok
-test smart_playlist::tests::text_and_number_rules_filter_the_library ... ok
-test smart_playlist::tests::unknown_fields_and_bad_values_are_ignored_not_fatal ... ok
-test source_install::tests::atomic_update_survives_reload_rejects_stale_confirmation_and_supports_rollback ... ok
-test source_install::tests::descriptors_reject_unsafe_identity_and_invalid_network_capabilities ... ok
-test source_policy::tests::empty_is_distinct_from_unconfigured ... ok
-test source_policy::tests::known_platforms_survive_storage_round_trip_and_old_policies_remain_valid ... ok
-test source_policy::tests::rejects_invalid_version_ids_and_duplicates ... ok
-test source_policy::tests::unknown_platforms_survive_package_changes ... ok
-test source_window::tests::engine_url_paths ... ok
-test style_analysis::acoustic::tests::periodic_kick_train_detects_120_bpm ... ok
-test recognition::tests::unmatched_audio_uses_three_distinct_segments_and_stops ... ok
-test style_analysis::acoustic::tests::resample_44100_to_16000_preserves_duration ... ok
-test style_analysis::discogs::tests::averages_patch_predictions_and_keeps_discogs_class_identity ... ok
-test style_analysis::acoustic::tests::pure_sine_reports_expected_centroid_low_flatness_and_unit_band_sum ... ok
-test style_analysis::discogs::tests::normalize_prediction_row_uses_sigmoid_for_logits ... ok
-test style_analysis::discogs::tests::chunked_sinc_resampler_matches_one_shot_resampler ... ok
-test style_analysis::discogs::tests::prepare_full_track_patches_rejects_pure_silence ... ok
-test style_analysis::discogs::tests::prepares_six_point_four_seconds_as_five_overlapping_effnet_patches ... ok
-test style_analysis::discogs::tests::rejects_audio_shorter_than_one_effnet_patch ... ok
-test style_analysis::discogs::tests::resample_to_16k_sinc_attenuates_aliasing_above_nyquist ... ok
-test style_analysis::discogs::tests::slaney_mel_points_match_essentia_linear_and_log_regions ... ok
-test style_analysis::discogs::tests::unit_tri_filterbank_normalizes_high_bands_against_bandwidth ... ok
-test style_analysis::ffi::tests::parses_audioset_csv_with_quoted_names ... ok
-test style_analysis::model::tests::discogs_inference_with_shared_runtime ... ignored, explicit Discogs-EffNet model and verified live subtitle runtime required
-test style_analysis::model::tests::model_download_urls_use_cnb_release_url ... ok
-test style_analysis::model::tests::needs_install_detects_missing_or_invalid_model ... ok
-test style_analysis::model::tests::standalone_runtime_verification_rejects_same_size_tampered_library ... ok
-test recognition::tests::silence_errors_and_network_failures_are_not_retried_as_catalog_misses ... ok
-test style_analysis::offline::tests::decode_file_to_16k_mono_reads_stereo_wav_and_respects_cue_window ... ok
-test style_analysis::offline::tests::temp_audio_file_cleans_up_on_drop ... ok
-test style_analysis::tags::tests::parses_bpm_bounds_and_wire_format ... ok
-test style_analysis::offline::tests::offline_download_rejects_partial_audio_and_cleans_up ... ok
-test subtitle_models::tests::cancelled_or_invalid_selection_preserves_saved_root ... ok
-test subtitle_models::tests::custom_root_reopens_and_reset_preserves_both_directories ... ok
-test subtitle_models::tests::unset_root_uses_the_existing_app_data_location ... ok
-test subtitle_models::tests::write_probe_owns_only_files_created_by_this_call ... ok
-test tags::tests::empty_string_and_zero_clear_the_tag ... ok
-test subtitle_models::tests::live_activity_before_open_and_during_picker_cannot_change_root ... ok
-test tags::tests::number_fields_tolerate_writer_quirks ... ok
-test tags::tests::refuses_cue_virtual_unsupported_and_empty_patch ... ok
-test tags::tests::restore_puts_the_original_snapshot_back ... ok
-test tags::tests::untouched_fields_survive_an_edit ... ok
-test uri_scheme::tests::actions_from_args_skips_non_uris ... ok
-test tags::tests::writes_and_reads_back_every_editable_field ... ok
-test uri_scheme::tests::audio_extension_whitelist_matches_file_assoc ... ok
-test uri_scheme::tests::parses_local_track_id ... ok
-test uri_scheme::tests::keeps_path_with_other_params ... ok
-test uri_scheme::tests::parses_percent_encoded_path ... ok
-test uri_scheme::tests::percent_decode_keeps_broken_escapes ... ok
-test uri_scheme::tests::registration_entries_use_hkcu_classes_and_percent_one ... ok
-test uri_scheme::tests::registration_rejects_quotes_in_path ... ok
-test uri_scheme::tests::scheme_and_keys_are_case_insensitive ... ok
-test uri_scheme::tests::rejects_unknown_or_incomplete_links ... ok
-test style_analysis::discogs::tests::prepare_full_track_patches_filters_silence_and_caps_patch_count ... ok
-test audio::playback_speed_tests::format_refresh_does_not_accumulate_resampling_clock_drift ... ok
+Progress: resolved 1, reused 0, downloaded 0, added 0
+Packages are hard linked from the content-addressable store to the virtual store.
+  Content-addressable store is at: /home/runner/setup-pnpm/node_modules/.bin/store/v11
+  Virtual store is at:             node_modules/.pnpm
+Downloading @rolldown/binding-linux-x64-gnu@1.6.0: 11.34 MB/11.34 MB, done
+Downloading @tauri-apps/cli-linux-x64-gnu@2.13.1: 10.03 MB/10.03 MB, done
+Downloading @typescript/typescript-linux-x64@7.1.2: 11.18 MB/11.18 MB, done
+Progress: resolved 259, reused 0, downloaded 259, added 258
+Progress: resolved 259, reused 0, downloaded 259, added 259, done
+Packages: +259 (100% downloaded)
+↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓
 
-test result: ok. 1030 passed; 0 failed; 15 ignored; 0 measured; 0 filtered out; finished in 51.83s
+✓ Lockfile passes supply-chain policies
+· Lockfile is up to date, resolution step is skipped
 
-     Running unittests src/main.rs (target/native-check/debug/build/quietmusic/c6f91361d6a53e49/out/quietmusic-c6f91361d6a53e49)
+Done in 2.6s using pnpm v12.31.0
+== step-2.log
+$ node scripts/sync-config.mjs --check
+[config] 全部一致（版本 3.1.2 / 312）
+== step-3.log
+$ tsc --noEmit
+tests/account-auth-session.test.ts(288,18): error TS2339: Property 'queryEngineMeta' does not exist on type 'typeof import("/home/runner/work/qt-pc/qt-pc/src/source-engine/client")'.
+tests/account-auth-session.test.ts(293,18): error TS2339: Property 'queryEngineMeta' does not exist on type 'typeof import("/home/runner/work/qt-pc/qt-pc/src/source-engine/client")'.
+tests/account-daily-page.test.tsx(175,13): error TS2339: Property 'SOURCE_PACK_CHANGED_EVENT' does not exist on type 'typeof import("/home/runner/work/qt-pc/qt-pc/src/services/ipc")'.
+tests/account-daily-page.test.tsx(272,22): error TS2339: Property 'SOURCE_PACK_CHANGED_EVENT' does not exist on type 'typeof import("/home/runner/work/qt-pc/qt-pc/src/services/ipc")'.
+tests/account-radio.test.ts(827,22): error TS2339: Property 'SOURCE_PACK_CHANGED_EVENT' does not exist on type 'typeof import("/home/runner/work/qt-pc/qt-pc/src/services/ipc")'.
+tests/account-recommendation-context.test.ts(4,10): error TS2305: Module '"@/services/ipc"' has no exported member 'SOURCE_META_CHANGED_EVENT'.
+tests/radio-ownership-long-queue.test.ts(26,59): error TS2339: Property 'SOURCE_META_CHANGED_EVENT' does not exist on type 'typeof import("/home/runner/work/qt-pc/qt-pc/src/services/ipc")'.
+tests/radio-ownership-long-queue.test.ts(27,39): error TS2551: Property 'SOURCE_PACK_CHANGED_EVENT' does not exist on type 'typeof import("/home/runner/work/qt-pc/qt-pc/src/services/ipc")'. Did you mean 'SOURCE_PLUGINS_CHANGED_EVENT'?
+tests/radio-ownership.test.ts(37,59): error TS2339: Property 'SOURCE_META_CHANGED_EVENT' does not exist on type 'typeof import("/home/runner/work/qt-pc/qt-pc/src/services/ipc")'.
+tests/radio-ownership.test.ts(38,39): error TS2551: Property 'SOURCE_PACK_CHANGED_EVENT' does not exist on type 'typeof import("/home/runner/work/qt-pc/qt-pc/src/services/ipc")'. Did you mean 'SOURCE_PLUGINS_CHANGED_EVENT'?
+tests/radio-restore-generation.test.ts(28,59): error TS2339: Property 'SOURCE_META_CHANGED_EVENT' does not exist on type 'typeof import("/home/runner/work/qt-pc/qt-pc/src/services/ipc")'.
+tests/radio-restore-generation.test.ts(29,39): error TS2551: Property 'SOURCE_PACK_CHANGED_EVENT' does not exist on type 'typeof import("/home/runner/work/qt-pc/qt-pc/src/services/ipc")'. Did you mean 'SOURCE_PLUGINS_CHANGED_EVENT'?
+tests/source-engine-network-guard.test.ts(38,38): error TS18048: 'pageModule' is possibly 'undefined'.
+tests/source-engine-request-id.test.ts(82,18): error TS2339: Property 'queryEngineMeta' does not exist on type 'typeof import("/home/runner/work/qt-pc/qt-pc/src/source-engine/client")'.
+tests/source-engine-request-id.test.ts(102,16): error TS2339: Property 'queryEngineMeta' does not exist on type 'typeof import("/home/runner/work/qt-pc/qt-pc/src/source-engine/client")'.
+tests/source-engine-request-id.test.ts(106,16): error TS2339: Property 'queryEngineMeta' does not exist on type 'typeof import("/home/runner/work/qt-pc/qt-pc/src/source-engine/client")'.
+tests/source-engine-request-id.test.ts(134,18): error TS2339: Property 'queryEngineMeta' does not exist on type 'typeof import("/home/runner/work/qt-pc/qt-pc/src/source-engine/client")'.
+tests/source-package-list.test.tsx(4,38): error TS2307: Cannot find module '@/components/settings/sections/SourcePackageSection' or its corresponding type declarations.
+tests/source-package-list.test.tsx(9,32): error TS2307: Cannot find module '@/components/PlayPackPrompt' or its corresponding type declarations.
+tests/source-package-list.test.tsx(27,44): error TS2694: Namespace '"/home/runner/work/qt-pc/qt-pc/src/source-scripts/source-update"' has no exported member 'SourcePackKind'.
+tests/source-package-list.test.tsx(27,68): error TS2694: Namespace '"/home/runner/work/qt-pc/qt-pc/src/source-scripts/source-update"' has no exported member 'SourcePackVo'.
+tests/source-package-list.test.tsx(41,5): error TS2322: Type '3' is not assignable to type '4'.
+tests/source-package-list.test.tsx(44,54): error TS2353: Object literal may only specify known properties, and 'busy' does not exist in type 'Partial<SourceUpdateStore> | SourceUpdateStore | ((state: SourceUpdateStore) => Partial<SourceUpdateStore> | SourceUpd
+tests/source-package-list.test.tsx(46,20): error TS2339: Property 'activateSourcePack' does not exist on type 'typeof import("/home/runner/work/qt-pc/qt-pc/src/source-scripts/source-update")'.
+tests/source-package-list.test.tsx(46,66): error TS7006: Parameter 'id' implicitly has an 'any' type.
+tests/source-package-list.test.tsx(46,70): error TS7006: Parameter 'kind' implicitly has an 'any' type.
+tests/source-package-list.test.tsx(49,20): error TS2339: Property 'uninstallSourcePack' does not exist on type 'typeof import("/home/runner/work/qt-pc/qt-pc/src/source-scripts/source-update")'.
+tests/source-package-list.test.tsx(49,67): error TS7006: Parameter 'id' implicitly has an 'any' type.
+tests/source-package-list.test.tsx(50,25): error TS2353: Object literal may only specify known properties, and 'packs' does not exist in type 'SourceStateVo'.
+tests/source-package-list.test.tsx(50,38): error TS2339: Property 'packs' does not exist on type 'SourceStateVo'.
+tests/source-package-list.test.tsx(50,52): error TS7006: Parameter 'pack' implicitly has an 'any' type.
+tests/source-package-list.test.tsx(84,20): error TS2339: Property 'stageSourceFromFile' does not exist on type 'typeof import("/home/runner/work/qt-pc/qt-pc/src/source-scripts/source-update")'.
+tests/source-package-list.test.tsx(95,17): error TS2339: Property 'installStagedSource' does not exist on type 'typeof import("/home/runner/work/qt-pc/qt-pc/src/source-scripts/source-update")'.
+tests/source-package-list.test.tsx(102,20): error TS2339: Property 'stageSourceFromFile' does not exist on type 'typeof import("/home/runner/work/qt-pc/qt-pc/src/source-scripts/source-update")'.
+tests/source-package-list.test.tsx(154,17): error TS2339: Property 'uninstallSourcePack' does not exist on type 'typeof import("/home/runner/work/qt-pc/qt-pc/src/source-scripts/source-update")'.
+tests/source-package-list.test.tsx(158,17): error TS2339: Property 'uninstallSourcePack' does not exist on type 'typeof import("/home/runner/work/qt-pc/qt-pc/src/source-scripts/source-update")'.
+tests/source-setup-banner.test.tsx(68,38): error TS2307: Cannot find module '@/components/settings/sections/SourcePackageSection' or its corresponding type declarations.
+tests/source-update.test.ts(8,3): error TS2305: Module '"@/source-scripts/source-update"' has no exported member 'activateSourcePack'.
+tests/source-update.test.ts(9,3): error TS2305: Module '"@/source-scripts/source-update"' has no exported member 'installSourceFromLocalFile'.
+tests/source-update.test.ts(10,3): error TS2305: Module '"@/source-scripts/source-update"' has no exported member 'installSourceLabel'.
+tests/source-update.test.ts(11,3): error TS2305: Module '"@/source-scripts/source-update"' has no exported member 'installStagedSource'.
+tests/source-update.test.ts(12,3): error TS2305: Module '"@/source-scripts/source-update"' has no exported member 'isPackLinkUrl'.
+tests/source-update.test.ts(13,3): error TS2305: Module '"@/source-scripts/source-update"' has no exported member 'kindLabel'.
+tests/source-update.test.ts(14,3): error TS2305: Module '"@/source-scripts/source-update"' has no exported member 'lastErrorSummary'.
+tests/source-update.test.ts(15,3): error TS2305: Module '"@/source-scripts/source-update"' has no exported member 'offerLabel'.
+tests/source-update.test.ts(16,3): error TS2305: Module '"@/source-scripts/source-update"' has no exported member 'packDisplayName'.
+tests/source-update.test.ts(17,3): error TS2305: Module '"@/source-scripts/source-update"' has no exported member 'packVersionLabel'.
+tests/source-update.test.ts(18,3): error TS2305: Module '"@/source-scripts/source-update"' has no exported member 'shortUpdateDate'.
+tests/source-update.test.ts(19,3): error TS2305: Module '"@/source-scripts/source-update"' has no exported member 'stageSourceFromFile'.
+tests/source-update.test.ts(20,3): error TS2305: Module '"@/source-scripts/source-update"' has no exported member 'stageSourceFromUrl'.
+tests/source-update.test.ts(21,8): error TS2305: Module '"@/source-scripts/source-update"' has no exported member 'PackUpdateOfferVo'.
+tests/source-update.test.ts(22,8): error TS2305: Module '"@/source-scripts/source-update"' has no exported member 'SourcePackVo'.
+tests/source-update.test.ts(152,31): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Argument of type '"sourceActivatePack"' is not assignable to parameter of type 'never'.
+tests/source-update.test.ts(152,71): error TS2345: Argument of type 'undefined' is not assignable to parameter of type 'number | "library-changed" | "library-duplicate-progress" | "library-scan-progress" | "local" | "lyric-manually-picked" | "lyric-offset-chan
+tests/source-update.test.ts(162,19): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Argument of type '"sourceInstallLocalFile"' is not assignable to parameter of type 'never'.
+tests/source-update.test.ts(162,63): error TS2345: Argument of type 'null' is not assignable to parameter of type 'number | "library-changed" | "library-duplicate-progress" | "library-scan-progress" | "local" | "lyric-manually-picked" | "lyric-offset-changed" 
+tests/source-update.test.ts(173,19): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Argument of type '"sourceInstallLocalFile"' is not assignable to parameter of type 'never'.
+tests/source-update.test.ts(173,63): error TS2345: Argument of type '{ kind: string; activated: boolean; replaced: boolean; pack: SourcePackVo; }' is not assignable to parameter of type 'number | "library-changed" | "library-duplicate-progress" | "library-scan
+tests/source-update.test.ts(190,31): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Argument of type '"sourceStageFromUrl"' is not assignable to parameter of type 'never'.
+tests/source-update.test.ts(196,19): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Argument of type '"sourceStageFromFile"' is not assignable to parameter of type 'never'.
+tests/source-update.test.ts(196,60): error TS2345: Argument of type 'null' is not assignable to parameter of type 'number | "library-changed" | "library-duplicate-progress" | "library-scan-progress" | "local" | "lyric-manually-picked" | "lyric-offset-changed" 
+tests/source-update.test.ts(210,19): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Argument of type '"sourceStageFromFile"' is not assignable to parameter of type 'never'.
+tests/source-update.test.ts(221,31): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Argument of type '"sourceInstallStaged"' is not assignable to parameter of type 'never'.
+tests/source-update.test.ts(221,72): error TS2345: Argument of type '{ kind: string; activated: boolean; replaced: boolean; pack: SourcePackVo; }' is not assignable to parameter of type 'number | "library-changed" | "library-duplicate-progress" | "library-scan
+[ELIFECYCLE] Command failed with exit code 2.
+== step-4.log
+$ node scripts/check-motion.mjs
+[check-motion] 字号/动效令牌检查通过（0 违规）
+== step-5.log
+$ eslint .
+== step-6.log
+AssertionError: expected [] to have a length of 1 but got +0
+ FAIL  tests/account-radio.test.ts > account FM uses the real shared account provider and native receipts > fails closed immediately on a undefined Native append outcome without feed-network retries
+ FAIL  tests/account-radio.test.ts > account FM uses the real shared account provider and native receipts > fails closed immediately on a invalid-revision Native append outcome without feed-network retries
+ FAIL  tests/account-radio.test.ts > account FM uses the real shared account provider and native receipts > fails closed immediately on a throws Native append outcome without feed-network retries
+AssertionError: expected '平台暂时无法提供账号推荐，请稍后重试。' to be null
+ FAIL  tests/account-radio.test.ts > account FM uses the real shared account provider and native receipts > ignores application taste changes while the account provider owns FM
+AssertionError: expected '平台暂时无法提供账号推荐，请稍后重试。' to be null
+ FAIL  tests/account-radio.test.ts > account FM uses the real shared account provider and native receipts > does not send local dislikes, skip feedback, or ranked refill actions in platform-account mode
+AssertionError: expected '平台暂时无法提供账号推荐，请稍后重试。' to be null
+AssertionError: expected '平台暂时无法提供账号推荐，请稍后重试。' to be null
+ FAIL  tests/account-radio.test.ts > account FM uses the real shared account provider and native receipts > never claims or marks tracks from a rejected initial Native receipt
+ FAIL  tests/account-radio.test.ts > account FM uses the real shared account provider and native receipts > never claims or marks tracks from a missing-owner initial Native receipt
+AssertionError: expected '平台暂时无法提供账号推荐，请稍后重试。' to contain '回执'
+ FAIL  tests/account-radio.test.ts > account FM uses the real shared account provider and native receipts > still restores its original queue when the account FM queue is owned (paused: false)
+ FAIL  tests/account-radio.test.ts > account FM uses the real shared account provider and native receipts > still restores its original queue when the account FM queue is owned (paused: true)
+AssertionError: expected '平台暂时无法提供账号推荐，请稍后重试。' to be null
+ FAIL  tests/account-radio.test.ts > account FM uses the real shared account provider and native receipts > does not restore its stash over a manual replay of FM tracks before the first heartbeat
+AssertionError: expected '平台暂时无法提供账号推荐，请稍后重试。' to be null
+ FAIL  tests/account-radio.test.ts > account FM uses the real shared account provider and native receipts > does not restore its stash over a newer Native queue reorder without a player action
+AssertionError: expected '平台暂时无法提供账号推荐，请稍后重试。' to be null
+ FAIL  tests/account-radio.test.ts > account FM uses the real shared account provider and native receipts > relinquishes a stale Native append owner without used/count changes or restoring over the user's new queue
+AssertionError: expected '平台暂时无法提供账号推荐，请稍后重试。' to be null
+ FAIL  tests/account-radio.test.ts > account FM uses the real shared account provider and native receipts > keeps the accepted account cursor and queue state when three empty or duplicate batches add no tracks
+AssertionError: expected '平台暂时无法提供账号推荐，请稍后重试。' to be null
+ FAIL  tests/account-radio.test.ts > account FM uses the real shared account provider and native receipts > bounds empty or duplicate pulls to three at both start and refill without app padding
+AssertionError: expected { origin: 'account', …(37) } to match object { Object (active, receivedCount, ...) }
+ FAIL  tests/account-radio.test.ts > account FM uses the real shared account provider and native receipts > shows a safe network error and exponentially backs off the one-second heartbeat with at most three failed pulls
+AssertionError: expected '平台暂时无法提供账号推荐，请稍后重试。' to be null
+ FAIL  tests/account-radio.test.ts > account FM uses the real shared account provider and native receipts > immediately invalidates the FM session and pending batch on logout
+ FAIL  tests/account-radio.test.ts > account FM uses the real shared account provider and native receipts > immediately invalidates the FM session and pending batch on metadata-off
+ FAIL  tests/account-radio.test.ts > account FM uses the real shared account provider and native receipts > immediately invalidates the FM session and pending batch on pack-replaced
+AssertionError: expected '平台暂时无法提供账号推荐，请稍后重试。' to be null
+ FAIL  tests/account-radio.test.ts > account FM uses the real shared account provider and native receipts > accepts an acknowledged Native queue then conditionally refills only new tracks in original platform order
+AssertionError: expected '平台暂时无法提供账号推荐，请稍后重试。' to be null
+ FAIL  tests/account-radio.test.ts > account FM uses the real shared account provider and native receipts > starts application recommendations after a unsupported account failure without requiring account FM
+AssertionError: expected '平台暂时无法提供账号推荐，请稍后重试。' to contain '不支持'
+ FAIL  tests/account-radio.test.ts > account FM uses the real shared account provider and native receipts > starts application recommendations after a logged-out account failure without requiring account FM
+AssertionError: expected '平台暂时无法提供账号推荐，请稍后重试。' to contain '登录'
+ FAIL  tests/account-radio.test.ts > account FM uses the real shared account provider and native receipts > requires explicit metadata login before touching local history, taste ranking, or the playback queue
+AssertionError: {"commands":[{"command":"begin_play_intent","args":{}},{"command":"get_setting","args":{"key":"recommendation.sources"}},{"command":"get_setting","args":{"key":"source.platformPolicy.v1"}},{"command":"source_state","args":{}},{"command":"abando
+ FAIL  tests/account-recommendation-context.test.ts > public account recommendation context > binds live engine metadata and acknowledged account auth without re-ranking upstream tracks
+ FAIL  tests/account-recommendation-context.test.ts > public account recommendation context > rejects a late public RPC batch after the user changes the daily provider
+ FAIL  tests/account-recommendation-context.test.ts > public account recommendation context > discards an old RPC failure immediately on metadata revocation before its native persistence ACK
+ FAIL  tests/account-recommendation-context.test.ts > public account recommendation context > revokes an old loaded-pack context and binds the new actual pack after metadata replacement
+ FAIL  tests/account-remaining-radio.test.tsx > remaining FM at actual desktop account/save/control/store boundary > replaces an owned live FM queue with the selected batch and retains the original pre-FM stash
+ FAIL  tests/account-remaining-radio.test.tsx > remaining FM at actual desktop account/save/control/store boundary > can change FM strategy after an accepted Next action within the same owned queue
+ FAIL  tests/account-remaining-radio.test.tsx > remaining FM at actual desktop account/save/control/store boundary > uses a declared scene for replacement and keeps that selection scoped to its continuation cursor
+ FAIL  tests/account-remaining-radio.test.tsx > remaining FM at actual desktop account/save/control/store boundary > discards a selected strategy response when the acknowledged account context is revoked
+ FAIL  tests/account-remaining-radio.test.tsx > remaining FM at actual desktop account/save/control/store boundary > discards a selected FM batch and stops without changing a queue chosen while its request was pending
+ FAIL  tests/account-remaining-radio.test.tsx > remaining FM at actual desktop account/save/control/store boundary > does not claim a selected FM replacement over stale-native-revision while the UI still shows its old queue
+ FAIL  tests/account-remaining-radio.test.tsx > remaining FM at actual desktop account/save/control/store boundary > does not claim a selected FM replacement over new-native-intent while the UI still shows its old queue
+ FAIL  tests/account-remaining-radio.test.tsx > remaining FM at actual desktop account/save/control/store boundary > keeps the current owned FM queue and reports a empty strategy fetch
+ FAIL  tests/account-remaining-radio.test.tsx > remaining FM at actual desktop account/save/control/store boundary > keeps the current owned FM queue and reports a failed strategy fetch
+ FAIL  tests/account-remaining-radio.test.tsx > remaining FM at actual desktop account/save/control/store boundary > actual KG-to-Migu selection never borrows credentials; a pending KG batch cannot join the Migu queue
+ FAIL  tests/account-remaining-radio.test.tsx > remaining FM at actual desktop account/save/control/store boundary > kg late FM result after stopping cannot append or restart an accepted queue
+ FAIL  tests/account-remaining-radio.test.tsx > remaining FM at actual desktop account/save/control/store boundary > kg revoked META during refill drops the late result even though PLAY permission exists
+ FAIL  tests/account-remaining-radio.test.tsx > remaining FM at actual desktop account/save/control/store boundary > kg UI selection keeps platform order and refills only new tracks through accepted Native receipts
+ FAIL  tests/account-remaining-radio.test.tsx > remaining FM at actual desktop account/save/control/store boundary > kg empty and duplicate-only pulls stop after three attempts without committing probe state
+ FAIL  tests/account-remaining-radio.test.tsx > remaining FM at actual desktop account/save/control/store boundary > kg rejected Native append stops FM and leaves the actual accepted queue unchanged
+ FAIL  tests/account-remaining-radio.test.tsx > remaining FM at actual desktop account/save/control/store boundary > migu late FM result after stopping cannot append or restart an accepted queue
+ FAIL  tests/account-remaining-radio.test.tsx > remaining FM at actual desktop account/save/control/store boundary > migu revoked META during refill drops the late result even though PLAY permission exists
+ FAIL  tests/account-remaining-radio.test.tsx > remaining FM at actual desktop account/save/control/store boundary > migu UI selection keeps platform order and refills only new tracks through accepted Native receipts
+ FAIL  tests/account-remaining-radio.test.tsx > remaining FM at actual desktop account/save/control/store boundary > migu empty and duplicate-only pulls stop after three attempts without committing probe state
+ FAIL  tests/account-remaining-radio.test.tsx > remaining FM at actual desktop account/save/control/store boundary > migu rejected Native append stops FM and leaves the actual accepted queue unchanged
+AssertionError: expected false to be true // Object.is equality
+ FAIL  tests/account-remaining-radio.test.tsx > remaining FM at actual desktop account/save/control/store boundary > 新注册表露出酷狗/咪咕FM，咪咕Cookie真实导入保存并META注入后首批入队
+AssertionError: expected false to be true // Object.is equality
+ FAIL  tests/account-remaining-radio.test.tsx > remaining FM at actual desktop account/save/control/store boundary > kg rejects Native first queue without claiming received songs or used keys
+ FAIL  tests/account-remaining-radio.test.tsx > remaining FM at actual desktop account/save/control/store boundary > migu rejects Native first queue without claiming received songs or used keys
+AssertionError: expected [] to have a length of 1 but got +0
+ FAIL  tests/chart-spotlight.test.tsx > function DiscoverPage() {
+ FAIL  tests/chart-spotlight.test.tsx > function DiscoverPage() {
+ FAIL  tests/chart-spotlight.test.tsx > function DiscoverPage() {
+ FAIL  tests/chart-spotlight.test.tsx > function DiscoverPage() {
+ FAIL  tests/chart-spotlight.test.tsx > function DiscoverPage() {
+ FAIL  tests/chart-spotlight.test.tsx > function DiscoverPage() {
+ FAIL  tests/chart-spotlight.test.tsx > function DiscoverPage() {
+ FAIL  tests/chart-spotlight.test.tsx > 首页与排行榜共用详情，慢卡片不阻塞其他卡片展示
+ FAIL  tests/chart-spotlight.test.tsx > function DiscoverPage() {
+ FAIL  tests/chart-spotlight.test.tsx > 首页刷新期间切换音源，旧榜单列表不会覆盖新音源
+Error: [vitest] No "onEnginePhaseChange" export is defined on the "@/source-engine/client" mock. Did you forget to return it from "vi.mock"?
+ FAIL  tests/settings-appearance-entry.test.tsx > 设置页页签 > 页签里没有「外观」（已提为标题栏皮肤入口的一级页）
+AssertionError: expected [ '通用', '桌面歌词', '播放', '播放条', …(8) ] to deeply equal [ '通用', '桌面歌词', '播放', '播放条', …(8) ]
+ FAIL  tests/source-auth-keepalive.test.ts > refreshAllSourceAccounts > 冷启动时迟到的读取不能用旧快照覆盖新登录
+Error: [vitest] No "SOURCE_PLUGINS_CHANGED_EVENT" export is defined on the "@/services/ipc" mock. Did you forget to return it from "vi.mock"?
+ FAIL  tests/source-auth-toggles.test.ts > credential transition serialization > logout waits for an older injection and leaves both scopes clear
+AssertionError: expected [] to have a length of 1 but got +0
+ FAIL  tests/source-engine-request-id.test.ts > source-engine client：广播应答 + 窗口前缀 requestId > ① requestId 为 `<label>#<seq>` 字符串（引擎页校验 string 后才能放行）
+TypeError: client.queryEngineMeta is not a function
+ FAIL  tests/source-engine-request-id.test.ts > source-engine client：广播应答 + 窗口前缀 requestId > ② 跨窗口同序号不串音：lyrics 只能应桌面歌词窗口，main 只能应主窗口
+TypeError: modA.queryEngineMeta is not a function
+ FAIL  tests/source-engine-request-id.test.ts > source-engine client：广播应答 + 窗口前缀 requestId > ③ number 型 requestId（账号面负数 id）漂进广播被忽略，不误中 pending
+TypeError: client.queryEngineMeta is not a function
+ FAIL  tests/source-playlist-sync.test.tsx > accountSyncPreview（平台侧全量清单 + 本地收藏态） > 数据面开关开着 → 正常拉清单（不被前置检查拦）
+Error: [vitest] No "SOURCE_PLUGINS_CHANGED_EVENT" export is defined on the "@/services/ipc" mock. Did you forget to return it from "vi.mock"?
+ FAIL  tests/source-registry-hmr.test.ts > sourceRegistry HMR 生命周期 > native listen 在 dispose 后才完成时，广播只刷新当前模块而不推动旧 store
+AssertionError: expected '网易云音乐' to be '新版网易云音乐' // Object.is equality
+ FAIL  tests/source-registry.test.ts > 音源注册表：数据包热更新 > 安装新数据包（source-meta-changed）后注册表强制重取，ready 也不闩住
+AssertionError: expected null not to be null
+ FAIL  tests/source-registry.test.ts > 音源注册表：数据包热更新 > generation 世代：卸载清空后递增、内容不变的重取不递增（常驻页据此清旧数据）
+TypeError: h.metaChanged is not a function
+ FAIL  tests/source-scripts-search-many.test.ts > searchManyBatches（数据包多关键词聚合） > 旧数据包没有 searchMany 入口 → 报「数据包版本过旧」，不再退回 app 侧扇出
+AssertionError: expected [Function] to throw error matching /数据包版本过旧：当前数据包缺少 searchMany 入口（需要 数据包 …/ but got '当前平台插件未提供 searchMany，请在插件中心检查更新或选择其他平台'
+ FAIL  tests/source-scripts-search-many.test.ts > searchManyBatches（数据包多关键词聚合） > 旧包报错文案提到「设置 → 音源包」，用户知道该去哪更新
+AssertionError: expected [Function] to throw error matching /设置 → 音源包/ but got '当前平台插件未提供 searchMany，请在插件中心检查更新或选择其他平台'
+ FAIL  tests/source-scripts-search-merged.test.ts > searchMergedPage：旧数据包没有 searchMerged 入口 > 报「数据包版本过旧」并提示去更新，不再退回 searchAll + 本地合并
+AssertionError: expected [Function] to throw error matching /数据包版本过旧：当前数据包缺少 searchMerged 入口/ but got '当前平台插件未提供 searchMerged，请在插件中心检查更新或选择其…'
+ FAIL  tests/source-scripts-search-merged.test.ts > searchMergedPage：旧数据包没有 searchMerged 入口 > 错误文案指向「设置 → 音源包」，用户知道该去哪更新
+AssertionError: expected [Function] to throw error matching /设置 → 音源包/ but got '当前平台插件未提供 searchMerged，请在插件中心检查更新或选择其…'
+ FAIL  tests/source-scripts-source-filter.test.ts > 聚合搜索的源过滤 > 旧包缺 searchMany 入口时直接报「数据包版本过旧」，不再扇出（也就不需要降级过滤）
+AssertionError: expected [Function] to throw error matching /数据包版本过旧/ but got '当前平台插件未提供 searchMany，请在插件中心检查更新或选择其他平台'
+ FAIL  tests/source-update.test.ts > source-update 文案 helper（v3） > 0. 宿主契约版本与配置一致（sync-config 从 config 同步此值）
+AssertionError: expected 2 to be 1 // Object.is equality
+ FAIL  tests/source-update.test.ts > source-update 文案 helper（v3） > 1. kindLabel 数据/播放
+TypeError: kindLabel is not a function
+ FAIL  tests/source-update.test.ts > source-update 文案 helper（v3） > 2. packDisplayName 缺名兜底到类型名
+TypeError: packDisplayName is not a function
+ FAIL  tests/source-update.test.ts > source-update 文案 helper（v3） > 3. packVersionLabel versionName 缺省时落到 v{code}
+TypeError: packVersionLabel is not a function
+ FAIL  tests/source-update.test.ts > source-update 文案 helper（v3） > 4a. offerLabel 播放包：current → new（含新名）
+TypeError: offerLabel is not a function
+ FAIL  tests/source-update.test.ts > source-update 文案 helper（v3） > 4b. offerLabel 数据包首装（currentCode=0）：未安装 → new
+TypeError: offerLabel is not a function
+ FAIL  tests/source-update.test.ts > source-update 文案 helper（v3） > 4c. installSourceLabel 四种来源
+TypeError: installSourceLabel is not a function
+ FAIL  tests/source-update.test.ts > source-update 文案 helper（v3） > 4d. shortUpdateDate unix 秒 → MM-DD（本地时区构造，测试跨时区稳定）
+TypeError: shortUpdateDate is not a function
+ FAIL  tests/source-update.test.ts > source-update 文案 helper（v3） > 4e. lastErrorSummary 40 字内原样、超长截断加省略号、空安全
+TypeError: lastErrorSummary is not a function
+ FAIL  tests/source-update.test.ts > source-update 文案 helper（v3） > 4f. isPackLinkUrl 只认 https 直链 .js（允许 ?query）
+TypeError: isPackLinkUrl is not a function
+ FAIL  tests/source-update.test.ts > source-update IPC 包装（v3） > 5. activateSourcePack 透传 packId + kind（空串 = 切回空位/停用）
+TypeError: activateSourcePack is not a function
+ FAIL  tests/source-update.test.ts > source-update IPC 包装（v3） > 6. installSourceFromLocalFile 取消（Rust 返回 null）原样返回 null
+TypeError: installSourceFromLocalFile is not a function
+ FAIL  tests/source-update.test.ts > source-update IPC 包装（v3） > 7. installSourceFromLocalFile 成功返回安装结果对象
+TypeError: installSourceFromLocalFile is not a function
+ FAIL  tests/source-update.test.ts > source-update IPC 包装（v3） > 8. stageSourceFromUrl 透传 URL、返回预览对象
+TypeError: stageSourceFromUrl is not a function
+ FAIL  tests/source-update.test.ts > source-update IPC 包装（v3） > 9. stageSourceFromFile 取消返回 null、有文件返回预览
+TypeError: stageSourceFromFile is not a function
+TypeError: installStagedSource is not a function
+TypeError: Cannot read properties of undefined (reading 'transformCallback')
+TypeError: Cannot read properties of undefined (reading 'transformCallback')
+TypeError: Cannot read properties of undefined (reading 'transformCallback')
+TypeError: Cannot read properties of undefined (reading 'transformCallback')
+TypeError: Cannot read properties of undefined (reading 'transformCallback')
+TypeError: Cannot read properties of undefined (reading 'transformCallback')
+ Test Files  24 failed | 230 passed (254)
+      Tests  166 failed | 2510 passed (2676)
+== step-7.log
+      Tests  166 failed | 2510 passed (2676)
+     Errors  6 errors
+   Start at  04:25:06
+   Duration  94.05s (tests 56%, environment 28%, import 12%, transform 3%, setup 1%)
 
-running 0 tests
-
-test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
-
-     Running tests/flac_seek.rs (target/native-check/debug/build/quietmusic/e823e633c143ec29/out/flac_seek-e823e633c143ec29)
-
-running 2 tests
-test flac_stream_without_random_access_rejects_rewind ... ok
-test flac_seek_matches_linear_decode_in_both_directions ... ok
-
-test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
-
-     Running tests/live_astral.rs (target/native-check/debug/build/quietmusic/f836c872efac3ff6/out/live_astral-f836c872efac3ff6)
-
-running 1 test
-test live_update_check_version_and_messages ... ignored, 需要外网 + 本机私有配置，不进 CI
-
-test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
-
-   Doc-tests quietmusic_lib
-
-running 1 test
-test src/lyric_access.rs - lyric_access (line 25) ... ignored
-
-test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
-
-
-running 10 tests
-test ipc_guard::tests::engine_window_keeps_its_own_commands ... ok
-test ipc_guard::tests::engine_window_is_denied_by_default ... ok
-test ipc_guard::tests::lyrics_window_denies_unrelated_native_capabilities ... ok
-test ipc_guard::tests::plugin_commands_go_to_tauri_acl ... ok
-test ipc_guard::tests::generic_settings_reject_native_namespaces_but_keep_frontend_source_accounts ... ok
-test production_dispatch_keeps_main_and_engine_boundaries_distinct ... ok
-test production_lyrics_dispatch_keeps_real_entry_and_hook_command_paths ... ok
-test ipc_guard::tests::lyrics_window_keeps_entry_playback_drag_style_and_lyric_loading_commands ... ok
-test ipc_guard::tests::other_windows_are_untouched ... ok
-test production_lyrics_dispatch_rejects_unrelated_native_commands ... ok
-
-test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+    Isolate  254 workers spawned · ~362ms startup each (spawn + environment, per file)
+             at least ~30.25s faster with isolate: false — reuses workers across files instead of one per file
 
