@@ -8,7 +8,7 @@ use base64::Engine;
 /// qt-uniappx services/plugin-signature.uts OFFICIAL_SIGN_PUBKEY_HEX 保持一致。
 pub const OFFICIAL_SIGN_PUBKEY_B64: &str = "mOti+JoaX2Tn6VaP91E+TaYrth4oGaUqASv9Ot4NDcE=";
 
-/// 签名块起始标记（与 qt-sources scripts/sign-pack.mjs 同值）
+/// 签名块起始标记（与 qt-sources scripts/sign-plugin.mjs 同值）
 const SIGN_BLOCK_MARK: &str = "/*__QT_SIGN__";
 
 /// 拆掉文件尾部的 __QT_SIGN__ 签名块。
@@ -29,6 +29,9 @@ pub fn split_sign_block(text: &str) -> (&str, Option<String>) {
     let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else {
         return (text, None);
     };
+    if v["alg"] != "ed25519" {
+        return (text, None);
+    }
     match v.get("sig").and_then(|s| s.as_str()) {
         Some(sig) => (&text[..pos], Some(sig.to_string())),
         None => (text, None),
@@ -98,10 +101,20 @@ mod tests {
 
     #[test]
     fn split_rejects_non_tail_block() {
-        let text = "/*__QT_SIGN__{\"sig\":\"QUJD\"}*/\ntrailing code";
+        let text = "/*__QT_SIGN__{\"alg\":\"ed25519\",\"sig\":\"QUJD\"}*/\ntrailing code";
         let (content, sig) = split_sign_block(text);
         assert!(sig.is_none());
         assert_eq!(content, text);
+    }
+
+    #[test]
+    fn split_requires_the_declared_plugin_algorithm() {
+        for text in [
+            r#"body/*__QT_SIGN__{"sig":"QUJD"}*/"#,
+            r#"body/*__QT_SIGN__{"alg":"other","sig":"QUJD"}*/"#,
+        ] {
+            assert_eq!(split_sign_block(text), (text, None));
+        }
     }
 
     #[test]

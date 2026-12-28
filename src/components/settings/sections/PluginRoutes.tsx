@@ -5,10 +5,10 @@ import { useT } from "@/lib/i18n";
 import { stripErrorUrls } from "@/lib/utils";
 import { engineInvoke } from "@/source-engine/client";
 import {
-  borrowable, lineKey, moved, orderedLines, removeLine, replaceRoutes, setOrder,
+  borrowable, canMatch, lineKey, moved, moveVisibleLine, orderedLines, removeLine, replaceRoutes, setOrder, supportsData,
 } from "@/source-scripts/plugin-routes";
 import {
-  OFFICIAL_PLATFORMS, saveRoutes, type DataCapability, type HttpLine, type LineRef, type PlatformRoutes,
+  OFFICIAL_PLATFORMS, saveRoutes, type DataCapability, type HttpLine, type LineDescriptor, type LineRef, type PlatformRoutes,
   type PluginManifest, type SourceStateVo,
 } from "@/source-scripts/source-update";
 import { HttpRouteForm } from "./HttpRouteForm";
@@ -60,12 +60,6 @@ function PriorityList<T>({ choices, selected, identify, onChange }: {
   );
 }
 
-function supports(manifest: PluginManifest, capability: DataCapability) {
-  if (manifest.format === "http") return !!manifest.data && Object.hasOwn(manifest.data, capability);
-  if (capability === "account") return manifest.permissions.includes("account");
-  return manifest.features?.[capability] !== false;
-}
-
 export function PluginRoutes({ state, manifest, defaults, onClose, onSaved }: {
   state: SourceStateVo;
   manifest: PluginManifest;
@@ -83,11 +77,13 @@ export function PluginRoutes({ state, manifest, defaults, onClose, onSaved }: {
   const [busy, setBusy] = useState(false);
   const [preview, setPreview] = useState<{ purpose: string; quality: string; lines: string[] } | null>(null);
   const [error, setError] = useState("");
-  const lines = orderedLines(manifest, draft, purpose, quality);
+  const order = orderedLines(manifest, draft, purpose, quality);
+  const onDevice = (line: LineDescriptor) => !line.systems || line.systems.includes(state.platform);
+  const lines = order.filter(onDevice);
   const qualities = Array.from(new Set(["128", "320", "flac", "flac24bit", ...lines.flatMap(line => line.qualities)]));
   const fallback = draft.fallback ?? defaults;
   const other = borrowable(state, platform);
-  const own = orderedLines(manifest, draft, "", "").map(line => ({
+  const own = orderedLines(manifest, draft, "", "").filter(onDevice).map(line => ({
     ref: { platform, lineId: line.id }, name: manifest.name + " · " + line.name,
   }));
   const custom = [...own, ...other.filter(item => fallback.some(ref => lineKey(ref) === lineKey(item.ref)))];
@@ -185,7 +181,7 @@ export function PluginRoutes({ state, manifest, defaults, onClose, onSaved }: {
                     </div>
                   </div>
                   <Arrows name={line.name} index={index} count={lines.length} onMove={delta => {
-                    const ids = moved(lines.map(row => row.id), index, delta);
+                    const ids = moveVisibleLine(order, lines, index, delta);
                     setDraft(setOrder(draft, purpose, quality, ids));
                   }} />
                 </div>
@@ -239,7 +235,7 @@ export function PluginRoutes({ state, manifest, defaults, onClose, onSaved }: {
         </>}
         {section === "data" && <>
           <div className="flex flex-wrap gap-4">
-            {capabilities.filter(key => supports(manifest, key)).map(key => (
+            {capabilities.filter(key => supportsData(manifest, key)).map(key => (
               <Checkbox key={key} label={t(`plugin.${key}`)} checked={!draft.disabledData?.includes(key)}
                 onChange={() => patch({ disabledData: toggle(draft.disabledData, key) })} />
             ))}
@@ -247,10 +243,12 @@ export function PluginRoutes({ state, manifest, defaults, onClose, onSaved }: {
           <Checkbox label={t("plugin.aggregate")} checked={!draft.hideAggregate}
             onChange={() => patch({ hideAggregate: !draft.hideAggregate })} />
           {(["lyric", "cover"] as const).map(kind => {
-            const choices = state.plugins.filter(slot => slot.enabled && supports(slot.manifest, kind) &&
-              (slot.manifest.platform === platform || (slot.manifest.platform !== "bili" && platform !== "bili" &&
-                state.routes[slot.manifest.platform]?.allowMatch !== false)))
-              .map(({ manifest: meta }) => ({ ref: meta.platform, name: meta.name }));
+            const choices = state.plugins.filter(({ enabled, manifest: meta }) => {
+              const local = meta.platform === platform;
+              const routes = local ? draft : state.routes[meta.platform] ?? {};
+              if (!enabled || !supportsData(meta, kind) || routes.disabledData?.includes(kind)) return false;
+              return local || (meta.platform !== "bili" && platform !== "bili" && canMatch(meta, routes));
+            }).map(({ manifest: meta }) => ({ ref: meta.platform, name: meta.name }));
             const useWyy = platform !== "bili" && platform !== "wyy" && (platform === "kg" || kind === "cover");
             const selected = draft.dataOrder?.[kind] ?? [platform, ...(useWyy ? ["wyy"] : [])];
             return (

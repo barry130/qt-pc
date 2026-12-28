@@ -27,7 +27,7 @@
       }
       function lockDownNetwork() {
         // Native all-frame DocumentStart reports any capability it could not
-        // freeze. Never load/evaluate an untrusted bundle after such a failure.
+        // freeze. Require the network guard before initializing plugins.
         if (window.__qtRtcLockFailures !== undefined) {
           throw new Error("音源引擎禁网能力初始化失败");
         }
@@ -72,7 +72,7 @@
             }
             endpoint = readEndpoint(new NativeURL(raw, base.href));
           } catch {
-            return Promise.reject(new Error("音源包环境禁止直接网络请求，请使用 host.request"));
+            return Promise.reject(new Error("插件环境禁止直接网络请求，请使用 host.request"));
           }
           const noCredentials = endpoint.username === "" && endpoint.password === "";
           const isIpc = endpoint.port === "" && (
@@ -86,7 +86,7 @@
             endpoint.hostname === base.hostname && endpoint.port === base.port;
           if (!noCredentials || (!sameOrigin && !isIpc)) {
             return Promise.reject(
-              new Error("音源包环境禁止直接网络请求，请使用 host.request"),
+              new Error("插件环境禁止直接网络请求，请使用 host.request"),
             );
           }
           if (!nativeFetch) return Promise.reject(new Error("fetch 不可用"));
@@ -107,7 +107,7 @@
         }
         const deny = (name) =>
           function () {
-            throw new Error("音源包环境禁止使用 " + name);
+            throw new Error("插件环境禁止使用 " + name);
           };
         Object.defineProperty(window, "XMLHttpRequest", { value: deny("XMLHttpRequest"), writable: false, configurable: false });
         for (const name of ["WebSocket", "EventSource", "Worker", "SharedWorker"]) {
