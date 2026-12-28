@@ -44,6 +44,16 @@ describe("plugin catalogs", () => {
     expect(offers).toEqual([entry("wyy", 3)]);
   });
 
+  it("offers a signed recovery for a revoked pinned release only from the official repository", () => {
+    const state = pluginState();
+    state.plugins = [{ ...installed("wyy", 5), pinned: true }];
+    state.revokedVersions = { "quietmusic.wyy": [5, 4] };
+    const official = entry("wyy", 3);
+    expect(pluginUpdates(state, [entry("wyy", 4), official,
+      { ...entry("wyy", 6), repository: "https://example.org" }])).toEqual([official]);
+    expect(pluginUpdates(state, [entry("wyy", 5)])).toEqual([]);
+  });
+
   it("discards late catalog responses after a concurrent install", () => {
     const state = pluginState();
     const store = useSourceUpdateStore.getState();

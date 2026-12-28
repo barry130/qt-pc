@@ -514,6 +514,7 @@ impl AstralRequester {
                 return Err("Astral request is not an owned endpoint".to_owned());
             }
         }
+        let plugin_catalog = request.url.ends_with("/app/source/plugins");
         let mut req = self
             .client
             .request(request.method, &request.url)
@@ -532,10 +533,15 @@ impl AstralRequester {
             .await
             .map_err(|_| "Astral 请求失败，请检查网络连接".to_owned())?;
         let status = response.status().as_u16();
-        let body = response
-            .text()
-            .await
-            .map_err(|_| "Astral 响应读取失败".to_owned())?;
+        let body = if plugin_catalog {
+            let bytes = crate::commands::read_source_body(response, 4 * 1024 * 1024).await?;
+            String::from_utf8(bytes).map_err(|_| "插件目录响应编码无效".to_owned())?
+        } else {
+            response
+                .text()
+                .await
+                .map_err(|_| "Astral 响应读取失败".to_owned())?
+        };
         Ok(AstralHttpResponse { status, body })
     }
 }
@@ -559,7 +565,20 @@ impl AstralHttpTransport for ReqwestAstralTransport {
     ) -> std::pin::Pin<
         Box<dyn std::future::Future<Output = Result<AstralHttpResponse, String>> + Send + '_>,
     > {
-        Box::pin(async move { AstralRequester::new(shared_http()).send(request).await })
+        Box::pin(async move {
+            // Session and catalog requests must not be forwarded to another origin.
+            static API: std::sync::OnceLock<std::sync::RwLock<(u64, reqwest::Client)>> =
+                std::sync::OnceLock::new();
+            let client = crate::net_config::shared_async_client(&API, || {
+                crate::net_config::configure(reqwest::Client::builder())
+                    .redirect(reqwest::redirect::Policy::none())
+                    .timeout(std::time::Duration::from_secs(15))
+                    .pool_max_idle_per_host(0)
+                    .build()
+                    .expect("Astral API client")
+            });
+            AstralRequester::new(client).send(request).await
+        })
     }
 
     fn upload(
@@ -1411,7 +1430,21 @@ impl AstralClient {
             .await
     }
 
-    /// 免认证 POST（音源包装载结果上报等公开端点）
+    /// The public plugin catalog can include additional channels for signed-in users.
+    pub async fn plugin_catalog(&self) -> Result<Value, String> {
+        self.get(
+            "app/source/plugins",
+            &[
+                ("platform", &crate::app_config::PLATFORM_CODE.to_string()),
+                ("hostApiVersion", &crate::app_config::HOST_API_VERSION.to_string()),
+                ("appVersionCode", &version_code().to_string()),
+            ],
+            self.has_token(),
+        )
+        .await
+    }
+
+    /// 免认证 POST（平台插件加载结果上报等公开端点）
     pub async fn post_json_public(&self, path: &str, body: Value) -> Result<Value, String> {
         self.request(reqwest::Method::POST, path, &[], Some(body), &[], false)
             .await

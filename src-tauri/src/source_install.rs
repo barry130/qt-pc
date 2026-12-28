@@ -1,6 +1,6 @@
 //! Platform plugin store. Only the state pointer is mutable. A complete artifact is
 //! verified before staging, before commit and again before the engine evaluates it.
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -66,6 +66,8 @@ struct Store {
     repositories: Vec<String>,
     #[serde(default)]
     migrated: bool,
+    #[serde(default)]
+    revoked_versions: Revocations,
 }
 
 impl Default for Store {
@@ -73,6 +75,7 @@ impl Default for Store {
         Self {
             schema: 4, revision: 0, plugins: Vec::new(),
             routes: BTreeMap::new(), repositories: Vec::new(), migrated: false,
+            revoked_versions: Revocations::new(),
         }
     }
 }
@@ -83,6 +86,67 @@ struct Preview {
     version: Version,
     contents: String,
     expected: Option<String>,
+    replaces_revoked: Option<u64>,
+}
+
+type Revocations = BTreeMap<String, BTreeSet<u64>>;
+
+fn is_revoked(revoked: &Revocations, version: &Version) -> bool {
+    version.manifest["format"] == "script"
+        && revoked.get(version.id()).is_some_and(|codes| codes.contains(&version.code()))
+}
+
+fn catalog_revocations(catalog: &Value) -> Result<Revocations, String> {
+    if catalog["revokedVersions"].is_null() { return Ok(Revocations::new()); }
+    let revoked: Revocations = serde_json::from_value(catalog["revokedVersions"].clone())
+        .map_err(|_| "官方插件撤销记录无效")?;
+    if revoked.len() > 128 || revoked.iter().any(|(id, codes)| {
+        !id.strip_prefix("quietmusic.").is_some_and(valid_platform)
+            || codes.len() > 4096 || codes.iter().any(|n| *n == 0 || *n > 9_007_199_254_740_991)
+    }) {
+        return Err("官方插件撤销记录无效".into());
+    }
+    Ok(revoked)
+}
+
+fn record_revocations(app: &AppHandle, revoked: Revocations) -> Result<bool, String> {
+    if revoked.is_empty() { return Ok(false); }
+    let dir = root(app);
+    let revision = {
+        let _lock = WRITE_LOCK.lock().map_err(|_| "插件存储忙")?;
+        let mut store = state_at(&dir)?;
+        let mut changed = false;
+        for (id, codes) in revoked {
+            let local = store.revoked_versions.entry(id).or_default();
+            let len = local.len();
+            local.extend(codes);
+            changed |= len != local.len();
+        }
+        if !changed { return Ok(false); }
+        persist(&dir, &mut store)?;
+        store.revision
+    };
+    publish(app, revision);
+    Ok(true)
+}
+
+// A signed but obsolete artifact is insufficient. Check the replacement against a
+// fresh first-party response for this system, app version and account.
+fn verify_recovery(catalog: &Value, preview: &Preview) -> Result<(), String> {
+    let version = &preview.version;
+    let Some(old) = preview.replaces_revoked else { return Ok(()); };
+    let revoked = catalog_revocations(catalog)?;
+    let approved = catalog["plugins"].as_array().is_some_and(|rows| rows.iter().any(|row| {
+        row["id"] == version.id() && row["platform"] == version.platform()
+            && row["format"] == "script" && row["versionCode"] == version.code()
+            && row["sha256"] == version.sha256 && row["size"] == preview.contents.len()
+            && row["url"].as_str().is_some_and(|url| Some(url) == version.source_url.as_deref())
+    }));
+    if !approved || is_revoked(&revoked, version)
+        || !revoked.get(version.id()).is_some_and(|versions| versions.contains(&old)) {
+        return Err("官方恢复版本已变化，请重新检查更新".into());
+    }
+    Ok(())
 }
 
 fn root(app: &AppHandle) -> PathBuf {
@@ -96,7 +160,8 @@ fn valid_id(id: &str) -> bool {
 }
 
 fn valid_platform(id: &str) -> bool {
-    valid_id(id) && id != "local" && id.len() <= 32 && id.as_bytes()[0].is_ascii_lowercase()
+    valid_id(id) && !matches!(id, "local" | "podcast" | "broadcast" | "all" | "aggregate" | "download" | "file")
+        && id.len() <= 32 && id.as_bytes()[0].is_ascii_lowercase()
         && id.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'_' | b'-'))
 }
 
@@ -300,6 +365,9 @@ fn install(dir: &Path, store: &mut Store, preview: &Preview) -> Result<(), Strin
     if store.plugins.iter().any(|s| s.active.platform() == version.platform() && s.active.id() != version.id()) {
         return Err("已有其他插件负责这个平台".into());
     }
+    if is_revoked(&store.revoked_versions, version) {
+        return Err("该插件版本已撤销".into());
+    }
     let existing = store.plugins.iter_mut().find(|s| s.active.id() == version.id());
     if existing.as_ref().map(|s| &s.active.sha256) != preview.expected.as_ref() {
         return Err("插件已变动，请重新预览".into());
@@ -308,12 +376,19 @@ fn install(dir: &Path, store: &mut Store, preview: &Preview) -> Result<(), Strin
         if slot.active.platform() != version.platform() || slot.active.manifest["format"] != version.manifest["format"] {
             return Err("更新不能更改平台或插件类型".into());
         }
-        if version.code() < slot.active.code() ||
+        let revoked = is_revoked(&store.revoked_versions, &slot.active);
+        let recovery = revoked && preview.replaces_revoked == Some(slot.active.code());
+        if (version.code() < slot.active.code() && !recovery) ||
             (version.code() == slot.active.code() && version.sha256 != slot.active.sha256) {
             return Err("更新必须递增插件版本号，请使用回退功能切换上一版".into());
         }
         if version.sha256 != slot.active.sha256 {
-            slot.previous = Some(std::mem::replace(&mut slot.active, version.clone()));
+            let old = std::mem::replace(&mut slot.active, version.clone());
+            if !revoked {
+                slot.previous = Some(old);
+            } else if slot.previous.as_ref().is_some_and(|v| v.sha256 == version.sha256 || is_revoked(&store.revoked_versions, v)) {
+                slot.previous = None;
+            }
         } else {
             slot.active.source_url.clone_from(&version.source_url);
         }
@@ -326,8 +401,11 @@ fn install(dir: &Path, store: &mut Store, preview: &Preview) -> Result<(), Strin
     save_atomic(&file_path(dir, &version.sha256)?, preview.contents.as_bytes())
 }
 
-fn rollback(dir: &Path, slot: &mut Slot) -> Result<(), String> {
+fn rollback(dir: &Path, slot: &mut Slot, revoked: &Revocations) -> Result<(), String> {
     let previous = slot.previous.as_ref().ok_or("没有可用的上一版")?;
+    if is_revoked(revoked, previous) || is_revoked(revoked, &slot.active) {
+        return Err("涉及已撤销的版本，请使用官方目录恢复".into());
+    }
     verify(dir, previous)?;
     if previous.id() != slot.active.id() || previous.platform() != slot.active.platform() {
         return Err("回退版本标识不匹配".into());
@@ -341,15 +419,19 @@ fn rollback(dir: &Path, slot: &mut Slot) -> Result<(), String> {
 fn stage(dir: &Path, contents: String, source_url: Option<String>) -> Result<Value, String> {
     let manifest = parse(&contents)?;
     let version = Version { manifest, sha256: digest(contents.as_bytes()), source_url };
-    let expected = state_at(dir)?.plugins.iter().find(|s| s.active.id() == version.id())
-        .map(|s| s.active.sha256.clone());
+    let store = state_at(dir)?;
+    if is_revoked(&store.revoked_versions, &version) { return Err("该插件版本已撤销".into()); }
+    let current = store.plugins.iter().find(|s| s.active.id() == version.id());
+    let expected = current.map(|s| s.active.sha256.clone());
+    let replaces_revoked = current.filter(|s| is_revoked(&store.revoked_versions, &s.active))
+        .map(|s| s.active.code());
     let mut previews = PREVIEWS.lock().map_err(|_| "插件预览忙")?;
     previews.retain(|preview| preview.created.elapsed() < Duration::from_secs(600));
     if previews.len() >= 12 { previews.remove(0); }
     let token = format!("{:032x}", fastrand::u128(..));
     let result = json!({ "token": token, "manifest": version.manifest, "sha256": version.sha256,
-        "size": contents.len(), "sourceUrl": version.source_url, "installed": expected.is_some() });
-    previews.push(Preview { token, created: Instant::now(), version, contents, expected });
+        "size": contents.len(), "sourceUrl": version.source_url, "installed": expected.is_some(), "recovery": replaces_revoked.is_some() });
+    previews.push(Preview { token, created: Instant::now(), version, contents, expected, replaces_revoked });
     Ok(result)
 }
 
@@ -377,6 +459,15 @@ pub async fn cmd_source_state(app: AppHandle) -> Result<Value, String> {
     let mut store = state_at(&dir)?;
     let legacy = !store.migrated && crate::app_paths::data_root(&app).join("source-bundle/state.json").is_file();
     for slot in &mut store.plugins {
+        if is_revoked(&store.revoked_versions, &slot.active) {
+            slot.enabled = false;
+            slot.previous = None;
+            slot.error = Some("该版本已撤销，插件已暂停。请从官方目录恢复或等待新版本。".into());
+            continue;
+        }
+        if slot.previous.as_ref().is_some_and(|v| is_revoked(&store.revoked_versions, v)) {
+            slot.previous = None;
+        }
         // Isolate disk corruption to the affected plugin. Never trust an editable JSON record
         // to decide whether a descriptor can be executed or can receive account data.
         if let Err(error) = verify(&dir, &slot.active) {
@@ -397,32 +488,36 @@ pub async fn cmd_source_plugin_read(app: AppHandle, id: String, revision: u64) -
     let store = state_at(&dir)?;
     if store.revision != revision { return Err("插件状态已变化".into()); }
     let slot = store.plugins.iter().find(|s| s.active.id() == id && s.enabled).ok_or("插件未启用")?;
+    if is_revoked(&store.revoked_versions, &slot.active) { return Err("该插件版本已撤销".into()); }
     if slot.active.manifest["format"] != "script" { return Err("HTTP 插件不能执行".into()); }
     verify(&dir, &slot.active)
 }
 
-#[tauri::command(rename = "source_plugin_catalog")]
-pub async fn cmd_source_plugin_catalog(state: State<'_, AppState>, url: Option<String>) -> Result<Value, String> {
-    let catalog: Value = if let Some(address) = url {
-        let text = download(&address, MAX_SIZE).await?;
-        serde_json::from_str(&text).map_err(|_| "插件目录不是有效的 JSON")?
-    } else {
-        let client = &state.astral;
-        let base = client.base_url().trim_end_matches('/');
-        if base.is_empty() { return Err("尚未配置官方插件服务，请添加目录或导入文件".into()); }
-        let url = format!("{base}/app/source/plugins?platform={PLATFORM_CODE}&hostApiVersion={HOST_API_VERSION}&appVersionCode={}",
-            crate::astral::version_code());
-        let response = client.http().get(url).timeout(Duration::from_secs(15)).send().await.map_err(source_request_error)?;
-        if !response.status().is_success() { return Err(format!("插件目录服务 HTTP {}", response.status())); }
-        let mut result: Value = serde_json::from_slice(&read_source_body(response, MAX_SIZE).await?)
-            .map_err(|_| "插件目录响应无效")?;
-        if result["code"] != 200 && result["code"] != 0 { return Err("官方插件目录暂时不可用".into()); }
-        result["data"].take()
-    };
+async fn official_catalog(client: &crate::astral::AstralClient) -> Result<Value, String> {
+    if client.base_url().is_empty() { return Err("尚未配置官方插件服务，请添加目录或导入文件".into()); }
+    check_catalog(client.plugin_catalog().await?)
+}
+
+fn check_catalog(catalog: Value) -> Result<Value, String> {
     if catalog["schema"] != 4 || catalog["hostApiVersion"] != HOST_API_VERSION ||
         catalog["plugins"].as_array().is_none_or(|items| items.len() > 128) {
         return Err("不支持的插件目录版本".into());
     }
+    Ok(catalog)
+}
+
+#[tauri::command(rename = "source_plugin_catalog")]
+pub async fn cmd_source_plugin_catalog(
+    app: AppHandle, state: State<'_, AppState>, url: Option<String>,
+) -> Result<Value, String> {
+    if let Some(address) = url {
+        let text = download(&address, MAX_SIZE).await?;
+        let catalog = check_catalog(serde_json::from_str(&text).map_err(|_| "插件目录不是有效的 JSON")?)?;
+        return Ok(json!({ "schema": 4, "hostApiVersion": HOST_API_VERSION, "plugins": catalog["plugins"] }));
+    }
+    let mut catalog = official_catalog(&state.astral).await?;
+    let changed = record_revocations(&app, catalog_revocations(&catalog)?)?;
+    catalog["stateChanged"] = changed.into();
     Ok(catalog)
 }
 
@@ -458,6 +553,12 @@ pub async fn cmd_source_plugin_install(app: AppHandle, token: String) -> Result<
             .ok_or("请重新预览插件")?;
         previews.remove(index)
     };
+    if preview.replaces_revoked.is_some() {
+        let client = app.state::<AppState>().astral.clone();
+        let catalog = official_catalog(&client).await?;
+        record_revocations(&app, catalog_revocations(&catalog)?)?;
+        verify_recovery(&catalog, &preview)?;
+    }
     update(&app, |store, dir| install(dir, store, &preview))
 }
 
@@ -471,6 +572,7 @@ pub async fn cmd_source_plugin_change(
         let slot = &mut store.plugins[index];
         match action.as_str() {
             "enable" => {
+                if is_revoked(&store.revoked_versions, &slot.active) { return Err("该插件版本已撤销".into()); }
                 verify(dir, &slot.active)?;
                 slot.enabled = true;
                 slot.error = None;
@@ -478,7 +580,7 @@ pub async fn cmd_source_plugin_change(
             "disable" => slot.enabled = false,
             "pin" => slot.pinned = true,
             "unpin" => slot.pinned = false,
-            "rollback" => rollback(dir, slot)?,
+            "rollback" => rollback(dir, slot, &store.revoked_versions)?,
             "uninstall" => { store.plugins.remove(index); }
             _ => return Err("未知的插件操作".into()),
         }
@@ -530,7 +632,7 @@ pub async fn cmd_source_plugin_failed(app: AppHandle, id: String, revision: u64)
     update(&app, |store, dir| {
         if store.revision != revision { return Err("旧版插件结果已失效".into()); }
         let slot = store.plugins.iter_mut().find(|s| s.active.id() == id && s.enabled).ok_or("插件已停用")?;
-        if slot.previous.as_ref().is_some_and(|old| old.code() < slot.active.code()) && rollback(dir, slot).is_ok() {
+        if slot.previous.as_ref().is_some_and(|old| old.code() < slot.active.code()) && rollback(dir, slot, &store.revoked_versions).is_ok() {
             slot.error = Some("新版载入失败，已恢复上一版并锁定版本".into());
         } else {
             slot.enabled = false;
@@ -580,7 +682,32 @@ mod tests {
         let contents = manifest.to_string();
         let version = Version { manifest, sha256: digest(contents.as_bytes()), source_url: None };
         Preview { token: "sample".into(), created: Instant::now(), version, contents,
-            expected: old.map(|v| v.sha256.clone()) }
+            expected: old.map(|v| v.sha256.clone()), replaces_revoked: None }
+    }
+
+    #[test]
+    fn recovery_requires_the_exact_artifact_and_both_versions_to_match_the_official_catalog() {
+        let mut item = preview(4, None);
+        item.version.manifest["id"] = json!("quietmusic.wyy");
+        item.version.manifest["platform"] = json!("wyy");
+        item.version.manifest["format"] = json!("script");
+        item.version.source_url = Some("https://example.org/wyy.qtplugin".into());
+        item.replaces_revoked = Some(7);
+        let mut catalog = json!({
+            "revokedVersions": { "quietmusic.wyy": [7] },
+            "plugins": [{ "id": "quietmusic.wyy", "platform": "wyy", "format": "script",
+                "versionCode": 4, "url": item.version.source_url, "size": item.contents.len(),
+                "sha256": item.version.sha256 }]
+        });
+        assert!(verify_recovery(&catalog, &item).is_ok());
+        for versions in [json!([]), json!([6]), json!([4, 7])] {
+            catalog["revokedVersions"]["quietmusic.wyy"] = versions;
+            assert!(verify_recovery(&catalog, &item).is_err());
+        }
+        catalog["revokedVersions"]["quietmusic.wyy"] = json!([7]);
+        catalog["plugins"][0]["sha256"] = json!("wrong");
+        assert!(verify_recovery(&catalog, &item).is_err());
+        assert!(catalog_revocations(&json!({ "revokedVersions": { "third.party": [1] } })).is_err());
     }
 
     #[test]
@@ -618,7 +745,7 @@ mod tests {
         assert!(install(dir, &mut store, &second).is_err());
         let slot = &mut store.plugins[0];
         assert_eq!(slot.active.code(), 2);
-        rollback(dir, slot).unwrap();
+        rollback(dir, slot, &store.revoked_versions).unwrap();
         assert_eq!(slot.active.code(), 1);
         assert!(slot.pinned);
         verify(dir, &slot.active).unwrap();

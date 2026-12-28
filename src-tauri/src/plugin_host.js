@@ -112,7 +112,7 @@
   function validateManifest(meta) {
     check(record(meta) && meta.apiVersion === 2 && ["script", "http"].includes(meta.format), "仅支持 API 2 平台插件");
     check(/^[a-z][a-z0-9_-]{0,31}$/.test(meta.platform) && validId(meta.platform) &&
-      meta.platform !== "local" && validId(meta.id) && short(meta.name), "无效的平台或插件标识");
+      !["local", "podcast", "broadcast", "all", "aggregate", "download", "file"].includes(meta.platform) && validId(meta.id) && short(meta.name), "无效的平台或插件标识");
     check(Number.isSafeInteger(meta.versionCode) && meta.versionCode > 0 && short(meta.versionName), "无效的插件版本");
     check(Array.isArray(meta.systems) && meta.systems.length > 0 && meta.systems.every(Number.isSafeInteger), "未声明支持的系统");
     check(Array.isArray(meta.permissions) && meta.permissions.every(p => ["network", "account"].includes(p)), "无效的插件权限");
@@ -244,9 +244,11 @@
     const capture = ids => ({ epoch, accounts: distinct(ids).map(id => [id, revision(id)]) });
     let disposed = false;
 
+    const pluginIds = new Set();
     for (const slot of list(options.plugins)) {
       const meta = validateManifest(slot.manifest);
-      check(!plugins.has(meta.platform), "平台重复 " + meta.platform);
+      check(!plugins.has(meta.platform) && !pluginIds.has(meta.id), "平台或插件重复 " + meta.platform);
+      pluginIds.add(meta.id);
       validateRoute(routes[meta.platform] || {}, meta);
       plugins.set(meta.platform, slot);
     }
@@ -275,15 +277,33 @@
         const factory = Promise.resolve().then(async () => {
           const plugin = await load(meta.id);
           available(id);
+          check(typeof plugin?.create === "function" && typeof plugin.describe === "function", "插件接口缺失");
+          const descriptor = plugin.describe();
+          check(Array.isArray(descriptor?.lines) && descriptor.lines.length === meta.lines.length &&
+            descriptor.lines.every((line, index) => {
+              const expected = meta.lines[index];
+              return line.id === expected.id && line.kind === expected.kind &&
+                !!line.requiresLogin === !!expected.requiresLogin &&
+                JSON.stringify(line.qualities) === JSON.stringify(expected.qualities);
+            }), "插件线路与清单不一致");
           const instance = plugin.create({ platform, request: (url, options) => {
             available(id);
             return request(url, options);
           } });
+          check(typeof instance?.data?.setSourcePolicy === "function" && typeof instance.resolve === "function",
+            "插件缺少数据或播放接口");
           await instance.data.setSourcePolicy(policy);
+          available(id);
           return instance;
         });
         factories.set(id, factory);
-        factory.catch(() => { if (factories.get(id) === factory) factories.delete(id); });
+        factory.then(() => {
+          if (!disposed && allowed(id)) options.onLoad?.(meta.id, true);
+        }, () => {
+          if (factories.get(id) !== factory) return;
+          factories.delete(id);
+          if (!disposed && allowed(id)) options.onLoad?.(meta.id, false);
+        });
       }
       return factories.get(id);
     };
@@ -304,7 +324,7 @@
       if (disabled.includes(entry) || disabled.includes(feature)) return false;
       if (entry === "getSourceQualities") return true;
       if (meta.format === "http") return !!meta.data?.[entry];
-      if (accountEntries.includes(entry) || feature === "account") return !!meta.auth && meta.permissions.includes("account");
+      if (accountEntries.includes(entry) || feature === "account") return !disabled.includes("account") && !!meta.auth && meta.permissions.includes("account");
       // Discovery can be absent while an existing album, chart or playlist remains readable.
       return ["playlistDetail", "albumDetail", "artistSongs", "chartDetail", "audioProgramDetail"].includes(entry) ||
         meta.features?.[feature] !== false;
@@ -756,6 +776,13 @@
 
     const handlers = {
       sourceRegistry: registry,
+      pluginCheck: async ({ platform: id }) => {
+        check(plugins.has(id), "平台插件未加载");
+        // A disabled platform must never be initialized just to run a self-test.
+        if (!allowed(id)) return { ok: true, deferred: true };
+        if (metadata(id).format === "script") await api(id);
+        return { ok: true };
+      },
       pluginInfo: () => ({ hostApiVersion: 2, sourcePolicyVersion: 1, platforms: ordered() }),
       setSourcePolicy: setPolicy,
       setAuth: args => changeAuth(args, false),
@@ -771,7 +798,8 @@
       sourceAvailability: availability,
       switchCandidates: async args => {
         const { tasks } = await plan(args);
-        const targets = distinct(tasks.filter(task => task.cross).map(task => task.platform));
+        const targets = distinct(tasks.filter(task => task.cross && (!args.target || args.target === task.platform))
+          .map(task => task.platform));
         if (!targets.length) return { batches: [] };
         const song = args.song;
         const helpers = await tools(args.platform);

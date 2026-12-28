@@ -9,7 +9,7 @@ import * as ipc from "@/services/ipc";
 import { engineInvoke } from "@/source-engine/client";
 import {
   changePlugin, discoverPlugins, getSourceState, installPlugin, isPluginLink,
-  previewPlugin, saveRepositories, type CatalogEntry, type LineRef, type PluginAction,
+  previewPlugin, revokedPlugin, saveRepositories, type CatalogEntry, type LineRef, type PluginAction,
   type PluginManifest, type PluginPreview, type PluginSlot, type SourceStateVo,
 } from "@/source-scripts/source-update";
 import { useSourceUpdateStore } from "@/stores/source-update";
@@ -88,6 +88,7 @@ function Permissions({ preview, busy, onClose, onConfirm }: {
         <Button variant="primary" disabled={busy} onClick={onConfirm}>{t("plugin.install")}</Button>
       </>}>
       <div className="space-y-3 break-words text-xs">
+        {preview.recovery && <p className="text-destructive">{t("plugin.recoveryHint")}</p>}
         <div>{meta.id} · {meta.platform} · {t(meta.format === "script" ? "plugin.script" : "plugin.http")}</div>
         <ul className="list-disc space-y-1 pl-5">
           <li>{t("plugin.network")}</li>
@@ -136,7 +137,10 @@ export function PluginCenter(): React.JSX.Element {
       setRefreshing(true);
       try {
         const result = await discoverPlugins(state);
-        if (request.current === token) setCatalog(state.revision, result.entries, result.errors);
+        if (request.current === token) {
+          setLocal(result.local);
+          setCatalog(result.local.revision, result.entries, result.errors);
+        }
       } finally { if (request.current === token) setRefreshing(false); }
     } catch (reason) { setError(stripErrorUrls(String(reason))); }
   }, [setCatalog, setLocal]);
@@ -247,6 +251,7 @@ export function PluginCenter(): React.JSX.Element {
           {local && !local.plugins.length && <p className="py-3 text-muted-foreground">{t("plugin.empty")}</p>}
           {local?.plugins.map(slot => {
             const meta = slot.manifest;
+            const revoked = revokedPlugin(local, meta);
             const offer = offers.find(item => item.id === meta.id);
             const count = meta.lines.length + (local.routes[meta.platform]?.customLines?.length ?? 0);
             return (
@@ -258,9 +263,9 @@ export function PluginCenter(): React.JSX.Element {
                   {slot.error && <div className="text-destructive">{stripErrorUrls(slot.error)}</div>}
                 </div>
                 {offer && <Button variant="primary" disabled={busy} onClick={() => stage(offer)}>
-                  {t("plugin.update", { version: offer.versionName })}</Button>}
+                  {t(revoked ? "plugin.recover" : "plugin.update", { version: offer.versionName })}</Button>}
                 <Button disabled={busy} onClick={() => configure(local, meta)}>{t("plugin.configure")}</Button>
-                <Button variant="outline" disabled={busy} onClick={() => apply(slot, slot.enabled ? "disable" : "enable", local.revision)}>
+                <Button variant="outline" disabled={busy || revoked} onClick={() => apply(slot, slot.enabled ? "disable" : "enable", local.revision)}>
                   {t(slot.enabled ? "plugin.disable" : "plugin.enable")}</Button>
                 <Button variant="ghost" disabled={busy} onClick={() => apply(slot, slot.pinned ? "unpin" : "pin", local.revision)}>
                   {t(slot.pinned ? "plugin.unpin" : "plugin.pin")}</Button>

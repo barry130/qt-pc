@@ -139,22 +139,8 @@
 
 
       async function loadOfficial(id, revision) {
-        try {
-          const script = await invoke("source_plugin_read", { id, revision });
-          const factory = new Function(script + "\nreturn QuietMusicPlugin.default;")();
-          if (typeof factory?.create !== "function" || typeof factory?.describe !== "function") {
-            throw new Error("插件接口缺失");
-          }
-          const descriptor = factory.describe();
-          const loaded = status.plugins.find(item => item.id === id);
-          if (!loaded || !Array.isArray(descriptor.lines)) throw new Error("插件描述无效");
-          void invoke("source_plugin_report", { id, revision, success: true }).catch(() => {});
-          return factory;
-        } catch (error) {
-          void invoke("source_plugin_report", { id, revision, success: false }).catch(() => {});
-          void invoke("source_plugin_failed", { id, revision }).catch(() => {});
-          throw error;
-        }
+        const script = await invoke("source_plugin_read", { id, revision });
+        return new Function(script + "\nreturn QuietMusicPlugin.default;")();
       }
 
       function refresh(reload) {
@@ -187,6 +173,11 @@
               plugins, routes, platform: state.platform,
               load: id => loadOfficial(id, state.revision),
               request: (url, options) => invoke("builtin_request", { url, options: options || null }),
+              onLoad(id, success) {
+                const revision = state.revision;
+                void invoke("source_plugin_report", { id, revision, success }).catch(() => {});
+                if (!success) void invoke("source_plugin_failed", { id, revision }).catch(() => {});
+              },
             });
           }
           const policy = await invoke("source_policy_get");

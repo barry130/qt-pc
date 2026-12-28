@@ -117,10 +117,12 @@ export interface SourceStateVo {
   repositories: string[];
   migrated: boolean;
   legacyDetected: boolean;
+  revokedVersions?: Record<string, number[]>;
 }
 
 export interface PluginPreview extends PluginVersion {
   installed: boolean;
+  recovery?: boolean;
   token: string;
   size: number;
 }
@@ -139,6 +141,7 @@ export interface CatalogEntry {
   size: number;
   notes?: string[];
   repository: string | null;
+  permissions?: string[];
 }
 
 export type PluginAction = "enable" | "disable" | "pin" | "unpin" | "rollback" | "uninstall";
@@ -166,13 +169,19 @@ function validEntry(entry: CatalogEntry, platform: number): boolean {
   } catch { return false; }
 }
 
+export function revokedPlugin(state: SourceStateVo, manifest: PluginManifest): boolean {
+  return manifest.format === "script" && !!state.revokedVersions?.[manifest.id]?.includes(manifest.versionCode);
+}
+
 export function pluginUpdates(state: SourceStateVo, entries: CatalogEntry[]): CatalogEntry[] {
   const offers: CatalogEntry[] = [];
   for (const slot of state.plugins) {
-    if (slot.pinned) continue;
     const current = slot.manifest;
+    const recovery = revokedPlugin(state, current);
+    if (slot.pinned && !recovery) continue;
     const matches = entries.filter(entry => entry.id === current.id && entry.platform === current.platform &&
-      entry.format === current.format && entry.versionCode > current.versionCode &&
+      entry.format === current.format && (recovery || entry.versionCode > current.versionCode) &&
+      !state.revokedVersions?.[entry.id]?.includes(entry.versionCode) &&
       (current.format === "script" ? entry.repository === null : slot.sourceUrl === entry.url));
     const offer = matches.sort((a, b) => b.versionCode - a.versionCode)[0];
     if (offer) offers.push(offer);
@@ -183,7 +192,9 @@ export function pluginUpdates(state: SourceStateVo, entries: CatalogEntry[]): Ca
 export async function discoverPlugins(state: SourceStateVo) {
   const repositories = [null, ...state.repositories];
   const results = await Promise.allSettled(repositories.map(url =>
-    invoke<{ plugins: CatalogEntry[] }>("source_plugin_catalog", { url })));
+    invoke<{ plugins: CatalogEntry[]; stateChanged?: boolean }>("source_plugin_catalog", { url })));
+  const official = results[0];
+  const local = official?.status === "fulfilled" && official.value.stateChanged ? await getSourceState() : state;
   const entries: CatalogEntry[] = [];
   const errors: string[] = [];
   const seen = new Set<string>();
@@ -193,12 +204,13 @@ export async function discoverPlugins(state: SourceStateVo) {
       return;
     }
     for (const entry of result.value.plugins) {
-      if (!validEntry(entry, state.platform) || seen.has(entry.sha256)) continue;
+      if (!validEntry(entry, local.platform) || seen.has(entry.sha256) ||
+          local.revokedVersions?.[entry.id]?.includes(entry.versionCode)) continue;
       seen.add(entry.sha256);
       entries.push({ ...entry, repository: repositories[index] ?? null });
     }
   });
-  return { entries, errors, offers: pluginUpdates(state, entries) };
+  return { local, entries, errors, offers: pluginUpdates(local, entries) };
 }
 
 /** Show permissions from the downloaded file, never from an untrusted directory. */
@@ -209,7 +221,9 @@ export async function previewPlugin(source: CatalogEntry | string | null): Promi
   const preview = await invoke<PluginPreview>("source_plugin_stage", request);
   const { manifest } = preview;
   if (typeof source !== "string" && (source.id !== manifest.id || source.platform !== manifest.platform ||
-    source.format !== manifest.format || source.versionCode !== manifest.versionCode)) {
+    source.format !== manifest.format || source.versionCode !== manifest.versionCode ||
+    source.versionName !== manifest.versionName || (source.permissions !== undefined &&
+      JSON.stringify(source.permissions) !== JSON.stringify(manifest.permissions)))) {
     throw new Error("目录描述与插件身份不一致，请刷新");
   }
   return preview;
