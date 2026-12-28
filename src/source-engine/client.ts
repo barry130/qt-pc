@@ -515,8 +515,7 @@ export async function engineInvoke(
     .catch(() => null);
   if (!answer) return null;
   if (answer.error) {
-    // 入口不存在 = 当前生效的音源插件（meta 包，可独立于应用更新）缺少该入口，
-    // 提示更新/重装音源插件——旧话术「升级应用」只适用于内置包时代，已失真
+    // 插件可能独立更新，提示用户检查当前平台的版本。
     if (answer.error.includes("入口不存在")) {
       throw new Error(`当前插件缺少「${entry}」接口，请到「设置 → 插件中心」检查更新`);
     }

@@ -200,6 +200,105 @@
     return { list: songs };
   }
 
+  // Explicit public IDs keep request templates, credentials and third-party identifiers local.
+  // The service enforces the same contract. Unknown IDs survive imports at their original position.
+  const publicLines = {
+    wyy: ["official:wyy", "wyy-nianxin", "wyy-bileizhen"],
+    qq: ["official:qq", "qq-vkeys-flac", "qq-vkeys-hires", "qq-tang", "qq-vkeys-128", "qq-xunhuisi", "qq-vkeys-320"],
+    kw: ["official:kw", "kw-core", "kw-mobile"],
+    kg: ["official:kg", "kg-xinghai", "kg-core"],
+    bili: ["official:bili", "bili-core"],
+    migu: ["migu-core"],
+    bd: ["bd-core"],
+    qs: ["qs-molan", "qs-core"],
+  };
+  const publicQualities = ["128", "320", "flac", "flac24bit", "standard", "higher", "exhigh", "lossless", "hires", "jyeffect", "jymaster", "Q000", "AI00"];
+  const publicData = distinct(Object.values(capabilities)).filter(id => id !== "account");
+  const purposes = ["play", "download", "preload"];
+  const orderKeys = {
+    byPurpose: [...purposes, ...purposes.flatMap(p => publicQualities.map(q => p + ":" + q))],
+    byQuality: publicQualities, dataOrder: ["lyric", "cover"],
+  };
+  const publicLine = (platform, id) => own(publicLines, platform) && publicLines[platform].includes(id);
+  const lineReference = ref => record(ref) && publicLine(ref.platform, ref.lineId) &&
+    (ref.quality == null || publicQualities.includes(ref.quality));
+
+  function portableRule(platform, route) {
+    const output = {};
+    if (["original", "quality", "strict", "custom"].includes(route.strategy)) output.strategy = route.strategy;
+    for (const key of ["hideAggregate", "allowMatch"]) {
+      if (typeof route[key] === "boolean") output[key] = route[key];
+    }
+    for (const key of ["order", "disabled", "noBorrow", "noDownload", "disabledData"]) {
+      if (Array.isArray(route[key])) output[key] = distinct(route[key].filter(id =>
+        key === "disabledData" ? publicData.includes(id) : publicLine(platform, id)));
+    }
+    for (const key of ["fallback", "customOrder"]) {
+      if (!Array.isArray(route[key])) continue;
+      output[key] = route[key].filter(lineReference).map(({ platform, lineId, quality }) =>
+        quality && key === "customOrder" ? { platform, lineId, quality } : { platform, lineId });
+    }
+    for (const [key, allowed] of Object.entries(orderKeys)) {
+      if (!record(route[key])) continue;
+      output[key] = {};
+      for (const id of allowed) {
+        const values = route[key][id];
+        if (Array.isArray(values)) output[key][id] = distinct(values.filter(item =>
+          key === "dataOrder" ? reserved.includes(item) : publicLine(platform, item)));
+      }
+    }
+    return output;
+  }
+
+  function publicRoutes(routes) {
+    check(record(routes), "无效的线路设置");
+    return Object.fromEntries(reserved.filter(id => own(routes, id) && record(routes[id]))
+      .map(id => [id, portableRule(id, routes[id])]));
+  }
+
+  function replacePublic(previous, incoming, shared) {
+    // Replace just the public positions, never reorder local-only entries relative to one another.
+    const next = list(incoming);
+    const result = [];
+    let position = 0;
+    for (const value of list(previous)) {
+      if (!shared(value)) result.push(value);
+      else if (position < next.length) result.push(next[position++]);
+    }
+    result.push(...next.slice(position));
+    return result.length || Array.isArray(incoming) ? result : undefined;
+  }
+
+  function mergePublicRoutes(routes, incoming) {
+    const result = { ...routes };
+    for (const [id, value] of Object.entries(publicRoutes(incoming))) {
+      const old = routes[id] || {};
+      const rule = { ...old };
+      const localLine = key => publicLine(id, key);
+      for (const key of ["strategy", "hideAggregate", "allowMatch"]) rule[key] = value[key];
+      for (const key of ["order", "disabled", "noBorrow", "noDownload"]) {
+        rule[key] = replacePublic(old[key], value[key], localLine);
+      }
+      rule.disabledData = replacePublic(old.disabledData, value.disabledData, name => publicData.includes(name));
+      for (const key of ["fallback", "customOrder"]) {
+        rule[key] = replacePublic(old[key], value[key], lineReference);
+        check(list(rule[key]).length <= 128, "合并后换源规则超过 128 条");
+      }
+      for (const [key, allowed] of Object.entries(orderKeys)) {
+        const group = { ...old[key] };
+        for (const name of allowed) {
+          const entries = replacePublic(group[name], value[key]?.[name],
+            key === "dataOrder" ? target => reserved.includes(target) : localLine);
+          if (entries) group[name] = entries;
+          else delete group[name];
+        }
+        rule[key] = Object.keys(group).length ? group : undefined;
+      }
+      result[id] = validateRoute(rule);
+    }
+    return result;
+  }
+
   function defaultRoutes(platform) {
     return list(own(defaultFallback, platform) && defaultFallback[platform]).map(target =>
       ({ platform: target, lineId: target === "kw" ? "kw-core" : "wyy-nianxin" }));
@@ -776,6 +875,8 @@
 
     const handlers = {
       sourceRegistry: registry,
+      publicRoutes: args => ({ routes: publicRoutes(args.routes) }),
+      mergePublicRoutes: args => ({ routes: mergePublicRoutes(args.routes, args.incoming) }),
       pluginCheck: async ({ platform: id }) => {
         check(plugins.has(id), "平台插件未加载");
         // A disabled platform must never be initialized just to run a self-test.

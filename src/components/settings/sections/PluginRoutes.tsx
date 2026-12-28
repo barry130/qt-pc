@@ -8,10 +8,11 @@ import {
   borrowable, lineKey, moved, orderedLines, removeLine, replaceRoutes, setOrder,
 } from "@/source-scripts/plugin-routes";
 import {
-  saveRoutes, type DataCapability, type HttpLine, type LineRef, type PlatformRoutes,
+  OFFICIAL_PLATFORMS, saveRoutes, type DataCapability, type HttpLine, type LineRef, type PlatformRoutes,
   type PluginManifest, type SourceStateVo,
 } from "@/source-scripts/source-update";
 import { HttpRouteForm } from "./HttpRouteForm";
+import { PluginRouteSync } from "./PluginRouteSync";
 
 const capabilities: DataCapability[] = ["search", "artist", "album", "latest", "hotWords", "playlists", "charts", "lyric", "cover", "account"];
 
@@ -80,6 +81,7 @@ export function PluginRoutes({ state, manifest, defaults, onClose, onSaved }: {
   const [purpose, setPurpose] = useState("");
   const [editor, setEditor] = useState<{ line?: HttpLine } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [preview, setPreview] = useState<{ purpose: string; quality: string; lines: string[] } | null>(null);
   const [error, setError] = useState("");
   const lines = orderedLines(manifest, draft, purpose, quality);
   const qualities = Array.from(new Set(["128", "320", "flac", "flac24bit", ...lines.flatMap(line => line.qualities)]));
@@ -93,6 +95,23 @@ export function PluginRoutes({ state, manifest, defaults, onClose, onSaved }: {
   const validate = async (route: PlatformRoutes) => {
     const result = await engineInvoke("validatePluginRoute", { route, manifest });
     if (!result?.ok) throw new Error(t("plugin.verify"));
+  };
+  const previewOrder = async () => {
+    setError("");
+    setBusy(true);
+    const query = { platform, purpose: purpose || "play", quality: quality || "320" };
+    try {
+      const response = await engineInvoke("routePreview", query);
+      if (!Array.isArray(response?.lines)) throw new Error(t("plugin.verify"));
+      const items = (response.lines as (LineRef & { quality: string })[]).map(ref => {
+        const meta = state.plugins.find(slot => slot.manifest.platform === ref.platform)?.manifest;
+        const line = meta?.lines.find(item => item.id === ref.lineId)
+          ?? state.routes[ref.platform]?.customLines?.find(item => item.id === ref.lineId);
+        return [meta?.name ?? ref.platform, line?.name ?? ref.lineId, ref.quality].join(" · ");
+      });
+      setPreview({ ...query, lines: items });
+    } catch (reason) { setError(stripErrorUrls(String(reason))); }
+    finally { setBusy(false); }
   };
   const save = async () => {
     setBusy(true);
@@ -109,7 +128,7 @@ export function PluginRoutes({ state, manifest, defaults, onClose, onSaved }: {
     <Modal open title={manifest.name} size="lg" onClose={onClose} dismissible={!busy}
       footer={!editor && <>
         <Button variant="ghost" className="mr-auto" title={t("plugin.resetHint")} disabled={busy}
-          onClick={() => setDraft({ customLines: draft.customLines })}>{t("plugin.reset")}</Button>
+          onClick={() => setDraft({ customLines: draft.customLines, noBorrow: draft.customLines?.map(row => row.id) })}>{t("plugin.reset")}</Button>
         <Button variant="ghost" disabled={busy} onClick={onClose}>{t("plugin.cancel")}</Button>
         <Button variant="primary" disabled={busy} onClick={() => void save()}>{t("plugin.save")}</Button>
       </>}>
@@ -117,10 +136,11 @@ export function PluginRoutes({ state, manifest, defaults, onClose, onSaved }: {
         onApply={async line => {
           const rows = draft.customLines ?? [];
           const customLines = editor.line ? rows.map(row => row.id === line.id ? line : row) : [...rows, line];
-          await validate({ ...draft, customLines });
-          patch({ customLines });
+          const noBorrow = editor.line ? draft.noBorrow : [...new Set([...(draft.noBorrow ?? []), line.id])];
+          await validate({ ...draft, customLines, noBorrow });
+          patch({ customLines, noBorrow });
           setEditor(null);
-        }} /> : <div className="space-y-4 text-xs">
+        }} /> : <fieldset disabled={busy} className="min-w-0 space-y-4 text-xs">
         <div className="flex flex-wrap gap-1">
           {(["own", "fallback", "data"] as const).map(tab =>
             <Button variant="choice" selected={section === tab} key={tab} onClick={() => setSection(tab)}>
@@ -173,7 +193,20 @@ export function PluginRoutes({ state, manifest, defaults, onClose, onSaved }: {
             })}
           </div>
           {!lines.length && <p>{t("plugin.emptyLines")}</p>}
-          <Button icon={<Plus className="h-4 w-4" />} onClick={() => setEditor({})}>{t("plugin.newLine")}</Button>
+          <div className="flex flex-wrap gap-2">
+            <Button icon={<Plus className="h-4 w-4" />} onClick={() => setEditor({})}>{t("plugin.newLine")}</Button>
+            <Button variant="ghost" onClick={() => void previewOrder()}>{t("plugin.previewOrder")}</Button>
+          </div>
+          {preview && preview.purpose === (purpose || "play") && preview.quality === (quality || "320") && (
+            <div role="status">
+              <p className="font-medium">{t("plugin.activeOrder", {
+                purpose: t(`plugin.${preview.purpose as "play" | "preload" | "download"}`), quality: preview.quality,
+              })}</p>
+              {preview.lines.length ? <ol className="list-inside list-decimal">
+                {preview.lines.map((line, index) => <li key={index}>{line}</li>)}
+              </ol> : <p>{t("plugin.noOrder")}</p>}
+            </div>
+          )}
         </>}
         {section === "fallback" && <>
           <label className="flex items-center justify-between gap-2">{t("plugin.strategy")}
@@ -229,8 +262,11 @@ export function PluginRoutes({ state, manifest, defaults, onClose, onSaved }: {
             );
           })}
         </>}
+        {manifest.format === "script" && OFFICIAL_PLATFORMS.some(id => id === platform) &&
+          <PluginRouteSync platform={platform} name={manifest.name} revision={state.revision}
+            draft={draft} onRead={setDraft} busy={busy} onBusy={setBusy} />}
         {error && <p role="alert" className="text-destructive">{error}</p>}
-      </div>}
+      </fieldset>}
     </Modal>
   );
 }

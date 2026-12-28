@@ -22,7 +22,7 @@ vi.mock("@/source-scripts/source-update", async (original) => ({
   previewPlugin: vi.fn(),
   installPlugin: vi.fn(),
   changePlugin: vi.fn(),
-  discoverPlugins: vi.fn(async () => ({ entries: [], offers: [], errors: [] })),
+  discoverPlugins: vi.fn(async (local: source.SourceStateVo) => ({ local, entries: [], offers: [], errors: [] })),
 }));
 vi.mock("@/source-engine/client", async (original) => ({
   ...await original<typeof import("@/source-engine/client")>(),
@@ -150,7 +150,7 @@ it("可以独立停用并固定某一个平台，卸载必须经用户确认", a
 
 it("发现更新后先对下载内容预览授权，确认后仅提交原生令牌", async () => {
   const offer = entry();
-  vi.mocked(source.discoverPlugins).mockResolvedValueOnce({ entries: [offer], errors: [], offers: [offer] });
+  vi.mocked(source.discoverPlugins).mockResolvedValueOnce({ local: pluginState(), entries: [offer], errors: [], offers: [offer] });
   vi.mocked(source.previewPlugin).mockResolvedValueOnce({ ...preview, ...installed("wyy", 2) });
   render(<PluginCenter />);
   const update = await screen.findByRole("button", { name: /更新.*2/ });

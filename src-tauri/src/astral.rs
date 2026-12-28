@@ -1430,6 +1430,32 @@ impl AstralClient {
             .await
     }
 
+    pub async fn plugin_routes(
+        &self,
+        epoch: u64,
+        uid: &str,
+        body: Option<Value>,
+    ) -> Result<Value, String> {
+        {
+            let session = self.session.read().map_err(|_| ERR_SESSION_CHANGED.to_owned())?;
+            if session.token.is_none() || session.verified_uid.as_deref() != Some(uid) {
+                return Err(ERR_SESSION_CHANGED.to_owned());
+            }
+        }
+        self.request_for_epoch(
+            epoch,
+            AstralCall {
+                method: if body.is_some() { reqwest::Method::POST } else { reqwest::Method::GET },
+                path: "app/user/plugin-routes",
+                query: &[],
+                json_body: body,
+                extra_headers: &[],
+                auth: true,
+            },
+        )
+        .await
+    }
+
     /// The public plugin catalog can include additional channels for signed-in users.
     pub async fn plugin_catalog(&self) -> Result<Value, String> {
         self.get(

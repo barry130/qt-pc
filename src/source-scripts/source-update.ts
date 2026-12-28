@@ -244,3 +244,23 @@ export function saveRepositories(repositories: string[], revision: number): Prom
 export function saveRoutes(routes: SourceStateVo["routes"], revision: number): Promise<number> {
   return invoke("source_plugin_routes", { routes, revision });
 }
+
+export interface RouteSession {
+  platform: string;
+  revision: number;
+  sessionEpoch: number;
+  uid: string;
+}
+
+export interface SharedPreferences {
+  schema: 1;
+  revision: number;
+  routes: Record<string, PlatformRoutes>;
+}
+
+export function syncPluginRoutes(
+  context: RouteSession,
+  upload: { revision: number; route: PlatformRoutes } | null = null,
+): Promise<SharedPreferences> {
+  return invoke("source_plugin_sync", { ...context, upload });
+}

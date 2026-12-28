@@ -614,6 +614,60 @@ pub async fn cmd_source_plugin_routes(
     })
 }
 
+// The shared host exports only built-in IDs. Reject local-only values again before
+// crossing the network boundary, even if an outdated client sends a whole draft.
+fn public_setting(value: &Value) -> bool {
+    let public_id = |s: &str| {
+        !s.is_empty() && s.len() <= 96 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_:".contains(&b))
+            && !s.starts_with("user:")
+            && !matches!(s, "account" | "request" | "customLines" | "token" | "url" | "body" | "headers")
+    };
+    match value {
+        Value::Object(fields) => fields.iter().all(|(key, item)| public_id(key) && public_setting(item)),
+        Value::Array(items) => items.iter().all(public_setting),
+        Value::String(s) => public_id(s),
+        Value::Bool(_) => true,
+        _ => false,
+    }
+}
+
+#[tauri::command(rename = "source_plugin_sync")]
+pub async fn cmd_source_plugin_sync(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    session_epoch: u64,
+    uid: String,
+    revision: u64,
+    platform: String,
+    upload: Option<Value>,
+) -> Result<Value, String> {
+    {
+        let _lock = WRITE_LOCK.lock().map_err(|_| "插件存储忙")?;
+        let store = state_at(&root(&app))?;
+        if revision != store.revision || !RESERVED.contains(&platform.as_str())
+            || !store.plugins.iter().any(|slot| slot.active.manifest["format"] == "script"
+                && slot.active.manifest["platform"] == platform)
+        {
+            return Err("插件配置已变化，请重新打开设置".into());
+        }
+    }
+    let body = if let Some(payload) = upload {
+        let version = payload["revision"].as_u64().ok_or("云端设置版本无效")?;
+        let route = &payload["route"];
+        if !route.is_object() || !public_setting(route) {
+            return Err("仅支持同步官方插件的公开设置".into());
+        }
+        let data = json!({ "schema": 1, "revision": version, "routes": { (platform): route } });
+        if serde_json::to_vec(&data).map_err(|e| e.to_string())?.len() > 64 * 1024 {
+            return Err("同步设置过大".into());
+        }
+        Some(data)
+    } else {
+        None
+    };
+    state.astral.plugin_routes(session_epoch, &uid, body).await
+}
+
 #[tauri::command(rename = "source_plugin_repositories")]
 pub async fn cmd_source_plugin_repositories(
     app: AppHandle, repositories: Vec<String>, revision: u64,
@@ -666,6 +720,23 @@ pub async fn cmd_source_plugin_report(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cloud_settings_exclude_private_fields_and_custom_line_references() {
+        assert!(public_setting(&json!({
+            "noBorrow": ["official:wyy"], "byPurpose": { "play:320": [] },
+            "fallback": [{ "platform": "kw", "lineId": "kw-core" }], "allowMatch": true
+        })));
+        for private in [
+            json!({"customLines": []}),
+            json!({"disabledData": ["account"]}),
+            json!({"order": ["user:home"]}),
+            json!({"fallback": [{"lineId": "https://example.org"}]}),
+            json!({"request": {"token": "private"}}),
+        ] {
+            assert!(!public_setting(&private));
+        }
+    }
 
     fn descriptor(code: u64) -> Value {
         json!({
