@@ -46,7 +46,6 @@ mod mp4_tag_layout;
 /// 全局网络配置：代理与单源超时（第二波）
 pub mod net_config;
 pub mod net_guard;
-pub mod pack_safety;
 pub mod pack_signature;
 pub mod playlist_cloud;
 pub mod playlist_cover;
@@ -94,10 +93,8 @@ use tauri_plugin_single_instance as single_instance;
 /// 智能歌单（A5，对照分析文档 §4.5）：规则存库、曲目现算。
 pub mod smart_playlist;
 pub mod smtc;
-pub mod source_bundle;
 pub mod source_engine_policy;
 pub mod source_install;
-pub mod source_pack_header;
 pub mod source_policy;
 pub mod source_window;
 pub mod style_analysis;
@@ -563,27 +560,19 @@ pub fn run() {
             cmd_set_local_first,
             cmd_resolve_local_file,
             cmd_invalidate_play_url,
-            source_bundle::cmd_source_chain_overlay,
             source_install::cmd_source_state,
             source_policy::cmd_source_policy_get,
             source_policy::cmd_source_policy_set,
-            source_install::cmd_source_discover_updates,
-            source_install::cmd_source_apply_update,
-            source_install::cmd_source_install_from_url,
-            source_install::cmd_source_install_from_text,
-            source_install::cmd_source_install_local_file,
-            source_install::cmd_source_stage_from_url,
-            source_install::cmd_source_stage_from_file,
-            source_install::cmd_source_install_staged,
-            source_install::cmd_source_activate_pack,
-            source_install::cmd_source_uninstall_pack,
-            source_install::cmd_source_pack_describe,
-            source_install::cmd_source_pack_verified,
-            source_install::cmd_source_pack_load_failed,
-            source_install::cmd_source_meta_loaded,
-            source_install::cmd_source_meta_load_failed,
-            source_install::cmd_source_report,
-            source_install::cmd_source_engine_log,
+            source_install::cmd_source_plugin_read,
+            source_install::cmd_source_plugin_catalog,
+            source_install::cmd_source_plugin_stage,
+            source_install::cmd_source_plugin_file,
+            source_install::cmd_source_plugin_install,
+            source_install::cmd_source_plugin_change,
+            source_install::cmd_source_plugin_routes,
+            source_install::cmd_source_plugin_repositories,
+            source_install::cmd_source_plugin_failed,
+            source_install::cmd_source_plugin_report,
             web_login::source_web_login_open,
             web_login::source_web_login_capture,
             web_login::source_web_login_close,

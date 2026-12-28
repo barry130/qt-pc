@@ -60,7 +60,7 @@ const ALLOWED_REQUEST_METHODS: [&str; 7] =
 /// 同时约束已知长度和分块传输的响应。
 const MAX_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
 
-fn source_request_error(error: reqwest::Error) -> String {
+pub(crate) fn source_request_error(error: reqwest::Error) -> String {
     // 音源 URL 的查询参数可能含登录凭据，错误消息只保留故障类别。
     if error.is_timeout() {
         "音源请求超时，请稍后重试".into()
@@ -73,7 +73,7 @@ fn source_request_error(error: reqwest::Error) -> String {
     }
 }
 
-async fn read_source_body(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8>, String> {
+pub(crate) async fn read_source_body(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8>, String> {
     if let Some(len) = response.content_length()
         && len > limit as u64
     {
@@ -125,7 +125,7 @@ static SOURCE_BUILTIN_MANUAL_CLIENT_CACHE: std::sync::OnceLock<
     std::sync::RwLock<(u64, reqwest::Client)>,
 > = std::sync::OnceLock::new();
 
-fn source_builtin_manual_client() -> reqwest::Client {
+pub(crate) fn source_builtin_manual_client() -> reqwest::Client {
     crate::net_config::shared_async_client(&SOURCE_BUILTIN_MANUAL_CLIENT_CACHE, || {
         crate::net_config::configure(
             reqwest::Client::builder()

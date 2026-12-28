@@ -1,20 +1,10 @@
-//! 官方音源包 ed25519 签名校验（2026-10 官方身份防仿冒，与 qt-sources
-//! scripts/sign-pack.mjs、qt-uniappx services/pack-signature.uts 同一约定）。
-//!
-//! 背景与威胁模型：官方包同样走「https 直链 / 本地 js 文件」分发，文件身份不能只靠
-//! 首行自述（否则任何第三方都能写 id=play-official 顶掉官方槽）。构建期发布机私钥对
-//! 「含 __QT_PACK__ 身份头的文件全文」做 ed25519 签名，尾部追加 __QT_SIGN__ 注释块
-//! （JSON：{"alg":"ed25519","sig":"base64 64B"}）。宿主只内置公钥（本模块常量，
-//! 绝不放进包文件），安装/更新官方保留 id（play-official / meta-official）时硬校验：
-//! 验不过（含无签名块）一律拒绝；第三方包不受影响。
-//!
-//! 签名对象 = 剥掉尾部签名块后的全文（UTF-8 bytes）。验签发生在 validate_pack_text
-//! （预览与安装管线共用的静态门槛），对所有渠道生效——直链/本地/manifest/自管更新。
+//! Verify the complete official plugin file including its __QT_PLUGIN__ manifest.
+//! HTTP descriptors never enter the executable loader.
 
 use base64::Engine;
 
 /// 官方发布公钥（ed25519 raw 32B，base64）。
-/// 与 qt-sources sources.config.json packs.signing.publicKey、
+/// 与 qt-sources sources.config.json signing.publicKey、
 /// qt-uniappx services/pack-signature.uts OFFICIAL_SIGN_PUBKEY_B64 保持一致。
 pub const OFFICIAL_SIGN_PUBKEY_B64: &str = "mOti+JoaX2Tn6VaP91E+TaYrth4oGaUqASv9Ot4NDcE=";
 
@@ -45,7 +35,7 @@ pub fn split_sign_block(text: &str) -> (&str, Option<String>) {
     }
 }
 
-/// 校验官方包签名。签名对象 = 剥块后全文的 UTF-8 bytes；失败返回中文原因
+/// 校验官方插件签名。签名对象 = 剥块后全文的 UTF-8 bytes；失败返回中文原因
 /// （直接拼进安装/预览报错，与 uniappx 端文案口径一致）。
 pub fn verify_official_signature(text: &str) -> Result<(), String> {
     let (content, sig_b64) = split_sign_block(text);

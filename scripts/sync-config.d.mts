@@ -10,7 +10,7 @@
 export interface AppConfig {
   product: { name: string; displayName: string; identifier: string };
   version: { name: string; code: number };
-  sourcePack: { code: number; name: string; hostApiVersion: number };
+  sourcePlugin: { hostApiVersion: number };
   /**
    * 后端配置。**这里只有本机联调地址**：生产地址属于私有值，只存在于
    * `app.config.local.json`（被 .gitignore 忽略），所以没有 `prod` 字段。
