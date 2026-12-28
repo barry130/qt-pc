@@ -117,6 +117,8 @@ export interface SourceStateVo {
   repositories: string[];
   migrated: boolean;
   legacyDetected: boolean;
+  legacyPending?: string[];
+  legacyCustom?: boolean;
   revokedVersions?: Record<string, number[]>;
 }
 
@@ -141,6 +143,7 @@ export interface CatalogEntry {
   size: number;
   notes?: string[];
   repository: string | null;
+  offline?: boolean;
   permissions?: string[];
 }
 
@@ -156,13 +159,17 @@ export function isPluginLink(text: string): boolean {
   } catch { return false; }
 }
 
-function validEntry(entry: CatalogEntry, platform: number): boolean {
+function validEntry(entry: CatalogEntry, platform: number, offline: boolean): boolean {
   if (!entry || entry.apiVersion !== HOST_API_VERSION || typeof entry.id !== "string" ||
       typeof entry.platform !== "string" || typeof entry.name !== "string" || !entry.name.trim() ||
       typeof entry.versionName !== "string" || !Number.isSafeInteger(entry.versionCode) || entry.versionCode <= 0 ||
       !["http", "script"].includes(entry.format) || !Array.isArray(entry.systems) || !entry.systems.includes(platform) ||
       !Number.isSafeInteger(entry.size) || entry.size < 1 || entry.size > 4194304 ||
       !/^[\da-f]{64}$/i.test(entry.sha256) || typeof entry.url !== "string") return false;
+  if (offline) {
+    return entry.url === "" && entry.format === "script" && entry.id === "quietmusic." + entry.platform &&
+      OFFICIAL_PLATFORMS.some(id => id === entry.platform);
+  }
   try {
     const url = new URL(entry.url);
     return url.protocol === "https:" && !url.username && !url.password;
@@ -179,7 +186,7 @@ export function pluginUpdates(state: SourceStateVo, entries: CatalogEntry[]): Ca
     const current = slot.manifest;
     const recovery = revokedPlugin(state, current);
     if (slot.pinned && !recovery) continue;
-    const matches = entries.filter(entry => entry.id === current.id && entry.platform === current.platform &&
+    const matches = entries.filter(entry => !(recovery && entry.offline) && entry.id === current.id && entry.platform === current.platform &&
       entry.format === current.format && (recovery || entry.versionCode > current.versionCode) &&
       !state.revokedVersions?.[entry.id]?.includes(entry.versionCode) &&
       (current.format === "script" ? entry.repository === null : slot.sourceUrl === entry.url));
@@ -189,10 +196,10 @@ export function pluginUpdates(state: SourceStateVo, entries: CatalogEntry[]): Ca
   return offers;
 }
 
-export async function discoverPlugins(state: SourceStateVo) {
-  const repositories = [null, ...state.repositories];
+export async function discoverPlugins(state: SourceStateVo, officialOnly = false) {
+  const repositories = officialOnly ? [null] : [null, ...state.repositories];
   const results = await Promise.allSettled(repositories.map(url =>
-    invoke<{ plugins: CatalogEntry[]; stateChanged?: boolean }>("source_plugin_catalog", { url })));
+    invoke<{ plugins: CatalogEntry[]; stateChanged?: boolean; offline?: boolean; invalid?: string[] }>("source_plugin_catalog", { url })));
   const official = results[0];
   const local = official?.status === "fulfilled" && official.value.stateChanged ? await getSourceState() : state;
   const entries: CatalogEntry[] = [];
@@ -203,11 +210,18 @@ export async function discoverPlugins(state: SourceStateVo) {
       errors.push(stripErrorUrls(String(result.reason)));
       return;
     }
+    const offline = index === 0 && result.value.offline === true;
+    if (offline && result.value.invalid?.length) {
+      errors.push("部分离线插件未通过校验，请重新解压配套文件（" + result.value.invalid.join("、") + "）");
+    }
     for (const entry of result.value.plugins) {
-      if (!validEntry(entry, local.platform) || seen.has(entry.sha256) ||
+      if (!validEntry(entry, local.platform, offline) || seen.has(entry.sha256) ||
           local.revokedVersions?.[entry.id]?.includes(entry.versionCode)) continue;
       seen.add(entry.sha256);
-      entries.push({ ...entry, repository: repositories[index] ?? null });
+      const offer = { ...entry, repository: repositories[index] ?? null };
+      if (offline) offer.offline = true;
+      else delete offer.offline;
+      entries.push(offer);
     }
   });
   return { local, entries, errors, offers: pluginUpdates(local, entries) };
@@ -217,7 +231,8 @@ export async function discoverPlugins(state: SourceStateVo) {
 export async function previewPlugin(source: CatalogEntry | string | null): Promise<PluginPreview | null> {
   if (source === null) return invoke("source_plugin_file");
   const request = typeof source === "string" ? { url: source.trim() } :
-    { url: source.url, size: source.size, sha256: source.sha256 };
+    { url: source.url, size: source.size, sha256: source.sha256,
+      ...(source.offline && source.repository === null ? { offlinePlatform: source.platform } : {}) };
   const preview = await invoke<PluginPreview>("source_plugin_stage", request);
   const { manifest } = preview;
   if (typeof source !== "string" && (source.id !== manifest.id || source.platform !== manifest.platform ||
@@ -227,6 +242,10 @@ export async function previewPlugin(source: CatalogEntry | string | null): Promi
     throw new Error("目录描述与插件身份不一致，请刷新");
   }
   return preview;
+}
+
+export function applyLegacyMigration(revision: number, tokens: string[], skip: boolean): Promise<number> {
+  return invoke("source_plugin_migrate", { revision, tokens, skip });
 }
 
 export function installPlugin(token: string): Promise<number> {

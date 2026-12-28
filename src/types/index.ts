@@ -610,6 +610,7 @@ export interface SourceRegistry {
   sources: RegistrySource[];
   qualities: RegistryQuality[];
   sourcePolicyVersion?: number;
+  legacyPending?: string[];
 }
 
 /** 外观偏好（DESIGN §9.2 AppearancePreference，存 SQLite settings 表） */

@@ -1,6 +1,7 @@
 //! Platform plugin store. Only the state pointer is mutable. A complete artifact is
 //! verified before staging, before commit and again before the engine evaluates it.
 mod legacy;
+mod offline;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
@@ -506,7 +507,9 @@ pub async fn cmd_source_plugin_read(app: AppHandle, id: String, revision: u64) -
 }
 
 async fn official_catalog(client: &crate::astral::AstralClient) -> Result<Value, String> {
-    if client.base_url().is_empty() { return Err("尚未配置官方插件服务，请添加目录或导入文件".into()); }
+    if !crate::runtime_config::backend_configured() || client.base_url().is_empty() {
+        return Err("此版本未配置官方插件服务。请使用配套的离线插件，或安装已配置服务的发行版。".into());
+    }
     check_catalog(client.plugin_catalog().await?)
 }
 
@@ -527,22 +530,46 @@ pub async fn cmd_source_plugin_catalog(
         let catalog = check_catalog(serde_json::from_str(&text).map_err(|_| "插件目录不是有效的 JSON")?)?;
         return Ok(json!({ "schema": 4, "hostApiVersion": HOST_API_VERSION, "plugins": catalog["plugins"] }));
     }
-    let mut catalog = official_catalog(&state.astral).await?;
-    let changed = record_revocations(&app, catalog_revocations(&catalog)?)?;
-    catalog["stateChanged"] = changed.into();
-    Ok(catalog)
+    match official_catalog(&state.astral).await {
+        Ok(catalog) => {
+            let changed = record_revocations(&app, catalog_revocations(&catalog)?)?;
+            // The local-file capability is granted only by the native sidecar reader.
+            Ok(json!({ "schema": 4, "hostApiVersion": HOST_API_VERSION,
+                "plugins": catalog["plugins"], "stateChanged": changed }))
+        }
+        Err(reason) => {
+            let Some(folder) = offline_folder(&app) else { return Err(reason); };
+            let catalog = tauri::async_runtime::spawn_blocking(move || offline::catalog(&folder))
+                .await.map_err(|_| "读取离线插件目录失败")??;
+            if catalog["plugins"].as_array().is_none_or(Vec::is_empty) { return Err(reason); }
+            Ok(catalog)
+        }
+    }
+}
+
+fn offline_folder(app: &AppHandle) -> Option<PathBuf> {
+    let folder = app.path().resource_dir().ok()?.join("offline-plugins");
+    folder.symlink_metadata().ok()?.is_dir().then_some(folder)
 }
 
 #[tauri::command(rename = "source_plugin_stage")]
 pub async fn cmd_source_plugin_stage(
-    app: AppHandle, url: String, sha256: Option<String>, size: Option<u64>,
+    app: AppHandle, url: String, sha256: Option<String>, size: Option<u64>, offline_platform: Option<String>,
 ) -> Result<Value, String> {
-    let contents = download(&url, MAX_SIZE).await?;
+    let (contents, source) = if let Some(platform) = offline_platform {
+        if !url.is_empty() || sha256.is_none() || size.is_none() { return Err("离线插件预览参数无效".into()); }
+        let folder = offline_folder(&app).ok_or("找不到离线插件目录，请重新解压配套文件")?;
+        let text = tauri::async_runtime::spawn_blocking(move || offline::read(&folder, &platform))
+            .await.map_err(|_| "读取离线插件失败")??;
+        (text, None)
+    } else {
+        (download(&url, MAX_SIZE).await?, Some(url))
+    };
     if size.is_some_and(|n| n != contents.len() as u64)
         || sha256.is_some_and(|hash| !hash.eq_ignore_ascii_case(&digest(contents.as_bytes()))) {
         return Err("文件与插件目录的大小或摘要不符".into());
     }
-    stage(&root(&app), contents, Some(url))
+    stage(&root(&app), contents, source)
 }
 
 #[tauri::command(rename = "source_plugin_file")]
@@ -592,7 +619,8 @@ pub async fn cmd_source_plugin_install(app: AppHandle, token: String) -> Result<
         record_revocations(&app, catalog_revocations(&catalog)?)?;
         verify_recovery(&catalog, &preview)?;
     }
-    update(&app, |store, dir| install(dir, store, &preview))
+    let old = crate::app_paths::data_root(&app).join("source-bundle");
+    update(&app, |store, dir| legacy::install_selected(dir, &old, store, &preview))
 }
 
 #[tauri::command(rename = "source_plugin_change")]
@@ -744,7 +772,7 @@ pub async fn cmd_source_plugin_report(
         return Ok(());
     };
     let client = app.state::<AppState>().astral.clone();
-    if !client.base_url().is_empty() {
+    if crate::runtime_config::backend_configured() && !client.base_url().is_empty() {
         let body = json!({
             "platform": PLATFORM_CODE, "appVersionCode": crate::astral::version_code(),
             "pluginId": id, "sourceVersionCode": slot.active.code(), "result": if success { "success" } else { "failed" },

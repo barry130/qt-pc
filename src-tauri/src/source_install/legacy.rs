@@ -59,6 +59,14 @@ impl Profile {
             .filter(|v| v["chains"].is_object()).unwrap_or_default()
     }
 
+    fn import_routes(&self, store: &mut Store, preview: &Preview, overlay: &Value) {
+        let rule = self.routes(&preview.version.manifest, overlay);
+        if rule.as_object().is_some_and(|map| !map.is_empty()) {
+            store.routes.entry(preview.version.platform().to_string()).or_insert(rule);
+        }
+        store.migrated = !self.custom && self.pending(store).is_empty();
+    }
+
     fn routes(&self, meta: &Value, overlay: &Value) -> Value {
         let platform = meta["platform"].as_str().unwrap_or_default();
         let mut rule = json!({});
@@ -103,6 +111,18 @@ impl Profile {
     }
 }
 
+/// A signed file installed by hand while offline must carry over the same preferences.
+pub(super) fn install_selected(dir: &Path, old: &Path, store: &mut Store, preview: &Preview) -> Result<(), String> {
+    let platform = preview.version.platform();
+    let pending = preview.expected.is_none() && RESERVED.contains(&platform) && !store.legacy_handled.contains(platform);
+    let profile = if pending { detect(old, store) } else { None };
+    install(dir, store, preview)?;
+    if let Some(profile) = profile.filter(|p| p.data || p.player.is_some()) {
+        profile.import_routes(store, preview, &profile.overlay(old));
+    }
+    Ok(())
+}
+
 pub(super) fn apply(dir: &Path, old: &Path, store: &mut Store, batch: &[Preview]) -> Result<(), String> {
     let profile = detect(old, store).ok_or("旧版配置已变化，请刷新")?;
     let pending = profile.pending(store);
@@ -115,12 +135,8 @@ pub(super) fn apply(dir: &Path, old: &Path, store: &mut Store, batch: &[Preview]
             return Err("只能迁移尚未安装的官方平台插件".into());
         }
         install(dir, store, preview)?;
-        let rule = profile.routes(&version.manifest, &overlay);
-        if rule.as_object().is_some_and(|map| !map.is_empty()) {
-            store.routes.entry(platform.to_string()).or_insert(rule);
-        }
+        profile.import_routes(store, preview, &overlay);
     }
-    store.migrated = !profile.custom && profile.pending(store).is_empty();
     Ok(())
 }
 
