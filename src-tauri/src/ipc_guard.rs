@@ -148,6 +148,7 @@ mod tests {
             "set_setting",
             "save_shortcuts",
             "source_plugin_install",
+            "source_plugin_migrate",
             "source_plugin_change",
             "source_plugin_stage",
             "source_plugin_file",

@@ -14,6 +14,7 @@
       const transformCallback = internals.transformCallback.bind(internals);
       let status = { phase: "booting", revision: 0, plugins: [], detail: null };
       let runtime;
+      let legacyPending = [];
       let pending = Promise.resolve();
       let generation = 0;
 
@@ -151,6 +152,7 @@
             runtime = undefined;
             status = { phase: "booting", revision: 0, plugins: [], detail: null };
             const state = await invoke("source_state");
+            legacyPending = state.legacyPending || [];
             const plugins = [];
             const errors = [];
             const routes = Object.create(null);
@@ -223,6 +225,9 @@
             const fn = runtime.entries[entry];
             if (typeof fn !== "function" || entry === "setSourcePolicy") throw new Error("入口不存在: " + entry);
             output = { result: await fn(args || {}) };
+            if (entry === "sourceRegistry" && legacyPending.length) {
+              output.result = JSON.stringify({ ...JSON.parse(output.result), legacyPending });
+            }
           } else if (kind === "resolve") {
             const song = payload.song || {};
             output = JSON.parse(await runtime.entries.getPlayUrl({

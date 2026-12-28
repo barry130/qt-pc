@@ -37,8 +37,7 @@ jobs:
           set -o pipefail
           (
             set -e
-            pnpm exec vitest run tests/plugin-center.test.tsx tests/source-engine-network-guard.test.ts --configLoader native --reporter=verbose > "$RUNNER_TEMP/dialogs" 2>&1 || { grep -E 'FAIL |^Error:|^AssertionError:|^ *Tests|Test Files|^TypeError:|^SyntaxError:|TestingLibraryElementError|^Expected|^Received|^ +[❯]|^ *[+−-] |role="alert"|^ *[0-9]+\|' "$RUNNER_TEMP/dialogs" | cut -c1-170 | tail -65; exit 1; }
-            tail -7 "$RUNNER_TEMP/dialogs"
+            pnpm config:check
           ) 2>&1 | tee "$RUNNER_TEMP/step-2.log"
       - name: Check 3
         if: ${{ !cancelled() }}
@@ -47,7 +46,7 @@ jobs:
           set -o pipefail
           (
             set -e
-            pnpm config:check
+            pnpm typecheck
           ) 2>&1 | tee "$RUNNER_TEMP/step-3.log"
       - name: Check 4
         if: ${{ !cancelled() }}
@@ -56,7 +55,7 @@ jobs:
           set -o pipefail
           (
             set -e
-            pnpm typecheck
+            pnpm check:ui
           ) 2>&1 | tee "$RUNNER_TEMP/step-4.log"
       - name: Check 5
         if: ${{ !cancelled() }}
@@ -65,7 +64,7 @@ jobs:
           set -o pipefail
           (
             set -e
-            pnpm check:ui
+            pnpm lint
           ) 2>&1 | tee "$RUNNER_TEMP/step-5.log"
       - name: Check 6
         if: ${{ !cancelled() }}
@@ -74,7 +73,7 @@ jobs:
           set -o pipefail
           (
             set -e
-            pnpm lint
+            pnpm exec vitest run tests/plugin-migration.test.tsx tests/source-registry-hmr.test.ts tests/plugin-center.test.tsx --configLoader native --reporter=dot
           ) 2>&1 | tee "$RUNNER_TEMP/step-6.log"
       - name: Check 7
         if: ${{ !cancelled() }}

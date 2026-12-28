@@ -1,5 +1,7 @@
 //! Platform plugin store. Only the state pointer is mutable. A complete artifact is
 //! verified before staging, before commit and again before the engine evaluates it.
+mod legacy;
+
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::io::{Read, Write};
@@ -66,6 +68,9 @@ struct Store {
     repositories: Vec<String>,
     #[serde(default)]
     migrated: bool,
+    // Survives a partial migration and later manual removal of an imported plugin.
+    #[serde(default)]
+    legacy_handled: BTreeSet<String>,
     #[serde(default)]
     revoked_versions: Revocations,
 }
@@ -75,7 +80,7 @@ impl Default for Store {
         Self {
             schema: 4, revision: 0, plugins: Vec::new(),
             routes: BTreeMap::new(), repositories: Vec::new(), migrated: false,
-            revoked_versions: Revocations::new(),
+            legacy_handled: BTreeSet::new(), revoked_versions: Revocations::new(),
         }
     }
 }
@@ -397,8 +402,11 @@ fn install(dir: &Path, store: &mut Store, preview: &Preview) -> Result<(), Strin
         if store.plugins.len() >= LIMIT { return Err("最多安装 64 个平台插件".into()); }
         store.plugins.push(Slot { active: version.clone(), previous: None, enabled: true, pinned: false, error: None });
     }
-    store.migrated = true;
-    save_atomic(&file_path(dir, &version.sha256)?, preview.contents.as_bytes())
+    save_atomic(&file_path(dir, &version.sha256)?, preview.contents.as_bytes())?;
+    if version.manifest["format"] == "script" && RESERVED.contains(&version.platform()) {
+        store.legacy_handled.insert(version.platform().to_string());
+    }
+    Ok(())
 }
 
 fn rollback(dir: &Path, slot: &mut Slot, revoked: &Revocations) -> Result<(), String> {
@@ -457,7 +465,9 @@ pub async fn cmd_source_state(app: AppHandle) -> Result<Value, String> {
     let dir = root(&app);
     let _lock = WRITE_LOCK.lock().map_err(|_| "插件存储忙")?;
     let mut store = state_at(&dir)?;
-    let legacy = !store.migrated && crate::app_paths::data_root(&app).join("source-bundle/state.json").is_file();
+    let legacy = legacy::detect(&crate::app_paths::data_root(&app).join("source-bundle"), &store);
+    let pending = legacy.as_ref().map(|old| old.pending(&store)).unwrap_or_default();
+    let custom = legacy.is_some_and(|old| old.custom);
     for slot in &mut store.plugins {
         if is_revoked(&store.revoked_versions, &slot.active) {
             slot.enabled = false;
@@ -476,7 +486,9 @@ pub async fn cmd_source_state(app: AppHandle) -> Result<Value, String> {
         }
     }
     let mut value = serde_json::to_value(store).map_err(|e| e.to_string())?;
-    value["legacyDetected"] = Value::Bool(legacy);
+    value["legacyDetected"] = Value::Bool(!pending.is_empty() || custom);
+    value["legacyPending"] = json!(pending);
+    value["legacyCustom"] = custom.into();
     value["platform"] = PLATFORM_CODE.into();
     Ok(value)
 }
@@ -545,21 +557,43 @@ pub async fn cmd_source_plugin_file(app: AppHandle) -> Result<Option<Value>, Str
     }).await.map_err(|e| e.to_string())?
 }
 
+fn take_preview(token: &str) -> Result<Preview, String> {
+    let mut previews = PREVIEWS.lock().map_err(|_| "插件预览忙")?;
+    let index = previews.iter().position(|p| p.token == token && p.created.elapsed() < Duration::from_secs(600))
+        .ok_or("请重新预览插件")?;
+    Ok(previews.remove(index))
+}
+
+#[tauri::command(rename = "source_plugin_migrate")]
+pub async fn cmd_source_plugin_migrate(
+    app: AppHandle, revision: u64, tokens: Vec<String>, skip: bool,
+) -> Result<u64, String> {
+    if tokens.len() > RESERVED.len() || skip != tokens.is_empty() {
+        return Err("迁移参数无效".into());
+    }
+    let batch = tokens.iter().map(|token| take_preview(token)).collect::<Result<Vec<_>, _>>()?;
+    let old = crate::app_paths::data_root(&app).join("source-bundle");
+    update(&app, |store, dir| {
+        if store.revision != revision { return Err("插件配置已变化，请刷新".into()); }
+        if skip {
+            store.migrated = true;
+            return Ok(());
+        }
+        legacy::apply(dir, &old, store, &batch)
+    })
+}
+
 #[tauri::command(rename = "source_plugin_install")]
 pub async fn cmd_source_plugin_install(app: AppHandle, token: String) -> Result<u64, String> {
-    let preview = {
-        let mut previews = PREVIEWS.lock().map_err(|_| "插件预览忙")?;
-        let index = previews.iter().position(|p| p.token == token && p.created.elapsed() < Duration::from_secs(600))
-            .ok_or("请重新预览插件")?;
-        previews.remove(index)
-    };
+    let preview = take_preview(&token)?;
     if preview.replaces_revoked.is_some() {
         let client = app.state::<AppState>().astral.clone();
         let catalog = official_catalog(&client).await?;
         record_revocations(&app, catalog_revocations(&catalog)?)?;
         verify_recovery(&catalog, &preview)?;
     }
-    update(&app, |store, dir| install(dir, store, &preview))
+    let old = crate::app_paths::data_root(&app).join("source-bundle");
+    update(&app, |store, dir| legacy::install_selected(dir, &old, store, &preview))
 }
 
 #[tauri::command(rename = "source_plugin_change")]
@@ -581,7 +615,12 @@ pub async fn cmd_source_plugin_change(
             "pin" => slot.pinned = true,
             "unpin" => slot.pinned = false,
             "rollback" => rollback(dir, slot, &store.revoked_versions)?,
-            "uninstall" => { store.plugins.remove(index); }
+            "uninstall" => {
+                if RESERVED.contains(&slot.active.platform()) {
+                    store.legacy_handled.insert(slot.active.platform().to_string());
+                }
+                store.plugins.remove(index);
+            }
             _ => return Err("未知的插件操作".into()),
         }
         Ok(())

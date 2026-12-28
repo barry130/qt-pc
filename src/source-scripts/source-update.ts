@@ -117,6 +117,8 @@ export interface SourceStateVo {
   repositories: string[];
   migrated: boolean;
   legacyDetected: boolean;
+  legacyPending?: string[];
+  legacyCustom?: boolean;
   revokedVersions?: Record<string, number[]>;
 }
 
@@ -189,8 +191,8 @@ export function pluginUpdates(state: SourceStateVo, entries: CatalogEntry[]): Ca
   return offers;
 }
 
-export async function discoverPlugins(state: SourceStateVo) {
-  const repositories = [null, ...state.repositories];
+export async function discoverPlugins(state: SourceStateVo, officialOnly = false) {
+  const repositories = officialOnly ? [null] : [null, ...state.repositories];
   const results = await Promise.allSettled(repositories.map(url =>
     invoke<{ plugins: CatalogEntry[]; stateChanged?: boolean }>("source_plugin_catalog", { url })));
   const official = results[0];
@@ -227,6 +229,10 @@ export async function previewPlugin(source: CatalogEntry | string | null): Promi
     throw new Error("目录描述与插件身份不一致，请刷新");
   }
   return preview;
+}
+
+export function applyLegacyMigration(revision: number, tokens: string[], skip: boolean): Promise<number> {
+  return invoke("source_plugin_migrate", { revision, tokens, skip });
 }
 
 export function installPlugin(token: string): Promise<number> {

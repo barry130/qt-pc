@@ -3,6 +3,7 @@ import { useLocation, useNavigate } from "@tanstack/react-router";
 import { useListPreferences } from "@/stores/listPreferences";
 import { Database, Settings2, PackageOpen, X } from "lucide-react";
 import { Button, IconButton, Modal } from "@/components/ui";
+import { useSourceUpdateStore } from "@/stores/source-update";
 import { getSourceState } from "@/source-scripts/source-update";
 import { useTauriEvent } from "@/hooks/useTauriEvent";
 import { SOURCE_PLUGINS_CHANGED_EVENT } from "@/services/ipc";
@@ -18,6 +19,8 @@ export function PluginGuide(): React.JSX.Element | null {
   /** undefined = 还没读到本地状态（首帧不弹，避免闪烁） */
   const [empty, setEmpty] = useState<boolean>();
   const [legacy, setLegacy] = useState(false);
+  const [pendingUpgrade, setPendingUpgrade] = useState(false);
+  const migration = useSourceUpdateStore(store => store.migration);
   /** 本会话已主动关闭（重启应用后重新引导） */
   const [dismissed, setDismissed] = useState(false);
   /** 首次启动的免责声明正在展示时，本引导让位 */
@@ -28,6 +31,7 @@ export function PluginGuide(): React.JSX.Element | null {
       const state = await getSourceState();
       setEmpty(!state.plugins.some(slot => slot.enabled));
       setLegacy(state.legacyDetected);
+      setPendingUpgrade(!!state.legacyPending?.length);
     } catch {
       // 读不到状态保持 undefined（不弹也不误关）
     }
@@ -52,6 +56,7 @@ export function PluginGuide(): React.JSX.Element | null {
   const hidden = useListPreferences((prefs) => prefs.hideGuide);
   if (pathname !== "/" || hidden) return null;
   if (disclaimerOpen || dismissed || !empty) return null;
+  if (pendingUpgrade && migration !== "incomplete") return null;
 
   return (
     <Modal
@@ -70,12 +75,12 @@ export function PluginGuide(): React.JSX.Element | null {
             <Database className="h-5 w-5 text-primary" />
           </span>
           <div className="flex-1">
-            <h2 className="text-base font-semibold">{legacy ? "为常用平台安装新版插件" : "选择你使用的音乐平台"}</h2>
+            <h2 className="text-base font-semibold">{legacy ? "继续迁移音乐平台" : "选择你使用的音乐平台"}</h2>
             <p className="text-xs text-muted-foreground">搜索 · 歌单 · 歌词 · 播放</p>
           </div>
         </div>
         <p className="text-sm leading-relaxed text-muted-foreground">
-          {legacy ? "原有歌单、收藏和账号设置可以继续使用。请在插件中心选择平台，确认新版插件权限。"
+          {legacy ? "原有歌单、收藏和账号设置已保留。请在插件中心查看进度，联网后可继续安装，也可以从文件导入。"
             : "每个平台单独安装，可以调整播放线路和换源顺序。只听本地音乐可以跳过。"}
         </p>
 
