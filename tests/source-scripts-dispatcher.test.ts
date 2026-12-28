@@ -6,7 +6,7 @@
  * 无包/缺接口报错、resolvePlayUrl 回填命令被调用、命中线路与失败死因的记账；
  * local 源的第三方动作直接报错。
  *
- * 音源插件**内部**（线路、方案、chain.json、__qtEntries）不随仓库分发，
+ * 音源插件**内部**（平台协议、数据适配、播放线路）不随仓库分发，
  * 其实现与测试由独立渠道维护。
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -112,9 +112,9 @@ describe("source-scripts dispatcher（纯音源插件：app 只经引擎调用�
     });
   });
 
-  it("引擎报 error 相位（数据包内置，error 只可能是引擎自身异常）：数据接口抛可操作错误", async () => {
+  it("引擎报 error 相位（插件装载失败）：数据接口抛可操作错误", async () => {
     engineMock.phase = "error";
-    engineMock.detail = "meta-bundle.js 导入失败";
+    engineMock.detail = "平台插件导入失败";
     engineMock.invokeResult = null;
     const mod = await import("@/source-scripts");
     await expect(mod.getRecommendations("wyy", null, 1)).rejects.toThrow(

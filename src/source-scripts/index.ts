@@ -1030,7 +1030,7 @@ async function accountInvoke(entry: "accountDailySongs" | "accountFmNext", args:
       const safe = safeAccountRecommendationError(new Error(answer.error));
       if (safe.code === "UPSTREAM" && answer.error.startsWith("入口不存在:")) throw new AccountRecommendationError("UNSUPPORTED");
       if (safe.code === "UPSTREAM" &&
-        /^(?:音乐源未安装或已关闭|平台插件未加载|请先安装对应的平台插件|当前平台未启用此数据功能|未安装数据包，数据接口不可用)/.test(answer.error)) {
+        /^(?:平台插件未加载|请先安装对应的平台插件|当前平台未启用此数据功能|未安装数据包，数据接口不可用)/.test(answer.error)) {
         throw new AccountRecommendationError("ENGINE_UNAVAILABLE");
       }
       throw safe;

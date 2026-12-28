@@ -262,7 +262,7 @@ describe("account recommendation public RPC boundary", () => {
     ["平台插件未加载", "ENGINE_UNAVAILABLE"],
     ["请先安装对应的平台插件", "ENGINE_UNAVAILABLE"],
     ["当前平台未启用此数据功能", "ENGINE_UNAVAILABLE"],
-    ["音乐源未安装或已关闭：wyy", "ENGINE_UNAVAILABLE"],
+    ["音乐源未安装或已关闭：wyy", "SOURCE_DISABLED"],
     ["ACCOUNT_CHANGED: SYNTHETIC_ERROR_DO_NOT_ECHO", "ACCOUNT_MISMATCH"],
   ])("classifies existing worker/legacy boundary error %s without raw text", async (message, code) => {
     boundary.error = message;

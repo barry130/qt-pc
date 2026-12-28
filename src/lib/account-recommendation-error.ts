@@ -3,7 +3,7 @@ export type AccountRecommendationErrorCode =
   | "AUTH_CHANGED" | "NETWORK" | "RATE_LIMIT" | "UPSTREAM" | "MALFORMED_RESPONSE"
   | "INVALID_ARGS" | "ENGINE_UNAVAILABLE" | "PACK_LOADING" | "STALE_CONTEXT" | "EMPTY";
 const messages: Record<AccountRecommendationErrorCode, string> = {
-  SOURCE_DISABLED: "所选音乐源已关闭，请在插件中心中启用或选择其他推荐来源。",
+  SOURCE_DISABLED: "所选音乐源已关闭，请在插件中心启用或选择其他推荐来源。",
   UNSUPPORTED: "所选平台暂不支持账号推荐，请切换到「应用推荐」或更新音源插件。",
   AUTH_REQUIRED: "请先在侧边栏「音源平台管理」中登录所选音源。",
   META_DISABLED: "所选音源的数据面登录授权已关闭，请在音源平台管理页中明确开启；播放面权限不会自动改变。",
