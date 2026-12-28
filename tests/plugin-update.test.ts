@@ -35,6 +35,31 @@ describe("plugin catalogs", () => {
     expect(result.errors[0]).not.toContain("example.org");
   });
 
+  it("only grants local file access to verified native catalog entries", async () => {
+    const local = pluginState();
+    local.repositories = ["https://other.example/third.json"];
+    const file = { ...entry("kw"), url: "" };
+    const third = { ...entry("kg"), offline: true, sha256: "e".repeat(64) };
+    invoke.mockResolvedValueOnce({ plugins: [file], offline: true, invalid: ["qq"] })
+      .mockResolvedValueOnce({ plugins: [{ ...third, url: "" }, third], offline: true });
+    const result = await discoverPlugins(local);
+    expect(result.errors[0]).toContain("qq");
+    expect(result.entries).toHaveLength(2);
+    expect(result.entries[1]!.offline).toBeUndefined();
+    invoke.mockResolvedValueOnce(installed("kw", 2));
+    await previewPlugin(result.entries[0]!);
+    expect(invoke).toHaveBeenLastCalledWith("source_plugin_stage", {
+      offlinePlatform: "kw", url: "", size: file.size, sha256: file.sha256,
+    });
+    invoke.mockResolvedValueOnce(installed("kg", 2));
+    await previewPlugin(result.entries[1]!);
+    expect(invoke).toHaveBeenLastCalledWith("source_plugin_stage", {
+      url: third.url, size: third.size, sha256: third.sha256,
+    });
+    local.revokedVersions = { "quietmusic.wyy": [1] };
+    expect(pluginUpdates(local, [{ ...entry(), offline: true, url: "" }])).toEqual([]);
+  });
+
   it("selects one upgrade per identity, never from unrelated mirrors, pinned or old versions", () => {
     const state = pluginState();
     state.plugins[1]!.pinned = true;

@@ -119,7 +119,7 @@ export function PluginCenter(): React.JSX.Element {
   }, [pending]);
   const t = useT();
   const siteUrl = useOfficialSiteUrl();
-  const { local, entries, offers, errors, setCatalog, setLocal, migration } = useSourceUpdateStore();
+  const { local, entries, offers, errors, setCatalog, setLocal, migration, failedPlatforms } = useSourceUpdateStore();
   const remaining = local?.legacyPending?.length ?? 0;
   const [stopRevision, setStopRevision] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
@@ -228,11 +228,18 @@ export function PluginCenter(): React.JSX.Element {
   const available = entries.filter(entry => !local?.plugins.some(slot => slot.manifest.platform === entry.platform &&
     (slot.manifest.versionCode >= entry.versionCode || slot.pinned || offers.some(offer => offer.sha256 === entry.sha256))));
   const remove = confirm?.action === "uninstall";
+  const waiting = remaining > 0 && migration !== "running";
+  const missing = waiting && !refreshing && !errors.length && !entries.some(item =>
+    item.repository === null && item.format === "script" && local?.legacyPending?.includes(item.platform));
 
   return (
     <div className="space-y-4 text-xs">
       {local?.legacyDetected && <section className="space-y-2 rounded-lg bg-primary/10 p-3">
         {remaining > 0 && <p role="status">{t(migration === "running" ? "plugin.migrating" : "plugin.legacy", { count: remaining })}</p>}
+        {waiting && errors.map((message, index) => <p key={index}>{message}</p>)}
+        {waiting && failedPlatforms.length > 0 && <p>{t("plugin.legacyFailed", { names: failedPlatforms.map(id =>
+          entries.find(item => item.platform === id && item.repository === null)?.name ?? id).join("、") })}</p>}
+        {missing && !failedPlatforms.length && <p>{t("plugin.legacyEmpty")}</p>}
         {local.legacyCustom && <p>{t("plugin.customLegacy")}</p>}
         <div className="flex flex-wrap gap-2">
           {remaining > 0 && <Button disabled={busy || migration === "running"} onClick={() => void run(migrateLegacyPlugins)}>
@@ -307,14 +314,15 @@ export function PluginCenter(): React.JSX.Element {
           <Button variant="ghost" disabled={busy || refreshing} icon={<RefreshCw className="h-3.5 w-3.5" />}
             onClick={() => void refresh(true)}>{t("plugin.refresh")}</Button>
         </div>
-        {errors.map((message, index) => <p key={index} className="my-1 text-muted-foreground">{message}</p>)}
+        {entries.some(item => item.offline) && <p className="mb-2 text-muted-foreground">{t("plugin.offlineHint")}</p>}
+        {!waiting && errors.map((message, index) => <p key={index} className="my-1 text-muted-foreground">{message}</p>)}
         {!refreshing && !available.length && !errors.length && <p className="text-muted-foreground">{t("plugin.noResults")}</p>}
         <div className="grid grid-cols-1 gap-2 lg:grid-cols-2">
           {available.map(entry => (
             <div key={entry.sha256} className="flex items-center gap-2 rounded-xl border border-border/60 p-3">
               <div className="min-w-0 flex-1">
                 <h4 className="truncate font-medium">{entry.name} · {entry.versionName}</h4>
-                <div className="truncate text-muted-foreground">{entry.repository ? new URL(entry.repository).hostname : t("plugin.official")}</div>
+                <div className="truncate text-muted-foreground">{entry.repository ? new URL(entry.repository).hostname : t(entry.offline ? "plugin.offline" : "plugin.official")}</div>
               </div>
               <Button variant="outline" disabled={busy} onClick={() => stage(entry)}>{t("plugin.preview")}</Button>
             </div>

@@ -97,6 +97,13 @@ pub fn base_url() -> &'static str {
     RESOLVED.get_or_init(|| resolve_base_url(crate::app_config::ACTIVE_BACKEND, local()))
 }
 
+/// The development fallback in a public production build is not a plugin server.
+pub(crate) fn backend_configured() -> bool {
+    !private_config_applies(crate::app_config::ACTIVE_BACKEND)
+        || !local().backend_base_url.is_empty()
+        || !private_config::BACKEND_BASE_URL.is_empty()
+}
+
 /// [`base_url`] 的本体（与 `OnceLock` 解耦，好让 `dev` 分支也能被测到）
 fn resolve_base_url(active: &str, cfg: &'static LocalConfig) -> &'static str {
     if !private_config_applies(active) {
