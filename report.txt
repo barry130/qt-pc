@@ -1,4 +1,4 @@
-0ec52feba3bcb6ee6f9bd1912c251420fd3609f9 failure 52258355389
+5a544627ac8e7ff37a1b2e034939382a45cfc38f success 52261118077
 == step-1.log
 Progress: resolved 1, reused 0, downloaded 0, added 0
 Packages are hard linked from the content-addressable store to the virtual store.
@@ -14,7 +14,7 @@ Packages: +259 (100% downloaded)
 ✓ Lockfile passes supply-chain policies
 · Lockfile is up to date, resolution step is skipped
 
-Done in 2s using pnpm v12.31.0
+Done in 1.6s using pnpm v12.31.0
 == step-2.log
 $ node scripts/sync-config.mjs --check
 [config] 全部一致（版本 3.1.2 / 312）
@@ -26,16 +26,12 @@ $ node scripts/check-motion.mjs
 == step-5.log
 $ eslint .
 == step-6.log
-tests/account-recommendation-boundary.test.ts
-AssertionError: expected AccountRecommendationError: 平台暂时无法提供账号推荐，… { code: '…' } to match object { code: 'ENGINE_UNAVAILABLE' }
- Test Files  1 failed | 253 passed (254)
-      Tests  1 failed | 2723 passed (2724)
 == step-7.log
- Test Files  1 failed | 253 passed (254)
-      Tests  1 failed | 2723 passed (2724)
-   Start at  08:38:47
-   Duration  82.23s (environment 39%, tests 37%, import 17%, transform 5%, setup 1%, worker 1%)
+ Test Files  254 passed (254)
+      Tests  2728 passed (2728)
+   Start at  08:57:02
+   Duration  70.44s (environment 39%, tests 38%, import 17%, transform 5%, setup 1%, worker 1%)
 
-    Isolate  254 workers spawned · ~427ms startup each (spawn + environment, per file)
-             at least ~35.73s faster with isolate: false — reuses workers across files instead of one per file
+    Isolate  254 workers spawned · ~366ms startup each (spawn + environment, per file)
+             at least ~30.58s faster with isolate: false — reuses workers across files instead of one per file
 
