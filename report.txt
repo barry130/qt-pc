@@ -1,13 +1,11 @@
-5a75f68eba61674630ef42cc9dc1150119243c83 success 52227763867
+e49c41848584c24452d70b9e7f46433854136520 failure 52244136817
 == step-1.log
 Progress: resolved 1, reused 0, downloaded 0, added 0
 Packages are hard linked from the content-addressable store to the virtual store.
   Content-addressable store is at: /home/runner/setup-pnpm/node_modules/.bin/store/v11
   Virtual store is at:             node_modules/.pnpm
-Progress: resolved 259, reused 0, downloaded 168, added 160
 Downloading @tauri-apps/cli-linux-x64-gnu@2.13.1: 10.03 MB/10.03 MB, done
 Downloading @rolldown/binding-linux-x64-gnu@1.6.0: 11.34 MB/11.34 MB, done
-Progress: resolved 259, reused 0, downloaded 191, added 190
 Downloading @typescript/typescript-linux-x64@7.1.2: 11.18 MB/11.18 MB, done
 Progress: resolved 259, reused 0, downloaded 259, added 259, done
 Packages: +259 (100% downloaded)
@@ -16,26 +14,31 @@ Packages: +259 (100% downloaded)
 ✓ Lockfile passes supply-chain policies
 · Lockfile is up to date, resolution step is skipped
 
-Done in 3.4s using pnpm v12.31.0
+Done in 1.4s using pnpm v12.31.0
 == step-2.log
 $ node scripts/sync-config.mjs --check
 [config] 全部一致（版本 3.1.2 / 312）
 == step-3.log
 $ tsc --noEmit
+tests/plugin-center.test.tsx(153,59): error TS2741: Property 'local' is missing in type '{ entries: source.CatalogEntry[]; errors: never[]; offers: source.CatalogEntry[]; }' but required in type '{ local: SourceStateVo; entries: CatalogEntry[]; errors: string[
+[ELIFECYCLE] Command failed with exit code 2.
 == step-4.log
 $ node scripts/check-motion.mjs
 [check-motion] 字号/动效令牌检查通过（0 违规）
 == step-5.log
 $ eslint .
 == step-6.log
+tests/plugin-center.test.tsx
+ Test Files  1 failed | 252 passed (253)
+      Tests  1 failed | 2719 passed (2720)
 == step-7.log
- Test Files  253 passed (253)
-      Tests  2719 passed (2719)
-   Start at  04:58:02
-   Duration  88.16s (environment 39%, tests 37%, import 17%, transform 5%, setup 1%, worker 1%)
+ Test Files  1 failed | 252 passed (253)
+      Tests  1 failed | 2719 passed (2720)
+   Start at  07:02:01
+   Duration  55.66s (tests 43%, environment 35%, import 16%, transform 4%, setup 1%, worker 1%)
 
-    Isolate  253 workers spawned · ~466ms startup each (spawn + environment, per file)
-             at least ~38.82s faster with isolate: false — reuses workers across files instead of one per file
+    Isolate  253 workers spawned · ~271ms startup each (spawn + environment, per file)
+             at least ~22.55s faster with isolate: false — reuses workers across files instead of one per file
 
 == step-8.log
 test recognition::tests::parses_song_metadata_and_audio_offset ... ok
@@ -90,18 +93,19 @@ test smart_playlist::tests::text_and_number_rules_filter_the_library ... ok
 test smart_playlist::tests::unknown_fields_and_bad_values_are_ignored_not_fatal ... ok
 test source_install::tests::atomic_update_survives_reload_rejects_stale_confirmation_and_supports_rollback ... ok
 test source_install::tests::descriptors_reject_unsafe_identity_and_invalid_network_capabilities ... ok
+test source_install::tests::recovery_requires_the_exact_artifact_and_both_versions_to_match_the_official_catalog ... ok
 test source_policy::tests::empty_is_distinct_from_unconfigured ... ok
 test source_policy::tests::known_platforms_survive_storage_round_trip_and_old_policies_remain_valid ... ok
 test source_policy::tests::rejects_invalid_version_ids_and_duplicates ... ok
 test source_policy::tests::unknown_platforms_survive_package_changes ... ok
 test source_window::tests::engine_url_paths ... ok
+test recognition::tests::unmatched_audio_uses_three_distinct_segments_and_stops ... ok
 test style_analysis::acoustic::tests::periodic_kick_train_detects_120_bpm ... ok
-test style_analysis::acoustic::tests::pure_sine_reports_expected_centroid_low_flatness_and_unit_band_sum ... ok
 test style_analysis::acoustic::tests::resample_44100_to_16000_preserves_duration ... ok
 test style_analysis::discogs::tests::averages_patch_predictions_and_keeps_discogs_class_identity ... ok
-test style_analysis::discogs::tests::chunked_sinc_resampler_matches_one_shot_resampler ... ok
+test style_analysis::acoustic::tests::pure_sine_reports_expected_centroid_low_flatness_and_unit_band_sum ... ok
 test style_analysis::discogs::tests::normalize_prediction_row_uses_sigmoid_for_logits ... ok
-test recognition::tests::unmatched_audio_uses_three_distinct_segments_and_stops ... ok
+test style_analysis::discogs::tests::chunked_sinc_resampler_matches_one_shot_resampler ... ok
 test style_analysis::discogs::tests::prepare_full_track_patches_rejects_pure_silence ... ok
 test style_analysis::discogs::tests::prepares_six_point_four_seconds_as_five_overlapping_effnet_patches ... ok
 test style_analysis::discogs::tests::rejects_audio_shorter_than_one_effnet_patch ... ok
@@ -140,10 +144,9 @@ test uri_scheme::tests::rejects_unknown_or_incomplete_links ... ok
 test uri_scheme::tests::scheme_and_keys_are_case_insensitive ... ok
 test style_analysis::offline::tests::decode_file_to_16k_mono_reads_stereo_wav_and_respects_cue_window ... ok
 test style_analysis::discogs::tests::prepare_full_track_patches_filters_silence_and_caps_patch_count ... ok
-test audio::playback_speed_tests::format_refresh_does_not_accumulate_resampling_clock_drift has been running for over 60 seconds
 test audio::playback_speed_tests::format_refresh_does_not_accumulate_resampling_clock_drift ... ok
 
-test result: ok. 1032 passed; 0 failed; 15 ignored; 0 measured; 0 filtered out; finished in 65.27s
+test result: ok. 1033 passed; 0 failed; 15 ignored; 0 measured; 0 filtered out; finished in 39.19s
 
      Running unittests src/main.rs (target/native-check/debug/build/quietmusic/c6f91361d6a53e49/out/quietmusic-c6f91361d6a53e49)
 
@@ -157,7 +160,7 @@ running 2 tests
 test flac_stream_without_random_access_rejects_rewind ... ok
 test flac_seek_matches_linear_decode_in_both_directions ... ok
 
-test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
 
      Running tests/live_astral.rs (target/native-check/debug/build/quietmusic/f836c872efac3ff6/out/live_astral-f836c872efac3ff6)
 
@@ -179,12 +182,12 @@ test ipc_guard::tests::engine_window_is_denied_by_default ... ok
 test ipc_guard::tests::engine_window_keeps_its_own_commands ... ok
 test ipc_guard::tests::lyrics_window_keeps_entry_playback_drag_style_and_lyric_loading_commands ... ok
 test ipc_guard::tests::generic_settings_reject_native_namespaces_but_keep_frontend_source_accounts ... ok
-test ipc_guard::tests::other_windows_are_untouched ... ok
 test ipc_guard::tests::lyrics_window_denies_unrelated_native_capabilities ... ok
 test ipc_guard::tests::plugin_commands_go_to_tauri_acl ... ok
 test production_dispatch_keeps_main_and_engine_boundaries_distinct ... ok
-test production_lyrics_dispatch_rejects_unrelated_native_commands ... ok
+test ipc_guard::tests::other_windows_are_untouched ... ok
 test production_lyrics_dispatch_keeps_real_entry_and_hook_command_paths ... ok
+test production_lyrics_dispatch_rejects_unrelated_native_commands ... ok
 
 test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
