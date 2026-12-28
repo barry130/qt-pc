@@ -1,14 +1,30 @@
-//! 播放地址内存缓存（DESIGN §7.3）：键 `platform:trackId:quality`，10 分钟失效。
-//! R1：只进进程内存，不写 SQLite。
-//!
-//! 前端脚本包解析出的地址经 `set_resolved_play_url` 写入本缓存，
-//! 引擎播放/预取命中缓存直接使用。
+//! Process-local URL cache. Different playback purposes can have disjoint permissions.
 //!
 //! P2-5：旧实现只有"get 命中时惰性过期"，没有容量上限、也没有全量清扫 ——
 //! 长时间挂机 + 频繁换歌（每首歌都会按 音质 档缓存一条，跨源重取还会覆盖）
 //! 时表只涨不落。这里补上容量上限 + 按批清扫，超容量按"最旧"淘汰。
 
 use std::collections::HashMap;
+
+#[derive(Clone, Copy, Debug, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PlayPurpose {
+    Play,
+    Preload,
+    Download,
+}
+
+impl PlayPurpose {
+    pub fn key(self, platform: &str, id: &str, quality: &str) -> String {
+        let key = PlayUrlCache::cache_key(platform, id, quality);
+        match self {
+            Self::Play => key,
+            Self::Preload => format!("#preload:{key}"),
+            Self::Download => format!("#download:{key}"),
+        }
+    }
+}
+
 
 /// 单条缓存条目上限。
 ///
@@ -109,6 +125,12 @@ impl PlayUrlCache {
     pub fn cache_key(platform: &str, track_id: &str, quality: &str) -> String {
         format!("{platform}:{track_id}:{quality}")
     }
+
+    /// An explicit "play once" result belongs to the accepted native intent only.
+    pub fn intent_key(platform: &str, id: &str, generation: u64) -> String {
+        format!("#intent:{generation}:{platform}:{id}")
+    }
+
 
     /// 命中返回整条结果（含 referer / 实测体积 / 实测档位）；缓存条目自身的
     /// 时间戳原样返回，不得刷新为当前时间。
@@ -229,6 +251,22 @@ impl Default for PlayUrlCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn route_cache_separates_purpose_and_intent() {
+        let cache = PlayUrlCache::new();
+        let normal = PlayPurpose::Play.key("qq", "42", "320");
+        let once = PlayUrlCache::intent_key("qq", "42", 7);
+        cache.set(normal.clone(), ResolvedPlayUrl {
+            url: "https://example.org/stream".into(), referer: String::new(),
+            size: None, actual_quality: "320".into(), fetched_at: 0,
+        });
+        assert!(cache.get(&normal).is_some());
+        assert!(cache.get(&PlayPurpose::Download.key("qq", "42", "320")).is_none());
+        assert!(cache.get(&PlayPurpose::Preload.key("qq", "42", "320")).is_none());
+        assert!(cache.get(&once).is_none());
+        assert_ne!(once, PlayUrlCache::intent_key("qq", "42", 8));
+    }
 
     #[test]
     fn invalidation_rejects_late_resolvers() {

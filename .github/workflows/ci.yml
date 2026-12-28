@@ -20,7 +20,24 @@ jobs:
         with:
           node-version: '26.15.1'
           package-manager-cache: false
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: 1.101.0
+          # components 必须显式写：action 只在**用 ref 指定**工具链（@stable）
+          # 时才带默认组件；改成 with: toolchain: 钉版本后装的是 --profile minimal，
+          # minimal 不含 clippy，下一步 cargo clippy 会秒挂在
+          # 「'cargo-clippy.exe' is not installed for the toolchain」。踩过一次。
+          components: clippy, rustfmt
+      # Linux：Tauri 2 需要 webkit2gtk-4.1 + libayatana-appindicator（托盘）。
+      # Ubuntu 22.04+ 才有 webkit2gtk-4.1（4.0 已随 21.04 退役）。
+      - name: Install Linux system deps
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libasound2-dev libdbus-1-dev
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri -> target/native-check
       - name: Check 1
         if: ${{ !cancelled() }}
         shell: bash
@@ -28,62 +45,8 @@ jobs:
           set -o pipefail
           (
             set -e
-            pnpm install --frozen-lockfile
+            node scripts/check-native.mjs
           ) 2>&1 | tee "$RUNNER_TEMP/step-1.log"
-      - name: Check 2
-        if: ${{ !cancelled() }}
-        shell: bash
-        run: |
-          set -o pipefail
-          (
-            set -e
-            pnpm config:check
-          ) 2>&1 | tee "$RUNNER_TEMP/step-2.log"
-      - name: Check 3
-        if: ${{ !cancelled() }}
-        shell: bash
-        run: |
-          set -o pipefail
-          (
-            set -e
-            pnpm typecheck
-          ) 2>&1 | tee "$RUNNER_TEMP/step-3.log"
-      - name: Check 4
-        if: ${{ !cancelled() }}
-        shell: bash
-        run: |
-          set -o pipefail
-          (
-            set -e
-            pnpm check:ui
-          ) 2>&1 | tee "$RUNNER_TEMP/step-4.log"
-      - name: Check 5
-        if: ${{ !cancelled() }}
-        shell: bash
-        run: |
-          set -o pipefail
-          (
-            set -e
-            pnpm lint
-          ) 2>&1 | tee "$RUNNER_TEMP/step-5.log"
-      - name: Check 6
-        if: ${{ !cancelled() }}
-        shell: bash
-        run: |
-          set -o pipefail
-          (
-            set -e
-            pnpm exec vitest run --configLoader native --reporter=dot > "$RUNNER_TEMP/details" 2>&1 || { grep -E "FAIL |^Error:|^AssertionError:|^ *Tests|Test Files|^TypeError:|^SyntaxError:" "$RUNNER_TEMP/details"; exit 1; }
-          ) 2>&1 | tee "$RUNNER_TEMP/step-6.log"
-      - name: Check 7
-        if: ${{ !cancelled() }}
-        shell: bash
-        run: |
-          set -o pipefail
-          (
-            set -e
-            tail -n 8 "$RUNNER_TEMP/details"
-          ) 2>&1 | tee "$RUNNER_TEMP/step-7.log"
       - name: Send validation summary
         if: always()
         shell: bash

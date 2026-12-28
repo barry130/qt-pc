@@ -91,6 +91,7 @@ export async function setResolvedPlayUrl(
   size: number | null = null,
   actualQuality = "",
   cacheEpoch?: number,
+  playIntent?: number,
 ): Promise<void> {
   return invoke("set_resolved_play_url", {
     track,
@@ -100,6 +101,7 @@ export async function setResolvedPlayUrl(
     size,
     actualQuality,
     cacheEpoch,
+    ...(playIntent !== undefined ? { playIntent } : {}),
   });
 }
 

@@ -4,7 +4,7 @@ import { createContext, Script } from "node:vm";
 import { describe, expect, it, vi } from "vitest";
 
 const html = readFileSync(new URL("../src-tauri/src/source_engine_page.html", import.meta.url), "utf8");
-const pageModule = html.match(/<script\s+type="module">([\s\S]*?)<\/script>/)?.[1];
+const pageModule = html.match(/<script\s+type="module">([\s\S]*?)<\/script>/)?.[1] ?? "";
 if (!pageModule) throw new Error("source-engine page module missing");
 
 /** Execute the real page, not a copy of its private guard. Both IPC and fetch are fake boundaries. */

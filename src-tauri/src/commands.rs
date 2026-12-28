@@ -304,15 +304,15 @@ pub async fn cmd_set_resolved_play_url(
     size: Option<u64>,
     actual_quality: Option<String>,
     cache_epoch: u64,
+    play_intent: Option<u64>,
 ) -> Result<(), ProviderError> {
     if url.is_empty() {
         return Ok(());
     }
-    let key = PlayUrlCache::cache_key(
-        track.platform.as_str(),
-        &track.id,
-        crate::quality_str(&quality),
-    );
+    let key = match play_intent {
+        Some(generation) => PlayUrlCache::intent_key(track.platform.as_str(), &track.id, generation),
+        None => PlayUrlCache::cache_key(track.platform.as_str(), &track.id, crate::quality_str(&quality)),
+    };
     if !state.url_cache.set_if_current(
         key,
         crate::provider::url_cache::ResolvedPlayUrl {
@@ -5267,7 +5267,9 @@ async fn launch_download(
         return Ok(());
     };
 
-    let resolved = match resolve_play_url_script(&app, &url_cache, &track, quality.clone()).await {
+    let resolved = match resolve_play_url_script(
+        &app, &url_cache, &track, quality.clone(), crate::provider::url_cache::PlayPurpose::Download,
+    ).await {
         Ok(r) => r,
         Err(e) => {
             // 取址失败必须摘掉登记表：否则 `is_active` 永远为真，用户点「继续」

@@ -167,13 +167,14 @@ pub(crate) async fn resolve_play_url_script(
     cache: &PlayUrlCache,
     track: &Track,
     quality: Quality,
+    purpose: crate::provider::url_cache::PlayPurpose,
 ) -> CmdResult<ResolvedPlayUrl> {
-    let key = PlayUrlCache::cache_key(track.platform.as_str(), &track.id, quality_str(&quality));
+    let key = purpose.key(track.platform.as_str(), &track.id, quality_str(&quality));
     if let Some(hit) = cache.get(&key) {
         return Ok(hit);
     }
     let generation = cache.generation();
-    let reply = match crate::playurl_bridge::ask_frontend(app, track, quality).await {
+    let reply = match crate::playurl_bridge::ask_frontend(app, track, quality, purpose, generation).await {
         crate::playurl_bridge::AskOutcome::Url {
             url,
             referer,
