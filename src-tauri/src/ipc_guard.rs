@@ -154,6 +154,7 @@ mod tests {
             "source_plugin_repositories",
             "source_plugin_catalog",
             "source_plugin_routes",
+            "source_plugin_sync",
         ] {
             assert!(
                 !is_allowed(RESTRICTED_WINDOW, cmd),

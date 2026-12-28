@@ -259,6 +259,10 @@ describe("account recommendation public RPC boundary", () => {
   it.each([
     ["入口不存在: accountDailySongs SYNTHETIC_ERROR_DO_NOT_ECHO", "UNSUPPORTED"],
     ["未安装数据包，数据接口不可用（首页可安装）: accountDailySongs", "ENGINE_UNAVAILABLE"],
+    ["平台插件未加载", "ENGINE_UNAVAILABLE"],
+    ["请先安装对应的平台插件", "ENGINE_UNAVAILABLE"],
+    ["当前平台未启用此数据功能", "ENGINE_UNAVAILABLE"],
+    ["音乐源未安装或已关闭：wyy", "ENGINE_UNAVAILABLE"],
     ["ACCOUNT_CHANGED: SYNTHETIC_ERROR_DO_NOT_ECHO", "ACCOUNT_MISMATCH"],
   ])("classifies existing worker/legacy boundary error %s without raw text", async (message, code) => {
     boundary.error = message;

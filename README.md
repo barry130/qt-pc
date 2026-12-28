@@ -1,11 +1,13 @@
 # 轻听 PC 版（QuietMusic）
 
-Windows / Linux / macOS 桌面端轻量级**本地音乐播放器**。基于 **Tauri 2 + React 19 + Rust**（同一份代码按平台编译打包）：本地音乐库开箱即用，无损音质、桌面歌词、下载与云同步收藏；另提供可选的「音源包」机制，安装后可扩展在线试听。
+Windows / Linux / macOS 桌面端**本地音乐播放器**。基于 Tauri 2、React 19 和 Rust，支持无损播放、桌面歌词、下载与云同步收藏。在线服务按音乐平台安装插件。
 
 ## 功能特性
 
-- **本地音乐库**：扫描目录或直接添加音频文件，读取元数据（MP3 / FLAC / WAV / Ogg Vorbis / Opus / AAC / M4A），支持标题、歌手、专辑、文件名及拼音检索，丢失文件可重新定位；曲库支持按歌曲、歌手、专辑和文件夹浏览——**开箱即用，无需任何音源包**
-- **可扩展在线试听**：通过「设置 → 音源包」从链接安装音源包（支持自动更新和自定义直链），统一搜索、播放、歌词、歌单，跨源自动回退取址，当前源不支持时自动换源匹配同一首歌
+- **本地音乐库**：扫描目录或直接添加音频文件，读取元数据（MP3 / FLAC / WAV / Ogg Vorbis / Opus / AAC / M4A），支持标题、歌手、专辑、文件名及拼音检索，丢失文件可重新定位；曲库支持按歌曲、歌手、专辑和文件夹浏览——**开箱即用，无需任何平台插件**
+- **平台插件**　打开「设置 → 插件中心」，选择音乐平台，核对权限和版本后安装。每个平台独立提供搜索、歌单、歌词和播放线路，可单独更新、固定、回退和卸载。
+- **播放与换源**　在插件的「配置」中调整线路顺序，按音质、播放、下载和预加载分别设置。跨平台换源只使用你允许的线路。播放页可以临时切换或记住单曲选择。
+- **线路与数据设置**　按需开关平台的数据能力，设置歌词和封面来源，或添加匿名 HTTP 线路。轻听账号可手动同步官方线路偏好，自定义请求和账号授权保留在本机。
 - **音质切换**：128K / 320K / 无损（FLAC）/ 无损 24bit（Hi-Res）；登录后展示当前服务可用的音质档位，播放与下载音质相互独立
 - **音效 DSP**：十段均衡器（±12dB 防削波，含预设）、响度归一化、淡入淡出，倍速播放（默认倍速全局记忆）
 - **音频输出**默认使用共享模式，可在播放设置中选择自适应采样率。Windows 还支持 WASAPI 独占输出，设备不可用时回退到共享模式。
@@ -42,7 +44,7 @@ Windows / Linux / macOS 桌面端轻量级**本地音乐播放器**。基于 **T
   <tr>
     <td align="center"><img src="docs/screenshots/04-source-accounts.jpg" width="320" alt="音源管理"><br>音源管理</td>
     <td align="center"><img src="docs/screenshots/05-playing.jpg" width="320" alt="播放页"><br>播放页</td>
-    <td align="center"><img src="docs/screenshots/06-settings-source-pack.jpg" width="320" alt="设置与音源包"><br>设置与音源包</td>
+    <td align="center"><img src="docs/screenshots/06-settings-source-pack.jpg" width="320" alt="设置与插件中心"><br>设置与插件中心</td>
   </tr>
   <tr>
     <td align="center"><img src="docs/screenshots/07-appearance.jpg" width="320" alt="外观与皮肤"><br>外观与皮肤</td>
@@ -133,7 +135,7 @@ pnpm config:check    # 只校验（已挂进 pnpm build / pnpm test：手改派�
 - 自有域名、生产后端地址、官网地址走**另一条独立的私有链路**（`app.config.local.json`
   → `private_config.rs` → `runtime_config.rs`），既不进仓库，也不参与一致性校验。
 - 工具独占的配置（tsconfig 选项、vite 构建目标、Cargo 依赖与 profile、NSIS 模板）留在各自文件，
-  不重复记录；完整字段表、护栏位置、私有配置查找顺序、音源包机制、安装包行为见
+  不重复记录；完整字段表、护栏位置、私有配置查找顺序、平台插件机制、安装包行为见
   [`docs/CONFIG.md`](docs/CONFIG.md)。
 
 ## 测试
@@ -191,13 +193,13 @@ qt-pc/
 │   ├── hooks/               # 位置插值、播放事件订阅、分页列表、歌词偏移等
 │   ├── lib/                 # 工具：router / lazyPage（路由级代码分割）/ lrc / skins / storageKeys / source-switch …
 │   ├── services/ipc.ts      # 所有 Tauri invoke 的唯一出口
-│   ├── source-scripts/      # 音源包宿主 facade：统一入口 / 命中线路记账 / 版本检查 / qt-contract（宿主契约）
-│   ├── source-engine/       # 引擎页客户端（跑音源包取链）
-│   ├── stores/              # Zustand：播放 / 队列 / 认证 / 外观 / 屏蔽规则 / 下载 / 数据包注册 …
+│   ├── source-scripts/      # 平台插件宿主 facade：统一入口 / 命中线路记账 / 版本检查 / qt-contract（宿主契约）
+│   ├── source-engine/       # 引擎页客户端（跑平台插件取链）
+│   ├── stores/              # Zustand：播放 / 队列 / 认证 / 外观 / 屏蔽规则 / 下载 / 插件注册 …
 │   └── types/               # 与 Rust serde 模型一一对应的 TS 类型
 ├── src-tauri/               # Rust 后端
 │   ├── src/audio/           # 音频引擎（专属线程 + 命令通道）、DSP 音效、队列、HTTP Range 读取
-│   ├── src/provider/        # 音源类型 / 取址缓存（原生 Provider 已删除，取链走音源包线路）
+│   ├── src/provider/        # 音源类型 / 取址缓存（原生 Provider 已删除，取链走平台插件线路）
 │   ├── src/db/              # SQLite 存储与迁移
 │   │   └── store/           # 存取层按域拆分：tracks / local / likes / playlists / history / stats / downloads / session / settings
 │   ├── src/app_config.rs    # 配置生成物（唯一读取入口，勿手改）
@@ -224,7 +226,7 @@ qt-pc/
 |---|---|
 | [`DESIGN.md`](DESIGN.md) | 架构设计、模块边界、接口契约 |
 | [`REQUIREMENTS.md`](REQUIREMENTS.md) | 功能需求与验收标准 |
-| [`docs/CONFIG.md`](docs/CONFIG.md) | **唯一配置源 `app.config.json`**：字段表、同步器用法、发布流程、音源包机制、安装包行为与护栏 |
+| [`docs/CONFIG.md`](docs/CONFIG.md) | **唯一配置源 `app.config.json`**：字段表、同步器用法、发布流程、平台插件机制、安装包行为与护栏 |
 | [`docs/PACKAGING.md`](docs/PACKAGING.md) | 三平台打包流程（Windows NSIS / Linux deb+AppImage / macOS app+dmg）、自动发版与常见失败 |
 | [`docs/plan-playlist-merge.md`](docs/plan-playlist-merge.md) | 收藏 / 歌单模型重构方案 |
 | [`docs/collection-matching.md`](docs/collection-matching.md) | 跨源同曲匹配阈值、版本选择与播放源偏好 |
@@ -238,9 +240,9 @@ qt-pc/
 ## 已知限制
 
 - Opus 支持单声道、立体声。APE / WMA / DSD 暂无解码支持。
-- 在线能力依赖音源包：未安装时搜索/榜单/在线歌单不可用（本地音乐不受影响）
+- 在线搜索、榜单与歌单依赖已启用的插件。升级前使用过旧版音源的用户，请在插件中心重新选择平台。收藏、历史和已有下载沿用原记录。
 - 部分音源的无损取址在无无损源时会回退到有损（下载扩展名按实际返回的 URL 决定）
-- 逐字歌词、音译歌词仅在音源包支持时可用（qrc / krc 加密歌词暂未实现）
+- 逐字歌词、音译歌词仅在平台插件支持时可用（qrc / krc 加密歌词暂未实现）
 
 平台相关：
 

@@ -1,6 +1,6 @@
 //! 应用数据根目录（单一真值）。
 //!
-//! Windows = `%APPDATA%/QuietMusic`（数据库 `data/music.db`、音源包 `source-bundle/`
+//! Windows = `%APPDATA%/QuietMusic`（数据库 `data/music.db`、平台插件 `source-plugins/`
 //! 都在其下）；Linux = `$XDG_DATA_HOME/QuietMusic`（缺省 `~/.local/share/QuietMusic`）；
 //! macOS = `~/Library/Application Support/QuietMusic` —— 后两者由 Tauri 的
 //! `data_dir()`（平台数据目录，不含 identifier）+ 显式拼目录名得到，与 Windows 口径
@@ -11,13 +11,13 @@
 //!
 //! 旧名迁移：1.0.3 之前目录叫 `LightListen`（应用当时叫 LightListen）。首次启动
 //! 新版本时若新目录不存在而旧目录在，就整目录改名过去——曲库、收藏、播放历史、
-//! 已装音源包全部保留。改名失败（被占用等）时**继续用旧目录**：宁可不迁移，也不能
+//! 已装平台插件全部保留。改名失败（被占用等）时**继续用旧目录**：宁可不迁移，也不能
 //! 让用户看起来像数据没了。（迁移逻辑只在 Windows 有历史目录需要搬，非 Windows
 //! 是全新口径，直接落新目录。）
 //!
 //! 便携模式（DESIGN §8.2）：exe 同目录放一个 `portable.txt`（或用环境变量
 //! `QUIETMUSIC_PORTABLE=1` 强制打开 / `=0` 强制关闭），数据根就改回 exe 目录
-//! —— 库、音源包、歌单封面全在 `./data` 与 `./source-bundle`，整个文件夹拷到新机
+//! —— 库、平台插件、歌单封面全在 `./data` 与 `./source-plugins`，整个文件夹拷到新机
 //! 即可继续用，本机用户目录里不留任何东西。日志与缓存本来默认就在 exe 旁
 //! （见 [`install_base`]），因此便携模式下两者天然同源。
 //!

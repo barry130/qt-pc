@@ -571,6 +571,7 @@ pub fn run() {
             source_install::cmd_source_plugin_install,
             source_install::cmd_source_plugin_change,
             source_install::cmd_source_plugin_routes,
+            source_install::cmd_source_plugin_sync,
             source_install::cmd_source_plugin_repositories,
             source_install::cmd_source_plugin_failed,
             source_install::cmd_source_plugin_report,

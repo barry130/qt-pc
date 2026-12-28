@@ -112,7 +112,7 @@
   function validateManifest(meta) {
     check(record(meta) && meta.apiVersion === 2 && ["script", "http"].includes(meta.format), "仅支持 API 2 平台插件");
     check(/^[a-z][a-z0-9_-]{0,31}$/.test(meta.platform) && validId(meta.platform) &&
-      meta.platform !== "local" && validId(meta.id) && short(meta.name), "无效的平台或插件标识");
+      !["local", "podcast", "broadcast", "all", "aggregate", "download", "file"].includes(meta.platform) && validId(meta.id) && short(meta.name), "无效的平台或插件标识");
     check(Number.isSafeInteger(meta.versionCode) && meta.versionCode > 0 && short(meta.versionName), "无效的插件版本");
     check(Array.isArray(meta.systems) && meta.systems.length > 0 && meta.systems.every(Number.isSafeInteger), "未声明支持的系统");
     check(Array.isArray(meta.permissions) && meta.permissions.every(p => ["network", "account"].includes(p)), "无效的插件权限");
@@ -200,6 +200,105 @@
     return { list: songs };
   }
 
+  // Explicit public IDs keep request templates, credentials and third-party identifiers local.
+  // The service enforces the same contract. Unknown IDs survive imports at their original position.
+  const publicLines = {
+    wyy: ["official:wyy", "wyy-nianxin", "wyy-bileizhen"],
+    qq: ["official:qq", "qq-vkeys-flac", "qq-vkeys-hires", "qq-tang", "qq-vkeys-128", "qq-xunhuisi", "qq-vkeys-320"],
+    kw: ["official:kw", "kw-core", "kw-mobile"],
+    kg: ["official:kg", "kg-xinghai", "kg-core"],
+    bili: ["official:bili", "bili-core"],
+    migu: ["migu-core"],
+    bd: ["bd-core"],
+    qs: ["qs-molan", "qs-core"],
+  };
+  const publicQualities = ["128", "320", "flac", "flac24bit", "standard", "higher", "exhigh", "lossless", "hires", "jyeffect", "jymaster", "Q000", "AI00"];
+  const publicData = distinct(Object.values(capabilities)).filter(id => id !== "account");
+  const purposes = ["play", "download", "preload"];
+  const orderKeys = {
+    byPurpose: [...purposes, ...purposes.flatMap(p => publicQualities.map(q => p + ":" + q))],
+    byQuality: publicQualities, dataOrder: ["lyric", "cover"],
+  };
+  const publicLine = (platform, id) => own(publicLines, platform) && publicLines[platform].includes(id);
+  const lineReference = ref => record(ref) && publicLine(ref.platform, ref.lineId) &&
+    (ref.quality == null || publicQualities.includes(ref.quality));
+
+  function portableRule(platform, route) {
+    const output = {};
+    if (["original", "quality", "strict", "custom"].includes(route.strategy)) output.strategy = route.strategy;
+    for (const key of ["hideAggregate", "allowMatch"]) {
+      if (typeof route[key] === "boolean") output[key] = route[key];
+    }
+    for (const key of ["order", "disabled", "noBorrow", "noDownload", "disabledData"]) {
+      if (Array.isArray(route[key])) output[key] = distinct(route[key].filter(id =>
+        key === "disabledData" ? publicData.includes(id) : publicLine(platform, id)));
+    }
+    for (const key of ["fallback", "customOrder"]) {
+      if (!Array.isArray(route[key])) continue;
+      output[key] = route[key].filter(lineReference).map(({ platform, lineId, quality }) =>
+        quality && key === "customOrder" ? { platform, lineId, quality } : { platform, lineId });
+    }
+    for (const [key, allowed] of Object.entries(orderKeys)) {
+      if (!record(route[key])) continue;
+      output[key] = {};
+      for (const id of allowed) {
+        const values = route[key][id];
+        if (Array.isArray(values)) output[key][id] = distinct(values.filter(item =>
+          key === "dataOrder" ? reserved.includes(item) : publicLine(platform, item)));
+      }
+    }
+    return output;
+  }
+
+  function publicRoutes(routes) {
+    check(record(routes), "无效的线路设置");
+    return Object.fromEntries(reserved.filter(id => own(routes, id) && record(routes[id]))
+      .map(id => [id, portableRule(id, routes[id])]));
+  }
+
+  function replacePublic(previous, incoming, shared) {
+    // Replace just the public positions, never reorder local-only entries relative to one another.
+    const next = list(incoming);
+    const result = [];
+    let position = 0;
+    for (const value of list(previous)) {
+      if (!shared(value)) result.push(value);
+      else if (position < next.length) result.push(next[position++]);
+    }
+    result.push(...next.slice(position));
+    return result.length || Array.isArray(incoming) ? result : undefined;
+  }
+
+  function mergePublicRoutes(routes, incoming) {
+    const result = { ...routes };
+    for (const [id, value] of Object.entries(publicRoutes(incoming))) {
+      const old = routes[id] || {};
+      const rule = { ...old };
+      const localLine = key => publicLine(id, key);
+      for (const key of ["strategy", "hideAggregate", "allowMatch"]) rule[key] = value[key];
+      for (const key of ["order", "disabled", "noBorrow", "noDownload"]) {
+        rule[key] = replacePublic(old[key], value[key], localLine);
+      }
+      rule.disabledData = replacePublic(old.disabledData, value.disabledData, name => publicData.includes(name));
+      for (const key of ["fallback", "customOrder"]) {
+        rule[key] = replacePublic(old[key], value[key], lineReference);
+        check(list(rule[key]).length <= 128, "合并后换源规则超过 128 条");
+      }
+      for (const [key, allowed] of Object.entries(orderKeys)) {
+        const group = { ...old[key] };
+        for (const name of allowed) {
+          const entries = replacePublic(group[name], value[key]?.[name],
+            key === "dataOrder" ? target => reserved.includes(target) : localLine);
+          if (entries) group[name] = entries;
+          else delete group[name];
+        }
+        rule[key] = Object.keys(group).length ? group : undefined;
+      }
+      result[id] = validateRoute(rule);
+    }
+    return result;
+  }
+
   function defaultRoutes(platform) {
     return list(own(defaultFallback, platform) && defaultFallback[platform]).map(target =>
       ({ platform: target, lineId: target === "kw" ? "kw-core" : "wyy-nianxin" }));
@@ -240,13 +339,22 @@
     let policy = { version: 1, enabled: null, order: [] };
     let epoch = 0;
     const authRevisions = new Map();
-    const revision = id => authRevisions.get(id) || 0;
-    const capture = ids => ({ epoch, accounts: distinct(ids).map(id => [id, revision(id)]) });
+    const authWrites = new Map();
+    const revision = key => authRevisions.get(key) || 0;
+    // A playback permission change must not discard in-flight account metadata, or vice versa.
+    const capture = (ids, scope) => ({
+      epoch, accounts: distinct(ids).map(id => {
+        const key = scope + "/" + id;
+        return [key, revision(key)];
+      }),
+    });
     let disposed = false;
 
+    const pluginIds = new Set();
     for (const slot of list(options.plugins)) {
       const meta = validateManifest(slot.manifest);
-      check(!plugins.has(meta.platform), "平台重复 " + meta.platform);
+      check(!plugins.has(meta.platform) && !pluginIds.has(meta.id), "平台或插件重复 " + meta.platform);
+      pluginIds.add(meta.id);
       validateRoute(routes[meta.platform] || {}, meta);
       plugins.set(meta.platform, slot);
     }
@@ -260,9 +368,14 @@
     };
     const current = token => check(!disposed && (typeof token === "number" ? token === epoch :
       token.epoch === epoch && token.accounts.every(([id, version]) => revision(id) === version)), "音乐源设置已变化，请重试");
-    const invalidate = ids => {
-      if (ids) for (const id of ids) authRevisions.set(id, revision(id) + 1);
-      else epoch++;
+    const invalidate = (ids, scope) => {
+      if (ids) {
+        for (const id of ids) {
+          const key = scope + "/" + id;
+          authRevisions.set(key, revision(key) + 1);
+        }
+        if (scope === "meta") return;
+      } else epoch++;
       running.clear();
       results.clear();
       statuses.clear();
@@ -275,15 +388,33 @@
         const factory = Promise.resolve().then(async () => {
           const plugin = await load(meta.id);
           available(id);
+          check(typeof plugin?.create === "function" && typeof plugin.describe === "function", "插件接口缺失");
+          const descriptor = plugin.describe();
+          check(Array.isArray(descriptor?.lines) && descriptor.lines.length === meta.lines.length &&
+            descriptor.lines.every((line, index) => {
+              const expected = meta.lines[index];
+              return line.id === expected.id && line.kind === expected.kind &&
+                !!line.requiresLogin === !!expected.requiresLogin &&
+                JSON.stringify(line.qualities) === JSON.stringify(expected.qualities);
+            }), "插件线路与清单不一致");
           const instance = plugin.create({ platform, request: (url, options) => {
             available(id);
             return request(url, options);
           } });
+          check(typeof instance?.data?.setSourcePolicy === "function" && typeof instance.resolve === "function",
+            "插件缺少数据或播放接口");
           await instance.data.setSourcePolicy(policy);
+          available(id);
           return instance;
         });
         factories.set(id, factory);
-        factory.catch(() => { if (factories.get(id) === factory) factories.delete(id); });
+        factory.then(() => {
+          if (!disposed && allowed(id)) options.onLoad?.(meta.id, true);
+        }, () => {
+          if (factories.get(id) !== factory) return;
+          factories.delete(id);
+          if (!disposed && allowed(id)) options.onLoad?.(meta.id, false);
+        });
       }
       return factories.get(id);
     };
@@ -304,7 +435,7 @@
       if (disabled.includes(entry) || disabled.includes(feature)) return false;
       if (entry === "getSourceQualities") return true;
       if (meta.format === "http") return !!meta.data?.[entry];
-      if (accountEntries.includes(entry) || feature === "account") return !!meta.auth && meta.permissions.includes("account");
+      if (accountEntries.includes(entry) || feature === "account") return !disabled.includes("account") && !!meta.auth && meta.permissions.includes("account");
       // Discovery can be absent while an existing album, chart or playlist remains readable.
       return ["playlistDetail", "albumDetail", "artistSongs", "chartDetail", "audioProgramDetail"].includes(entry) ||
         meta.features?.[feature] !== false;
@@ -347,10 +478,13 @@
     async function data(id, entry, args) {
       const meta = available(id);
       check(canUse(id, entry), "当前平台未启用此数据功能");
-      const token = capture([id]);
+      const token = capture([id], "meta");
       let value;
       if (meta.format === "http") value = await httpData(meta, entry, args, request);
       else {
+        const pending = authWrites.get("meta/" + id);
+        if (pending) await pending;
+        current(token);
         const instance = await api(id);
         current(token);
         value = JSON.parse(await instance.data[entry]({ ...args, source: id }));
@@ -517,6 +651,11 @@
       check(meta && plugins.get(args.platform).enabled !== false && meta.systems.includes(platform), "请先安装对应的平台插件");
       check(!args.purpose || ["play", "download", "preload"].includes(args.purpose), "不支持的播放用途");
       const prefs = route(args.platform);
+      // Wait only for the platforms that can participate in this request.
+      if (authWrites.size) {
+        const targets = [args.platform, ...(prefs.fallback ?? defaultRoutes(args.platform)).map(item => item.platform)];
+        await Promise.all(distinct(targets).map(id => authWrites.get("play/" + id)));
+      }
       const helpers = allowed(args.platform) && meta.format === "script" ? await api(args.platform) : null;
       const quality = string(args.quality) || "128";
       const index = ordinary.indexOf(quality);
@@ -685,7 +824,7 @@
     const resultKey = args => JSON.stringify([args.platform, args.id, args.quality, args.purpose || "play", args.preferred,
       args.musicId, args.name, args.singer, args.album, args.version, args.isrc, args.duration, args.durationReliable, args.strictQuality, args.ceiling]);
     function playOnce(args) {
-      const token = capture([args.platform, ...candidates(args).map(item => item.platform)]);
+      const token = capture([args.platform, ...candidates(args).map(item => item.platform)], "play");
       const key = resultKey(args);
       const cached = results.get(key);
       if (!args.refresh && cached?.availability.expiresAt > Date.now()) return Promise.resolve(cached);
@@ -717,22 +856,38 @@
       };
     }
 
-    async function changeAuth(args, clear) {
-      check(["play", "meta"].includes(args.scope), "登录用途无效");
-      const ids = args.source ? [args.source] : [...factories.keys()];
-      if (!clear) check(args.source && canUse(args.source, "authUser"), "插件未授权登录");
-      invalidate(ids);
-      for (const id of ids) {
-        if (clear && !factories.has(id)) { if (args.scope === "play") accounts.delete(id); continue; }
+    // Serialize each scope independently. A delayed factory or setter must never restore
+    // an older credential after logout or after switching to a different account.
+    function writeAuth(id, args, clear) {
+      const key = args.scope + "/" + id;
+      if (args.scope === "play") accounts.delete(id);
+      const previous = authWrites.get(key);
+      if (clear && !previous && !factories.has(id)) return;
+      const version = revision(key);
+      const active = () => check(!disposed && version === revision(key), "音乐源设置已变化，请重试");
+      const task = (async () => {
+        if (previous) await previous.catch(() => {});
+        active();
         const instance = clear ? await factories.get(id) : await api(id);
+        if (!instance) return;
+        active();
         if (clear) await instance.data.clearAuth({ scope: args.scope, source: id });
         else await instance.data.setAuth({ ...args, source: id });
-        if (args.scope === "play") {
-          if (clear || !args.cookie) accounts.delete(id);
-          else accounts.add(id);
-        }
-      }
-      invalidate(ids);
+        active();
+        if (!clear && args.scope === "play" && args.cookie && allowed(id)) accounts.add(id);
+      })().finally(() => {
+        if (authWrites.get(key) === task) authWrites.delete(key);
+      });
+      authWrites.set(key, task);
+      return task;
+    }
+
+    async function changeAuth(args, clear) {
+      check(["play", "meta"].includes(args.scope), "登录用途无效");
+      const ids = args.source ? [args.source] : [...plugins.keys()];
+      if (!clear) check(args.source && canUse(args.source, "authUser"), "插件未授权登录");
+      invalidate(ids, args.scope);
+      await Promise.all(ids.map(id => writeAuth(id, args, clear)));
       return { ok: true };
     }
 
@@ -748,7 +903,12 @@
       const changes = [];
       for (const [id, promise] of factories) {
         changes.push(promise.then(instance => instance.data.setSourcePolicy(policy), () => {}));
-        if (!allowed(id)) { factories.delete(id); accounts.delete(id); }
+        if (!allowed(id)) {
+          invalidate([id], "play");
+          invalidate([id], "meta");
+          factories.delete(id);
+          accounts.delete(id);
+        }
       }
       await Promise.all(changes);
       return { ok: true, version: 1, enabled: ordered(), playSupported: true };
@@ -756,6 +916,15 @@
 
     const handlers = {
       sourceRegistry: registry,
+      publicRoutes: args => ({ routes: publicRoutes(args.routes) }),
+      mergePublicRoutes: args => ({ routes: mergePublicRoutes(args.routes, args.incoming) }),
+      pluginCheck: async ({ platform: id }) => {
+        check(plugins.has(id), "平台插件未加载");
+        // A disabled platform must never be initialized just to run a self-test.
+        if (!allowed(id)) return { ok: true, deferred: true };
+        if (metadata(id).format === "script") await api(id);
+        return { ok: true };
+      },
       pluginInfo: () => ({ hostApiVersion: 2, sourcePolicyVersion: 1, platforms: ordered() }),
       setSourcePolicy: setPolicy,
       setAuth: args => changeAuth(args, false),
@@ -771,7 +940,8 @@
       sourceAvailability: availability,
       switchCandidates: async args => {
         const { tasks } = await plan(args);
-        const targets = distinct(tasks.filter(task => task.cross).map(task => task.platform));
+        const targets = distinct(tasks.filter(task => task.cross && (!args.target || args.target === task.platform))
+          .map(task => task.platform));
         if (!targets.length) return { batches: [] };
         const song = args.song;
         const helpers = await tools(args.platform);
