@@ -1,4 +1,4 @@
-52710f78952467b392cda185397682b2d7dab5f5 success 52274594111
+d918315a2c86c547d4eedbd14f61567f07d56644 success 52281737682
 == step-1.log
 Progress: resolved 1, reused 0, downloaded 0, added 0
 Packages are hard linked from the content-addressable store to the virtual store.
@@ -14,32 +14,35 @@ Packages: +259 (100% downloaded)
 ✓ Lockfile passes supply-chain policies
 · Lockfile is up to date, resolution step is skipped
 
-Done in 1.5s using pnpm v12.31.0
+Done in 1s using pnpm v12.31.0
 == step-2.log
- ✓ tests/plugin-center.test.tsx > 发现更新后先对下载内容预览授权，确认后仅提交原生令牌 26ms
-
- Test Files  2 passed (2)
-      Tests  55 passed (55)
-   Start at  10:20:20
-   Duration  1.67s (tests 39%, transform 27%, environment 21%, import 12%, setup 1%)
-
-== step-3.log
 $ node scripts/sync-config.mjs --check
 [config] 全部一致（版本 3.1.2 / 312）
-== step-4.log
+== step-3.log
 $ tsc --noEmit
-== step-5.log
+== step-4.log
 $ node scripts/check-motion.mjs
 [check-motion] 字号/动效令牌检查通过（0 违规）
-== step-6.log
+== step-5.log
 $ eslint .
+== step-6.log
+
+ RUN  v5.1.2 /home/runner/work/qt-pc/qt-pc
+
+··················
+
+ Test Files  3 passed (3)
+      Tests  18 passed (18)
+   Start at  11:05:54
+   Duration  1.26s (environment 34%, tests 27%, transform 22%, import 16%, setup 1%)
+
 == step-7.log
 == step-8.log
- Test Files  254 passed (254)
-      Tests  2732 passed (2732)
-   Start at  10:20:33
-   Duration  71.29s (tests 39%, environment 38%, import 17%, transform 5%, setup 1%, worker 1%)
+ Test Files  255 passed (255)
+      Tests  2736 passed (2736)
+   Start at  11:05:55
+   Duration  54.39s (tests 42%, environment 36%, import 16%, transform 5%, setup 1%, worker 1%)
 
-    Isolate  254 workers spawned · ~364ms startup each (spawn + environment, per file)
-             at least ~30.43s faster with isolate: false — reuses workers across files instead of one per file
+    Isolate  255 workers spawned · ~265ms startup each (spawn + environment, per file)
+             at least ~22.24s faster with isolate: false — reuses workers across files instead of one per file
 
