@@ -3,6 +3,7 @@ import { pluginUpdates, type CatalogEntry, type SourceStateVo } from "@/source-s
 
 interface SourceUpdateStore {
   local: SourceStateVo | null;
+  migration: "idle" | "running" | "incomplete";
   offers: CatalogEntry[];
   entries: CatalogEntry[];
   errors: string[];
@@ -12,6 +13,7 @@ interface SourceUpdateStore {
 
 export const useSourceUpdateStore = create<SourceUpdateStore>((set) => ({
   local: null,
+  migration: "idle",
   offers: [],
   entries: [],
   errors: [],

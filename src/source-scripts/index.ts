@@ -1165,6 +1165,7 @@ export async function getSourceRegistry(): Promise<SourceRegistry | null> {
       );
       if (!srcOk || !qOk) return undefined;
       return { sources: sources as SourceRegistry["sources"], qualities: qualities as SourceRegistry["qualities"],
+        ...(Array.isArray(p.legacyPending) ? { legacyPending: p.legacyPending.filter(id => typeof id === "string") } : {}),
         sourcePolicyVersion: typeof p.sourcePolicyVersion === "number" ? p.sourcePolicyVersion : undefined };
     });
     // 能力自述（每页上限 / 是否透传 offset）靠这份快照同步读取：

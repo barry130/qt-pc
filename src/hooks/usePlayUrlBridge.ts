@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { waitForMigratingPlatform } from "@/source-scripts/plugin-migration";
 import { clearPlayUrlLines } from "@/source-scripts/playurl-line";
 import { clearSourceSwitchCache } from "@/lib/source-switch";
 import { SOURCE_PLUGINS_CHANGED_EVENT } from "@/services/ipc";
@@ -65,6 +66,7 @@ async function answer(req: PlayUrlRequest): Promise<void> {
     // 引擎主导的换歌（自然播完自动切歌 / 随机下一首 / 打开流失败重取）走的
     // 就是这条路径，不回退的话 QQ 有声书章节这类「只有 128k 一档文件」的曲目
     // 会表现成「点一下能放、自动播下一集就报无法播放」。
+    await waitForMigratingPlatform(req.track.platform);
     const res = await resolvePlayUrlWithFallback(req.track, wanted, { purpose: req.purpose ?? "play", refresh: true });
     url = res.url;
     stalled = res.stalled;

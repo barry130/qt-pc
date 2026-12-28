@@ -12,6 +12,7 @@ import {
   previewPlugin, revokedPlugin, saveRepositories, type CatalogEntry, type LineRef, type PluginAction,
   type PluginManifest, type PluginPreview, type PluginSlot, type SourceStateVo,
 } from "@/source-scripts/source-update";
+import { migrateLegacyPlugins, stopLegacyMigration } from "@/source-scripts/plugin-migration";
 import { useSourceUpdateStore } from "@/stores/source-update";
 import { useMusicSourceStore } from "@/stores/musicSource";
 import { useSourceRegistryStore } from "@/stores/sourceRegistry";
@@ -118,7 +119,9 @@ export function PluginCenter(): React.JSX.Element {
   }, [pending]);
   const t = useT();
   const siteUrl = useOfficialSiteUrl();
-  const { local, entries, offers, errors, setCatalog, setLocal } = useSourceUpdateStore();
+  const { local, entries, offers, errors, setCatalog, setLocal, migration } = useSourceUpdateStore();
+  const remaining = local?.legacyPending?.length ?? 0;
+  const [stopRevision, setStopRevision] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [url, setUrl] = useState("");
@@ -148,7 +151,7 @@ export function PluginCenter(): React.JSX.Element {
   useEffect(() => { void refresh(true); }, [refresh]);
   useTauriEvent(ipc.SOURCE_PLUGINS_CHANGED_EVENT, () => void refresh(false));
 
-  const clipboardBusy = busy || !!confirm || !!settings;
+  const clipboardBusy = busy || !!confirm || !!settings || stopRevision !== null;
   useEffect(() => {
     let disposed = false;
     const checkClipboard = (): void => {
@@ -228,7 +231,25 @@ export function PluginCenter(): React.JSX.Element {
 
   return (
     <div className="space-y-4 text-xs">
-      {local?.legacyDetected && <p className="rounded-lg bg-primary/10 p-3">{t("plugin.legacy")}</p>}
+      {local?.legacyDetected && <section className="space-y-2 rounded-lg bg-primary/10 p-3">
+        {remaining > 0 && <p role="status">{t(migration === "running" ? "plugin.migrating" : "plugin.legacy", { count: remaining })}</p>}
+        {local.legacyCustom && <p>{t("plugin.customLegacy")}</p>}
+        <div className="flex flex-wrap gap-2">
+          {remaining > 0 && <Button disabled={busy || migration === "running"} onClick={() => void run(migrateLegacyPlugins)}>
+            {t("plugin.retryLegacy")}
+          </Button>}
+          <Button variant="ghost" disabled={busy} onClick={() => remaining > 0 ? setStopRevision(local.revision) :
+            void run(() => stopLegacyMigration(local.revision))}>
+            {t(remaining > 0 ? "plugin.stopLegacy" : "plugin.dismissLegacy")}
+          </Button>
+        </div>
+      </section>}
+      {stopRevision !== null && <ConfirmDialog open title={t("plugin.stopLegacy")} description={t("plugin.stopLegacyHint")}
+        confirmText={t("plugin.stopLegacy")} busy={busy} onCancel={() => setStopRevision(null)}
+        onConfirm={() => void run(async () => {
+          setStopRevision(null);
+          await stopLegacyMigration(stopRevision);
+        })} />}
       <ContinueAfterInstall />
       <OnlineSourceChoice />
       <div className="flex flex-wrap items-center gap-2">

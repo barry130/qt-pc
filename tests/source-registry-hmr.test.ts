@@ -21,6 +21,7 @@ type Registry = {
   sources: Array<{ id: string; name: string; short: string; color: string; qualities: string[] }>;
   qualities: Array<{ id: string; name: string }>;
   sourcePolicyVersion: number;
+  legacyPending?: string[];
 };
 
 const source = readFileSync(new URL("../src/stores/sourceRegistry.ts", import.meta.url), "utf8");
@@ -159,6 +160,17 @@ afterEach(() => {
 });
 
 describe("sourceRegistry HMR 生命周期", () => {
+  it("keeps the previous platform during partial migration until the user skips it", async () => {
+    h.registry = { ...WYY_REGISTRY, legacyPending: ["qq"] };
+    h.policy = { version: 1, enabled: ["qq", "wyy"], order: ["qq", "wyy"] };
+    const registry = loadSourceRegistry(createHot()).useSourceRegistryStore;
+    await registry.getState().ensure();
+    expect(h.setActiveSource).not.toHaveBeenCalled();
+    h.registry = WYY_REGISTRY;
+    await registry.getState().refresh();
+    expect(h.activeSourceId).toBe("wyy");
+  });
+
   it("销毁旧模块后，策略事件不会再把当前音源改成旧来源或 local", async () => {
     const hot = createHot();
     const oldModule = loadSourceRegistry(hot);

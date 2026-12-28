@@ -56,6 +56,7 @@ import { defaultSourcePolicy, policySourceEnabled } from "@/lib/source-policy-mo
 interface SourceRegistryStore {
   /** Full package catalog, including disabled sources for account management and saved-track labels. */
   catalog: RegistrySource[];
+  legacyPending: string[];
   policy: SourcePolicy;
   policySupported: boolean;
   /** 数据包声明的音源清单（顺序即切换器/引导页的展示顺序） */
@@ -206,6 +207,7 @@ async function load(set: (partial: Partial<SourceRegistryStore>) => void): Promi
     const sources = enabledCatalog(registry.sources, policy);
     set({
       catalog: registry.sources,
+      legacyPending: registry.legacyPending ?? [],
       sources,
       policy,
       policySupported: registry.sourcePolicyVersion === 1,
@@ -231,11 +233,14 @@ function validateActiveSource(sources: RegistrySource[]): void {
   const current = music.activeSourceId;
   if (current === "local") return;
   if (sources.some((s) => s.id === current)) return;
+  // A partial catalog during an upgrade must not overwrite the last selected platform.
+  if (useSourceRegistryStore.getState().legacyPending.includes(current)) return;
   music.setActiveSource(sources[0]?.id ?? "local");
 }
 
 export const useSourceRegistryStore = create<SourceRegistryStore>()((set, get) => ({
   catalog: [],
+  legacyPending: [],
   policy: defaultSourcePolicy(),
   policySupported: false,
   sources: [],
