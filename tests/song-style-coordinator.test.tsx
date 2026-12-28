@@ -55,15 +55,8 @@ const sourceScriptsMock = vi.hoisted(() => ({
     actualQuality: "128k",
   })),
 }));
-vi.mock("@/source-scripts", () => sourceScriptsMock);
-vi.mock("@/lib/preferred-source", () => ({
-  preferredSource: vi.fn(async () => null),
-}));
-vi.mock("@/lib/source-policy", () => ({
-  waitSourcePolicy: vi.fn(async () => {}),
-  sourceEnabled: vi.fn(() => true),
-}));
 vi.mock("@/lib/quality-fallback", () => ({
+  resolvePlayUrlWithFallback: sourceScriptsMock.resolvePlayUrlDetailed,
   qualityFallbackLadder: vi.fn(() => ["flac", "320k", "128k"]),
 }));
 
@@ -550,7 +543,7 @@ describe("song style capture lifecycle", () => {
       await Promise.resolve();
     });
 
-    expect(sourceScriptsMock.resolvePlayUrlDetailed).toHaveBeenCalledWith(idleTrack, "128k");
+    expect(sourceScriptsMock.resolvePlayUrlDetailed).toHaveBeenCalledWith(idleTrack, "128k", { purpose: "preload" });
     expect(analyzeOffline).toHaveBeenCalledWith(idleTrack, {
       url: "https://example.invalid/low.mp3",
       referer: "https://example.invalid/",

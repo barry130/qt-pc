@@ -38,8 +38,8 @@ vi.mock("@/components/settings/sections/AiSection", () => ({
 vi.mock("@/components/settings/sections/DislikeSection", () => ({
   DislikeSection: () => <div>不喜欢内容</div>,
 }));
-vi.mock("@/components/settings/sections/SourcePackageSection", () => ({
-  SourcePackageSection: () => <div>音源包内容</div>,
+vi.mock("@/components/settings/sections/PluginCenter", () => ({
+  PluginCenter: () => <div>插件中心内容</div>,
 }));
 vi.mock("@/components/settings/sections/ShortcutSection", () => ({
   ShortcutSection: () => <div>快捷键内容</div>,
@@ -108,7 +108,7 @@ describe("设置页页签", () => {
       "网络",
       "AI 与模型",
       "不喜欢列表",
-      "音源包",
+      "插件中心",
       "快捷键",
       "关于",
     ]);

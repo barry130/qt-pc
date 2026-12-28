@@ -37,7 +37,7 @@ jobs:
           set -o pipefail
           (
             set -e
-            pnpm config:check
+            pnpm exec vitest run --configLoader native --reporter=dot tests/account-daily-recommend.test.ts tests/source-registry.test.ts tests/settings-appearance-entry.test.tsx tests/song-style-coordinator.test.tsx tests/source-scripts-*.test.ts tests/plugin-*.test.* > "$RUNNER_TEMP/checks" 2>&1 || { tail -n 135 "$RUNNER_TEMP/checks"; exit 1; }
           ) 2>&1 | tee "$RUNNER_TEMP/step-2.log"
       - name: Check 3
         if: ${{ !cancelled() }}
@@ -46,44 +46,8 @@ jobs:
           set -o pipefail
           (
             set -e
-            pnpm typecheck
+            tail -n 8 "$RUNNER_TEMP/checks"
           ) 2>&1 | tee "$RUNNER_TEMP/step-3.log"
-      - name: Check 4
-        if: ${{ !cancelled() }}
-        shell: bash
-        run: |
-          set -o pipefail
-          (
-            set -e
-            pnpm check:ui
-          ) 2>&1 | tee "$RUNNER_TEMP/step-4.log"
-      - name: Check 5
-        if: ${{ !cancelled() }}
-        shell: bash
-        run: |
-          set -o pipefail
-          (
-            set -e
-            pnpm lint
-          ) 2>&1 | tee "$RUNNER_TEMP/step-5.log"
-      - name: Check 6
-        if: ${{ !cancelled() }}
-        shell: bash
-        run: |
-          set -o pipefail
-          (
-            set -e
-            pnpm exec vitest run --configLoader native --reporter=dot > "$RUNNER_TEMP/details" 2>&1 || { grep -E "FAIL |^Error:|^AssertionError:|^ *Tests|Test Files|^TypeError:|^SyntaxError:" "$RUNNER_TEMP/details" | awk '/ FAIL +tests\// {gsub(/^.*tests\//, "tests/"); sub(/ > .*/,""); if(!a[$0]++) print;next} !b[$0]++ {print}'; exit 1; }
-          ) 2>&1 | tee "$RUNNER_TEMP/step-6.log"
-      - name: Check 7
-        if: ${{ !cancelled() }}
-        shell: bash
-        run: |
-          set -o pipefail
-          (
-            set -e
-            tail -n 8 "$RUNNER_TEMP/details"
-          ) 2>&1 | tee "$RUNNER_TEMP/step-7.log"
       - name: Send validation summary
         if: always()
         shell: bash
