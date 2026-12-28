@@ -35,7 +35,7 @@ import { assertSourceEnabled, isSourcePolicyError, sourceEnabled, sourcePolicyRe
 
 // ---------- 引擎调用 ----------
 
-/** 引擎（数据包）不可用时抛的错：按引擎生命周期给出可操作的原因 */
+/** 引擎（音源插件）不可用时抛的错：按引擎生命周期给出可操作的原因 */
 function engineError(entry: string): Error {
   const snap = engineSnapshot();
   switch (snap.phase) {
@@ -223,14 +223,14 @@ export interface SearchSourceBatch {
  * 「聚合搜索只用哪几个音源」的入参归一化：空数组/undefined 都当「没限制」。
  *
  * 包侧（META_REVISION 6 起的 searchAll/searchMany）拿到 `sources` 会在**发请求前**
- * 就只查这几个源；老数据包忽略这个字段，所以门面收到应答后还要再过一遍
+ * 就只查这几个源；老音源插件忽略这个字段，所以门面收到应答后还要再过一遍
  * `pickBatches`（见下）——两处过滤是幂等的，宁可重复一次也别让用户关掉的源漏进来。
  */
 function aggregateFilter(sources?: readonly string[]): string[] | undefined {
   return sources && sources.length > 0 ? [...sources] : undefined;
 }
 
-/** 按选中音源过滤批次（老数据包兜底；新包已经过滤过，这里是幂等的） */
+/** 按选中音源过滤批次（老音源插件兜底；新包已经过滤过，这里是幂等的） */
 function pickBatches<T extends { source: string }>(
   batches: T[],
   sources?: readonly string[],
@@ -275,9 +275,9 @@ export async function searchAllBatches(
 
 /** 多关键词聚合搜索的选项 */
 export interface AggregateSearchOptions {
-  /** 关键词之间的并发（数据包侧 worker 池；缺省 3，包侧 clamp 1..8） */
+  /** 关键词之间的并发（音源插件侧 worker 池；缺省 3，包侧 clamp 1..8） */
   concurrency?: number;
-  /** 整批预算（毫秒）：超预算时数据包返回已搜到的部分并置 `truncated` */
+  /** 整批预算（毫秒）：超预算时音源插件返回已搜到的部分并置 `truncated` */
   budgetMs?: number;
   /** 只用这几个音源（缺省/空 = 全部；包侧过滤 + 门面兜底，见 `aggregateFilter`） */
   sources?: readonly string[];
@@ -297,21 +297,21 @@ export interface AggregateSearchResult {
   truncated: boolean;
 }
 
-/** 数据包 `searchMany` 应答里单个关键词的原始形状（契约字段可能缺省，映射时兜住） */
+/** 音源插件 `searchMany` 应答里单个关键词的原始形状（契约字段可能缺省，映射时兜住） */
 interface RawKeywordGroup {
   keyword: string;
   ok?: boolean;
   batches?: { source: Source; list: MusicInfo[] }[];
 }
 
-/** 数据包 `searchMany` 应答的原始形状 */
+/** 音源插件 `searchMany` 应答的原始形状 */
 interface RawSearchManyPayload {
   groups: RawKeywordGroup[];
   truncated?: boolean;
 }
 
 /**
- * 关键词归一化：与数据包 `batch-search.ts` 同规则（折叠空白 + 小写去重、
+ * 关键词归一化：与音源插件 `batch-search.ts` 同规则（折叠空白 + 小写去重、
  * 保留首次出现的原文、最多 32 个），保证 `groups` 与传进来的关键词一一对齐。
  */
 function normalizeKeywords(keywords: string[]): string[] {
@@ -329,7 +329,7 @@ function normalizeKeywords(keywords: string[]): string[] {
   return out;
 }
 
-/** 数据包缺入口（旧包）与「引擎未就绪」「接口执行失败」区分开：只有前者能换成「该更新包了」 */
+/** 音源插件缺入口（旧包）与「引擎未就绪」「接口执行失败」区分开：只有前者能换成「该更新包了」 */
 function isMissingEntryError(err: unknown): boolean {
   const text = err instanceof Error ? err.message : String(err);
   return text.includes("缺少") || text.includes("入口不存在");
@@ -342,12 +342,12 @@ function missingCapability(entry: string): Error {
 /**
  * 多关键词聚合搜索：一次进去搜 N 个词，每个词内四源并发。
  *
- * 为什么把「扇出」放进数据包：
+ * 为什么把「扇出」放进音源插件：
  * - 并发上限、单源超时、逐词失败隔离都是**音源层**的事，各端（PC / 安卓 /
  *   以后的 APP）各写一份必然漂移；包内一份实现，换包即升级；
  * - N 个关键词不再需要 N 次跨窗口 invoke（也不需要宿主自己排队）。
  *
- * 兼容：老数据包没有该入口时抛 `missingCapability`（提示更新数据包），不再退回
+ * 兼容：老音源插件没有该入口时抛 `missingCapability`（提示更新音源插件），不再退回
  * app 侧扇出 —— 与 `searchMergedPage` / `getAllLatestSongs` 同一口径。
  */
 export async function searchManyBatches(
@@ -403,7 +403,7 @@ export async function searchManyBatches(
   return { groups, truncated: payload.truncated === true };
 }
 
-// ---------- 合并去重的聚合搜索（数据包 searchMerged） ----------
+// ---------- 合并去重的聚合搜索（音源插件 searchMerged） ----------
 
 /** 合并版聚合搜索的选项 */
 export interface MergedSearchOptions {
@@ -413,7 +413,7 @@ export interface MergedSearchOptions {
   preferSource?: string;
 }
 
-/** 数据包 `searchMerged` 应答的原始形状：每条都带「它来自哪个源」 */
+/** 音源插件 `searchMerged` 应答的原始形状：每条都带「它来自哪个源」 */
 interface RawSearchMergedPayload {
   list: { source: Source; song: MusicInfo }[];
   /** 这一页里是否有**任一源**返回了满页（分页收尾的唯一依据，见 `searchMergedPage`） */
@@ -431,7 +431,7 @@ export interface MergedSearchPage {
 /**
  * 聚合搜索（**合并去重后的单列表**）：搜索页「聚合」模式用。
  *
- * 为什么合并放进数据包（META_REVISION 7）：这和 `searchMany` 是同一个判断 ——
+ * 为什么合并放进音源插件（META_REVISION 7）：这和 `searchMany` 是同一个判断 ——
  * 「多源结果怎么合、重复怎么判、哪条更合适」属**音源层**的知识（各平台的标题写法、
  * 版本后缀、元数据完整度都在包那边最清楚），放在 app 里就等于每个端各写一份，
  * 换个端/换个人维护就开始漂移。包内一次调用直接给「一条像样的结果」，宿主只渲染。
@@ -440,7 +440,7 @@ export interface MergedSearchPage {
  * 比 `size` 会永远判成「到底了」，后面的歌就再也翻不出来；而各源原始条数只有包侧
  * 知道。
  *
- * 兼容：旧数据包没有该入口时抛 `missingCapability`（提示更新数据包）。2026-10-24 删掉了
+ * 兼容：旧音源插件没有该入口时抛 `missingCapability`（提示更新音源插件）。2026-10-24 删掉了
  * 原先「app 侧 `searchAllBatches` + `mergeAggregateTracks` 本地合并」的兜底 ——
  * 那份合并规则和包内必须保持一致，留着只会漂移（见 DESIGN §1.2）。
  */
@@ -562,7 +562,7 @@ export async function getAlbumDetail(
  * 2026-10 全开放改造后，上限搬到包侧 platforms/*.ts 的 `searchPageMax` 自述，
  * 经 `sourceRegistry` 入口下发；新增音源只需在包里声明，宿主自动跟随。
  *
- * 未声明（旧版数据包 / 引擎未就绪）时按 DEFAULT_SEARCH_PAGE_MAX 兜底；
+ * 未声明（旧版音源插件 / 引擎未就绪）时按 DEFAULT_SEARCH_PAGE_MAX 兜底；
  * 本地源不走网络接口，同样取兜底值。
  */
 export const DEFAULT_SEARCH_PAGE_MAX = 50;
@@ -637,7 +637,7 @@ async function callArtistSongsPayload(
 /**
  * 本页之后是否还有。
  *
- * 2026-10-07：数据包开始给权威 `hasMore`（走真 id 时就是平台模块算出的 isEnd）——
+ * 2026-10-07：音源插件开始给权威 `hasMore`（走真 id 时就是平台模块算出的 isEnd）——
  * 歌手作品是「按名搜一批、再按 singer.mid 过滤出本人」的**过滤型**列表，逐页条数
  * 天然不齐（实测 QQ 周杰伦 100/90/96/93/77/70/61/52/37/23），按「本页条数 < pageSize」
  * 推断会在真正到底之前收尾（正是「pc 768 首 / 移动 998 首」的成因）。
@@ -892,7 +892,7 @@ export async function getCharts(source: SourceId): Promise<Chart[]> {
 
 /**
  * 全源聚合榜单。**宿主 PC 端已不再使用**（排行榜页与发现页都改为按音源取，
- * 见 ChartsPage / DiscoverPage），保留是因为它是数据包对外契约的一部分
+ * 见 ChartsPage / DiscoverPage），保留是因为它是音源插件对外契约的一部分
  * （allCharts 入口，其它宿主/安卓端仍在用）。
  */
 export async function getAllCharts(): Promise<Chart[]> {
@@ -1029,7 +1029,7 @@ async function accountInvoke(entry: "accountDailySongs" | "accountFmNext", args:
     if (typeof answer.error === "string" && answer.error) {
       const safe = safeAccountRecommendationError(new Error(answer.error));
       if (safe.code === "UPSTREAM" && answer.error.startsWith("入口不存在:")) throw new AccountRecommendationError("UNSUPPORTED");
-      if (safe.code === "UPSTREAM" && answer.error.startsWith("未安装数据包，数据接口不可用")) throw new AccountRecommendationError("ENGINE_UNAVAILABLE");
+      if (safe.code === "UPSTREAM" && /^(?:音乐源未安装或已关闭|未安装数据包，数据接口不可用)/.test(answer.error)) throw new AccountRecommendationError("ENGINE_UNAVAILABLE");
       throw safe;
     }
     if (typeof answer.result !== "string") throw new AccountRecommendationError("MALFORMED_RESPONSE");
@@ -1137,9 +1137,9 @@ export async function accountFmNext(source: SourceId, accountId: string, cursor?
 // ---------- 注册表 ----------
 
 /**
- * 数据包声明的音源/音质清单（`__qtEntries.sourceRegistry`）。
+ * 音源插件声明的音源/音质清单（`__qtEntries.sourceRegistry`）。
  * 音源 id/名称/色值与音质档位的**唯一真源**在 qt-sources 的 registry.ts，
- * 宿主 UI 的选项列表一律从这里取。引擎未就绪 / 旧版数据包无该入口 /
+ * 宿主 UI 的选项列表一律从这里取。引擎未就绪 / 旧版音源插件无该入口 /
  * 返回结构不符 → null（调用方按空清单处理，本地音乐不受影响）。
  */
 export async function getSourceRegistry(): Promise<SourceRegistry | null> {
@@ -1169,7 +1169,7 @@ export async function getSourceRegistry(): Promise<SourceRegistry | null> {
     if (registry !== null) registrySnapshot = registry;
     return registry;
   } catch {
-    // 引擎启动中 / 入口不存在（旧版数据包）：不算错误，交给上层重试
+    // 引擎启动中 / 入口不存在（旧版音源插件）：不算错误，交给上层重试
     return null;
   }
 }
@@ -1180,7 +1180,7 @@ interface RegistryLike {
   name: unknown;
 }
 
-/** 数据包 `allLatest` 应答：v8 起每条曲目自带 platform（交错合并已在包内完成） */
+/** 音源插件 `allLatest` 应答：v8 起每条曲目自带 platform（交错合并已在包内完成） */
 interface RawAllLatestPayload {
   list: (MusicInfo & { platform?: Source })[];
 }
@@ -1191,11 +1191,11 @@ interface RawAllLatestPayload {
  * 为什么必须住包内（2026-10-24 起，DESIGN §1.2）：最新流的合并节奏、单源超时、
  * 「哪些源支持翻页」都是音源层的知识；放在宿主就等于 PC / 安卓各写一份。以前的
  * 实现（逐源调 `latest` + 宿主交错）之所以存在，是因为包 `allLatest` 回的是裸
- * `MusicInfo`、多源混批后无法归属 `platform`（取链依赖它）。数据包 v8 起每条都
+ * `MusicInfo`、多源混批后无法归属 `platform`（取链依赖它）。音源插件 v8 起每条都
  * 带 `platform`，宿主只做「映射 + 截断」。
  *
  * 兼容：旧包缺 `allLatest` 入口或回执不带 `platform` 时抛 `missingCapability`，提示
- * 更新数据包；不再退回宿主逐源扇出。调用方（每日推荐的 latest 路）自己 catch
+ * 更新音源插件；不再退回宿主逐源扇出。调用方（每日推荐的 latest 路）自己 catch
  * 降级，不让整单失败。
  */
 export async function getAllLatestSongs(limit: number, offset: number): Promise<Track[]> {
@@ -1242,9 +1242,9 @@ export async function getAllHotWords(sources?: readonly string[]): Promise<strin
   );
 }
 
-// ---------- 音源账号登录（v9 数据包：官方扫码 + 两面凭据注入） ----------
+// ---------- 音源账号登录（v9 音源插件：官方扫码 + 两面凭据注入） ----------
 
-/** 已登录账号的用户展示信息（数据包 authUser/authQrPoll 下发） */
+/** 已登录账号的用户展示信息（音源插件 authUser/authQrPoll 下发） */
 export interface SourceAuthUser {
   id: string;
   nickname: string;
@@ -1313,9 +1313,9 @@ async function authCall<T>(
 
 /**
  * 某源当前生效的音质档位清单（v12）：登录态 → 官方清单的判定、会员档过滤、
- * 旧档名别名表全部由数据包决定（它持有播放面凭据与 officialQualities 自述），
+ * 旧档名别名表全部由音源插件决定（它持有播放面凭据与 officialQualities 自述），
  * 宿主只把账号会员档作为数据传入。官方清单未生效时 mode="platform"、
- * qualities 为空，调用方回落注册表普通子集。旧包缺入口 → 提示更新数据包。
+ * qualities 为空，调用方回落注册表普通子集。旧包缺入口 → 提示更新音源插件。
  */
 export async function fetchSourceQualityProfile(
   source: SourceId,
@@ -1527,7 +1527,7 @@ export async function authLoginByPhone(
   const cookie = typeof result.credential?.cookie === "string" ? result.credential.cookie : "";
   const user = normalizeAuthUser(result.user);
   if (cookie.length === 0 || user === null) {
-    throw new Error("短信登录失败：数据包应答缺凭据");
+    throw new Error("短信登录失败：音源插件应答缺凭据");
   }
   return { cookie, user };
 }
@@ -1548,15 +1548,15 @@ export async function authLoginByPassword(
   const cookie = typeof result.credential?.cookie === "string" ? result.credential.cookie : "";
   const user = normalizeAuthUser(result.user);
   if (cookie.length === 0 || user === null) {
-    throw new Error("密码登录失败：数据包应答缺凭据");
+    throw new Error("密码登录失败：音源插件应答缺凭据");
   }
   return { cookie, user };
 }
 
 /**
- * 灌入/清除登录态（数据包引擎的内存工作副本）。持久真源在设置库
- * （lib/source-auth.ts），这里只是把「当前该不该用」投给数据包：
- * 引擎每次重装数据包后由 ensureSourceAuthInjected 重灌。
+ * 灌入/清除登录态（音源插件引擎的内存工作副本）。持久真源在设置库
+ * （lib/source-auth.ts），这里只是把「当前该不该用」投给音源插件：
+ * 引擎每次重装音源插件后由 ensureSourceAuthInjected 重灌。
  */
 export async function authSetCredential(
   scope: SourceAuthScope,

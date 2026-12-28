@@ -977,7 +977,7 @@ function MiniModeButton(): React.JSX.Element {
  */
 function QualityMenu(props: { current: Quality; platform: string }): React.JSX.Element {
   const [busy, setBusy] = useState(false);
-  // 档位清单来自数据包注册表并按当前歌曲的源过滤（未就绪时 qualityOptionsFromRegistry 兜底三档）
+  // 档位清单来自音源插件注册表并按当前歌曲的源过滤（未就绪时 qualityOptionsFromRegistry 兜底三档）
   const options = qualityOptionsFromRegistry(
     useSourceQualities(props.platform),
   );
@@ -1227,7 +1227,7 @@ const LOCAL_HIT_KIND_TEXT: Record<string, string> = {
 
 /**
  * 播放地址入口（qt_admin 专属）：图标按钮，点开向上弹面板展示**当前实际在播**
- * 的地址（换源兜底后指向真正在播的源）、这条地址是**音源包里哪条源**取到的
+ * 的地址（换源兜底后指向真正在播的源）、这条地址是**音源插件里哪条源**取到的
  * （line，见 @/source-scripts/playurl-line），以及上次取链失败的死因（miss，
  * 逐线路 trace：哪条线挂死/死链/预算耗尽未跑、跨源有没有跑），点地址即复制。
  * 与音质菜单同款：向上弹 + 点外面/Esc 收起。
@@ -1308,7 +1308,7 @@ function PlayUrlButton(props: {
               : "当前实际播放地址（换源后指向真正在播的源）"}
           </div>
           {/* 音源线路：本次取链命中 chain.json 里的哪条源（安卓端同款文案）。
-              「未知」= 走的是音源包内 10 分钟缓存，或引擎页比宿主旧没有这个字段。
+              「未知」= 走的是音源插件内 10 分钟缓存，或引擎页比宿主旧没有这个字段。
               本地播放没有取链环节，直接标注「本地歌曲」——本地优先命中时 platform
               还是原平台，线路名会照上一次在线播放的残留显示出来，不标就只有误导 */}
           <div
@@ -1316,7 +1316,7 @@ function PlayUrlButton(props: {
             title={
               local
                 ? "本地播放由引擎直接读文件，没有音源线路"
-                : "未知 = 走的是音源包内缓存，或本次未重新取链"
+                : "未知 = 走的是音源插件内缓存，或本次未重新取链"
             }
           >
             <span className="text-muted-foreground">音源线路：</span>
@@ -1469,7 +1469,7 @@ function SpectrumButton(): React.JSX.Element {
  * 闭环：把 encode 过的名字放在 `$id` 位置，ArtistPage 没有 `?id=` 时会把它当名字
  * 用（见 ArtistPage / SearchPage.openArtist 的注释），不会白屏。
  *
- * 本地曲目不渲染这个按钮：歌手页要打音源包的 getArtistSongs，local 源没有这个
+ * 本地曲目不渲染这个按钮：歌手页要打音源插件的 getArtistSongs，local 源没有这个
  * 端点（TrackList 里本地曲目的歌手也不做成链接，同一口径）。
  */
 function ArtistButton(props: { track: Track }): React.JSX.Element {

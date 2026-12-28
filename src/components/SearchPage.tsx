@@ -48,13 +48,13 @@ import { Button, EmptyState, Input, Segmented } from "@/components/ui";
  * 输入区还有三件配套事：
  * - 落地页（无 q）= **搜索首页**：搜索历史（settings 持久化）+ 多源聚合热门搜索
  *   （allHotWords，不跟随当前音源）；进来就把光标放进输入框，标题栏那个搜索入口点一下就落到这里
- * - 输入中：按历史 + 热搜词前缀/包含联想（音源包没有 suggest 接口，取自本地数据）
+ * - 输入中：按历史 + 热搜词前缀/包含联想（音源插件没有 suggest 接口，取自本地数据）
  * - 聚合开关只作用于「歌曲」页签（歌单/歌手/专辑保持当前源）
  *
  * 取全量（2026-10-30，用户 m05614）：四类结果与聚合模式都走 `useSearchResults` 的
  * all 模式 —— 进页就把后续页并发取完，没有哨兵，也没有「继续下拉加载更多 /
  * 已经到底了」。搜索类接口没有 total/hasMore 返回位，收尾只能靠「满页 = 可能
- * 还有下一页」推断（见 fetchPage），所以每页条数必须等于音源包自述的 searchPageMax。
+ * 还有下一页」推断（见 fetchPage），所以每页条数必须等于音源插件自述的 searchPageMax。
  *
  * 页签（`?type=`）进 URL（2026-10）：搜索页不在 KeepAliveOutlet 的常驻名单里，
  * 从歌单 / 歌手 / 专辑详情页返回时本组件是重新挂载的 —— 页签留在 useState 里
@@ -111,7 +111,7 @@ function OnlineSearchPage(): React.JSX.Element {
   const aggregateMode = useMusicSourceStore((s) => s.aggregateMode);
   const setAggregateMode = useMusicSourceStore((s) => s.setAggregateMode);
 
-  // 功能面门控（v4 契约）：数据包声明当前源有没有歌单载体/歌手页/专辑，
+  // 功能面门控（v4 契约）：音源插件声明当前源有没有歌单载体/歌手页/专辑，
   // 不支持的结果页签直接不渲染（这三类按当前源搜索，搜了也永远是空列表）；
   // 未声明（旧包）一律按支持处理。「歌曲」恒在——单曲搜索是所有源的必备能力。
   const supportsPlaylists = useSourceSupports(activeSourceId, "playlists");
@@ -149,7 +149,7 @@ function OnlineSearchPage(): React.JSX.Element {
   }, [q]);
 
   /**
-   * 每页条数必须**等于音源包自述的 searchPageMax**：搜索类接口没有 total/hasMore
+   * 每页条数必须**等于音源插件自述的 searchPageMax**：搜索类接口没有 total/hasMore
    * 返回位，「满页 = 可能还有下一页」是唯一的收尾依据。传超限值会在第 1 页就被
    * 判成到底 —— 酷狗恒给 30、QQ 要 100 直接返回 0 条（见 AlbumPage 同名注释）。
    *
@@ -180,14 +180,14 @@ function OnlineSearchPage(): React.JSX.Element {
     let hits: SearchHit[];
     let full: boolean;
     if (tab === "song" && aggregateMode) {
-      // 聚合音源由设置决定（设置 → 音源包 → 聚合搜索音源；null = 全部）
+      // 聚合音源由设置决定（设置 → 插件中心 → 聚合搜索音源；null = 全部）
       const aggSources = (await readAggregateSources()) ?? undefined;
       const page1 = await sourceApi.searchMergedPage(q, page, pageSize, {
         sources: aggSources,
         preferSource: activeSourceId,
       });
       hits = asArray(page1.tracks).map((track) => ({ kind: "song" as const, track }));
-      // 「还有下一页」由数据包按**合并前的各源原始条数**判定（`full`）：合并去重
+      // 「还有下一页」由音源插件按**合并前的各源原始条数**判定（`full`）：合并去重
       // 后的条数必然少于各源之和，拿它比 pageSize 会在第 1 页就误判到底。
       full = page1.full;
     } else if (tab === "song") {
@@ -370,7 +370,7 @@ function OnlineSearchPage(): React.JSX.Element {
   const install = <Button size="sm" variant="outline" onClick={() => {
     usePackageContinuation.setState({ pending: packageContinuation({ q, type: tab }) });
     void navigate({ to: "/settings/$section", params: { section: "source-package" } });
-  }}>检查音源包，保留搜索</Button>;
+  }}>检查音源插件，保留搜索</Button>;
 
   // 四个页签共用一份分页列表（resetKey 里带页签 ⇒ 列表里只有一种 kind），
   // 渲染前按 kind 摊平成各自的模型；只有当前页签那一路非空。

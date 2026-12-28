@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 /** Verify the live registry after a plugin install, update or removal. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 

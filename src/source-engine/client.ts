@@ -101,7 +101,7 @@ export interface EngineResolved {
   /**
    * 宿主拿着这个地址去 CDN 取字节时要带的 Referer；空串 = 不发。
    *
-   * 由音源包按源声明（qt-sources 的 SOURCE_REFERERS），不是宿主按域名猜出来的：
+   * 由音源插件按源声明（qt-sources 的 SOURCE_REFERERS），不是宿主按域名猜出来的：
    * B 站实测部分 CDN 节点（cn-sh-cc-01-*.bilivideo.com）无 Referer 直接
    * 403 text/html，而播放（range_reader）与下载（download.rs）此前都不发
    * 这个头。包声明、宿主照做——新增源不必再改宿主。
@@ -157,7 +157,7 @@ const BOOTING_POLL_INTERVAL_MS = 400;
  *
  * 为什么需要它：`phase` 一旦变成 "error" 就是**终态** —— `ensureBound()` 只在
  * `phase === null` 时才重新查询，于是 `engineResolve` / `engineInvoke` 会一直
- * 短路返回空值，第三方源在本次会话里永久失效（唯一的复位是安装/回滚音源包触发的
+ * 短路返回空值，第三方源在本次会话里永久失效（唯一的复位是安装/回滚音源插件触发的
  * source-applied 事件）。
  *
  * 而引擎页是会被**临时冻住**的：音源脚本 init 走同步执行且没有超时
@@ -167,7 +167,7 @@ const BOOTING_POLL_INTERVAL_MS = 400;
  *
  * 所以置 error 时挂一个后台重探：**不占用户关键路径**（resolve/invoke 不会因此
  * 变慢，仍然走既有短路逻辑立刻回退），探到 ready 就自动恢复。退避是为了引擎
- * 确实不存在时（未装音源包 / 窗口未创建）不做无意义的高频查询。
+ * 确实不存在时（未装音源插件 / 窗口未创建）不做无意义的高频查询。
  */
 const ERROR_REPROBE_BASE_MS = 15_000;
 const ERROR_REPROBE_MAX_MS = 120_000;
@@ -485,14 +485,14 @@ export function engineSnapshot() {
 }
 
 /**
- * 经引擎窗口调用内置数据包接口（搜索/歌单/专辑/歌手/榜单/歌词/封面）。
+ * 经引擎窗口调用内置音源插件接口（搜索/歌单/专辑/歌手/榜单/歌词/封面）。
  *
  * 入口名与参数对齐 meta-bundle 的 `__qtEntries`（meta-entries.ts），返回已
  * 解析的 JSON 对象（如 `{list}` / `{detail}` / `{url}`）。应用侧没有内置
  * 实现可回退，因此失败语义分两级：
  * - **null** = 引擎未就绪 / 发不出去 / 超时 / 返回结构不是对象（调用方按
  *   引擎生命周期给「引擎未启动」这类可操作报错）；
- * - **抛错** = 数据包明确报错（入口不存在、入口内部失败），错误串已转成
+ * - **抛错** = 音源插件明确报错（入口不存在、入口内部失败），错误串已转成
  *   面向用户的话术（不含任何 URL），调用方原样带出即可。
  */
 export async function engineInvoke(
@@ -515,10 +515,10 @@ export async function engineInvoke(
     .catch(() => null);
   if (!answer) return null;
   if (answer.error) {
-    // 入口不存在 = 当前生效的数据包（meta 包，可独立于应用更新）缺少该入口，
-    // 提示更新/重装数据包——旧话术「升级应用」只适用于内置包时代，已失真
+    // 入口不存在 = 当前生效的音源插件（meta 包，可独立于应用更新）缺少该入口，
+    // 提示更新/重装音源插件——旧话术「升级应用」只适用于内置包时代，已失真
     if (answer.error.includes("入口不存在")) {
-      throw new Error(`当前数据包缺少「${entry}」接口，请到「设置 → 音源包」更新数据包`);
+      throw new Error(`当前插件缺少「${entry}」接口，请到「设置 → 插件中心」检查更新`);
     }
     throw new Error(`音源接口执行失败：${stripErrorUrls(answer.error)}`);
   }

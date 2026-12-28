@@ -35,7 +35,7 @@ export const messages = defineFragment({
     "sourceAccount.logout.desc": "退出后需重新登录才能继续使用该平台的登录态。",
     "sourceAccount.logout.clearConfirm": "清除凭据",
     "sourceAccount.logout.confirm": "退出登录",
-    "sourcePack.metaRevision": "数据包 META_REVISION {rev}",
+    "sourcePack.metaRevision": "插件版本 {rev}",
   },
   en: {
     "sourceCheckIn.title": "Auto check-in",
@@ -71,6 +71,6 @@ export const messages = defineFragment({
     "sourceAccount.logout.desc": "You will need to sign in again to use this platform's login session.",
     "sourceAccount.logout.clearConfirm": "Clear credentials",
     "sourceAccount.logout.confirm": "Sign out",
-    "sourcePack.metaRevision": "Data pack META_REVISION {rev}",
+    "sourcePack.metaRevision": "Plugin revision {rev}",
   },
 });

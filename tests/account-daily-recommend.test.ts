@@ -57,7 +57,8 @@ vi.mock("@tauri-apps/api/core", () => ({
       boundary.settings.set(key, String(args.value));
       return;
     }
-    if (command === "source_state") return { revision: Number(boundary.meta.revision), plugins: [{ enabled: true, manifest: { id: boundary.meta.id, platform: "wyy", versionCode: boundary.meta.code } }] };
+    if (command === "source_state") return { revision: Number(boundary.meta.revision), plugins: [{ enabled: true, manifest: { id: boundary.meta.id, platform: "wyy", versionCode: boundary.meta.code } },
+      { enabled: true, manifest: { id: "quietmusic.kg", platform: "kg", versionCode: 1 } }] };
     if (command === "clear_play_url_cache") return 0;
     return forbidden(command);
   },
@@ -108,7 +109,8 @@ beforeEach(() => {
   boundary.request = async ({ requestId, kind, entry }) => {
     try {
       if (kind === "status") {
-        publish("source-engine-response", { requestId, phase: "ready", revision: Number(boundary.meta.revision), plugins: [{ id: boundary.meta.id, platform: "wyy", code: boundary.meta.code }] });
+        publish("source-engine-response", { requestId, phase: "ready", revision: Number(boundary.meta.revision), plugins: [{ id: boundary.meta.id, platform: "wyy", code: boundary.meta.code },
+        { id: "quietmusic.kg", platform: "kg", code: 1 }] });
         return;
       }
       if (kind !== "invoke") forbidden(`RPC kind:${kind}`);
@@ -266,7 +268,8 @@ describe("account daily recommendation through the public generator", () => {
     const daily = await import("@/lib/daily-recommend");
     const first = await daily.generateDailyRecommend();
     boundary.meta = { id: "owned-meta", code: 1, revision: "19" };
-    publish("source-engine-status", { phase: "ready", revision: Number(boundary.meta.revision), plugins: [{ id: boundary.meta.id, platform: "wyy", code: boundary.meta.code }] });
+    publish("source-engine-status", { phase: "ready", revision: Number(boundary.meta.revision), plugins: [{ id: boundary.meta.id, platform: "wyy", code: boundary.meta.code },
+        { id: "quietmusic.kg", platform: "kg", code: 1 }] });
     expect(await daily.loadTodayResult()).toBeNull();
     boundary.dailyItems = UPSTREAM.slice(1);
     const next = await daily.generateDailyRecommend();
@@ -405,7 +408,8 @@ describe("account daily recommendation through the public generator", () => {
     let latest;
     for (let index = 0; index < 14; index++) {
       boundary.meta = { id: "owned-meta", code: 1, revision: String(18 + index) };
-      publish("source-engine-status", { phase: "ready", revision: Number(boundary.meta.revision), plugins: [{ id: boundary.meta.id, platform: "wyy", code: boundary.meta.code }] });
+      publish("source-engine-status", { phase: "ready", revision: Number(boundary.meta.revision), plugins: [{ id: boundary.meta.id, platform: "wyy", code: boundary.meta.code },
+        { id: "quietmusic.kg", platform: "kg", code: 1 }] });
       latest = await daily.generateDailyRecommend({ force: true });
     }
     const bounded = JSON.parse(boundary.settings.get(ACCOUNT_DAILY_CACHE_KEY)!);
@@ -430,7 +434,8 @@ describe("account daily recommendation through the public generator", () => {
     boundary.settings.set(ACCOUNT_DAILY_CACHE_KEY, JSON.stringify(untrusted));
     expect(await daily.loadTodayResult()).toEqual(first);
     boundary.meta = { id: "owned-meta", code: 1, revision: "19" };
-    publish("source-engine-status", { phase: "ready", revision: Number(boundary.meta.revision), plugins: [{ id: boundary.meta.id, platform: "wyy", code: boundary.meta.code }] });
+    publish("source-engine-status", { phase: "ready", revision: Number(boundary.meta.revision), plugins: [{ id: boundary.meta.id, platform: "wyy", code: boundary.meta.code },
+        { id: "quietmusic.kg", platform: "kg", code: 1 }] });
     await daily.generateDailyRecommend({ force: true });
     const safe = boundary.settings.get(ACCOUNT_DAILY_CACHE_KEY)!;
     expect(JSON.parse(safe).records).toHaveLength(2);
@@ -490,7 +495,8 @@ describe("account daily recommendation through the public generator", () => {
     const daily = await import("@/lib/daily-recommend");
     await daily.generateDailyRecommend();
     boundary.meta = { id: "owned-meta", code: 1, revision: "19" };
-    publish("source-engine-status", { phase: "ready", revision: Number(boundary.meta.revision), plugins: [{ id: boundary.meta.id, platform: "wyy", code: boundary.meta.code }] });
+    publish("source-engine-status", { phase: "ready", revision: Number(boundary.meta.revision), plugins: [{ id: boundary.meta.id, platform: "wyy", code: boundary.meta.code },
+        { id: "quietmusic.kg", platform: "kg", code: 1 }] });
     const writeEntered = deferred<void>(); const held = deferred<void>();
     boundary.cacheWrite = async () => { boundary.cacheWrite = null; writeEntered.resolve(); await held.promise; };
     const old = daily.generateDailyRecommend({ force: true }).then(value => ({ value }), error => ({ error }));
@@ -521,7 +527,8 @@ describe("account daily recommendation through the public generator", () => {
     if (kind === "auth") await auth.setSourceAuthToggle("wyy", "meta", false);
     if (kind === "pack") {
       boundary.meta = { id: "owned-meta", code: 1, revision: "19" };
-      publish("source-engine-status", { phase: "ready", revision: Number(boundary.meta.revision), plugins: [{ id: boundary.meta.id, platform: "wyy", code: boundary.meta.code }] });
+      publish("source-engine-status", { phase: "ready", revision: Number(boundary.meta.revision), plugins: [{ id: boundary.meta.id, platform: "wyy", code: boundary.meta.code },
+        { id: "quietmusic.kg", platform: "kg", code: 1 }] });
     }
     held.resolve();
     expect(await pending).toMatchObject({ error: { code: kind === "auth" ? expect.stringMatching(/^(STALE_CONTEXT|AUTH_CHANGED)$/) : "STALE_CONTEXT" } });
