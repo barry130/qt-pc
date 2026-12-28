@@ -1,12 +1,12 @@
-c761d2c683dde2df35ecc2c802ca867365d14989 failure 52271880350
+985550cc411ab1bb722862268f1f7888bbdd9a10 success 52272289150
 == step-1.log
 Progress: resolved 1, reused 0, downloaded 0, added 0
 Packages are hard linked from the content-addressable store to the virtual store.
   Content-addressable store is at: /home/runner/setup-pnpm/node_modules/.bin/store/v11
   Virtual store is at:             node_modules/.pnpm
+Downloading @rolldown/binding-linux-x64-gnu@1.6.0: 11.34 MB/11.34 MB, done
 Downloading @tauri-apps/cli-linux-x64-gnu@2.13.1: 10.03 MB/10.03 MB, done
 Downloading @typescript/typescript-linux-x64@7.1.2: 11.18 MB/11.18 MB, done
-Downloading @rolldown/binding-linux-x64-gnu@1.6.0: 11.34 MB/11.34 MB, done
 Progress: resolved 259, reused 0, downloaded 259, added 259, done
 Packages: +259 (100% downloaded)
 ↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓
@@ -16,21 +16,13 @@ Packages: +259 (100% downloaded)
 
 Done in 1.1s using pnpm v12.31.0
 == step-2.log
- FAIL  tests/plugin-center.test.tsx > 保存后重开时仅下载 320 改变顺序，只借用所选 QQ 线路，并保留数据开关
-TestingLibraryElementError: Found multiple elements with the text of: /kw\/kw-core/
- ❯ Object.getElementError node_modules/.pnpm/@testing-library+dom@10.4.2/node_modules/@testing-library/dom/dist/config.js:37:19
- ❯ getElementError node_modules/.pnpm/@testing-library+dom@10.4.2/node_modules/@testing-library/dom/dist/query-helpers.js:20:35
- ❯ getMultipleElementsFoundError node_modules/.pnpm/@testing-library+dom@10.4.2/node_modules/@testing-library/dom/dist/query-helpers.js:23:10
- ❯ node_modules/.pnpm/@testing-library+dom@10.4.2/node_modules/@testing-library/dom/dist/query-helpers.js:55:13
- ❯ node_modules/.pnpm/@testing-library+dom@10.4.2/node_modules/@testing-library/dom/dist/query-helpers.js:95:19
- ❯ tests/plugin-center.test.tsx:97:26
-     95|   fireEvent.click(dialog.getByRole("button", { name: "下移 a" }));
-     96|   fireEvent.click(dialog.getByText("跨平台换源"));
-     97|   fireEvent.click(dialog.getByLabelText(/kw\/kw-core/));
-     98|   fireEvent.click(dialog.getByLabelText("qq · b"));
-     99|   fireEvent.click(dialog.getByText("数据源"));
- Test Files  1 failed (1)
-      Tests  1 failed | 11 passed (12)
+ ✓ tests/plugin-center.test.tsx > 发现更新后先对下载内容预览授权，确认后仅提交原生令牌 20ms
+
+ Test Files  1 passed (1)
+      Tests  12 passed (12)
+   Start at  10:06:14
+   Duration  1.21s (tests 36%, transform 29%, environment 20%, import 14%)
+
 == step-3.log
 $ node scripts/sync-config.mjs --check
 [config] 全部一致（版本 3.1.2 / 312）
@@ -42,15 +34,12 @@ $ node scripts/check-motion.mjs
 == step-6.log
 $ eslint .
 == step-7.log
-tests/plugin-center.test.tsx
- Test Files  1 failed | 253 passed (254)
-      Tests  1 failed | 2730 passed (2731)
 == step-8.log
- Test Files  1 failed | 253 passed (254)
-      Tests  1 failed | 2730 passed (2731)
-   Start at  10:04:10
-   Duration  61.37s (tests 42%, environment 35%, import 16%, transform 5%, setup 1%, worker 1%)
+ Test Files  254 passed (254)
+      Tests  2731 passed (2731)
+   Start at  10:06:25
+   Duration  53.94s (tests 42%, environment 36%, import 16%, transform 4%, setup 1%, worker 1%)
 
-    Isolate  254 workers spawned · ~297ms startup each (spawn + environment, per file)
-             at least ~24.86s faster with isolate: false — reuses workers across files instead of one per file
+    Isolate  254 workers spawned · ~265ms startup each (spawn + environment, per file)
+             at least ~22.13s faster with isolate: false — reuses workers across files instead of one per file
 
