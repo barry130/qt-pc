@@ -1,152 +1,56 @@
-db215a2628fee599145c2232b444efa1a4dfb611 success 52224634732
+8eebcee95530c8d8b70577f05fac94c1f6a350ac failure 52226885156
 == step-1.log
-test recognition::tests::parses_song_metadata_and_audio_offset ... ok
-test recognition::tests::live_capture_errors_and_network_failures_are_not_catalog_misses ... ok
-test recognition::tests::quiet_first_window_does_not_prevent_a_later_music_match ... ok
-test recognition::tests::short_audio_is_only_queried_once ... ok
-test recognition::tests::retries_use_newly_recorded_audio_and_report_progress ... ok
-test recognition::tests::match_stops_retries_and_preserves_capture_relative_offset ... ok
-test recommend::tests::below_threshold_mix_is_hidden ... ok
-test recommend::tests::clearing_listen_stats_empties_mixes_and_history ... ok
-test recommend::tests::empty_db_has_no_mixes ... ok
-test recommend::tests::mix_tracks_by_key_and_unknown ... ok
-test recommend::tests::mixes_fixed_order_subtitles_and_covers ... ok
-test runtime_config::tests::dev_backend_ignores_private_config ... ok
-test runtime_config::tests::empty_suffix_list_matches_nothing ... ok
-test runtime_config::tests::host_match_is_not_a_suffix_trap ... ok
-test runtime_config::tests::normalized_input_still_matches ... ok
-test runtime_config::tests::private_config_applies_only_for_prod ... ok
-test runtime_config::tests::prod_backend_never_resolves_to_empty ... ok
-test runtime_config::tests::suffix_normalization ... ok
-test scrobble::tests::auth_responses_are_parsed ... ok
-test scrobble::tests::credentials_only_apply_when_enabled_and_connected ... ok
-test scrobble::tests::disabled_target_backlog_does_not_starve_enabled_one ... ok
-test scrobble::tests::flush_clears_queue_when_no_target_enabled ... ok
-test scrobble::tests::flush_retries_on_network_error_and_gives_up_on_auth_error ... ok
-test scrobble::tests::flush_sends_both_targets_and_marks_sent ... ok
-test scrobble::tests::lastfm_begin_and_finish_store_session ... ok
-test scrobble::tests::lastfm_errors_are_parsed_and_classified ... ok
-test scrobble::tests::listenbrainz_connect_validates_and_disconnect_clears ... ok
-test scrobble::tests::listenbrainz_now_playing_has_no_timestamp ... ok
-test scrobble::tests::listenbrainz_payload_is_import_with_listened_at ... ok
-test scrobble::tests::listenbrainz_validates_via_get_with_token_scheme ... ok
-test scrobble::tests::scrobble_params_use_contiguous_indices ... ok
-test scrobble::tests::scrobble_threshold_matches_lastfm_rules ... ok
-test scrobble::tests::settings_flags_default_to_off ... ok
-test scrobble::tests::signed_form_carries_signature_and_json_format ... ok
-test scrobble::tests::view_reports_connection_and_queue_state ... ok
-test search_bridge::tests::ready_flag_defaults_false ... ok
-test search_bridge::tests::reply_unknown_id_is_ignored ... ok
-test shortcuts::tests::custom_overrides_merge_with_defaults ... ok
-test shortcuts::tests::defaults_cover_all_actions_and_exclude_ctrl_f ... ok
-test shortcuts::tests::save_validates_and_reloads ... ok
-test single_instance::tests::forwards_arguments_to_the_running_desktop_and_releases_name ... ignored, requires an isolated dbus-run-session
-test smart_playlist::tests::bpm_filter_uses_tagged_tempo_only ... ok
-test smart_playlist::tests::empty_rules_return_the_whole_library ... ok
-test smart_playlist::tests::every_ui_sort_option_is_executable ... ok
-test smart_playlist::tests::like_rules_use_the_liked_songs_table ... ok
-test smart_playlist::tests::limit_and_sort_are_applied ... ok
-test smart_playlist::tests::missing_tracks_never_show_up ... ok
-test smart_playlist::tests::smart_playlist_round_trips_and_snapshots_as_static ... ok
-test smart_playlist::tests::text_and_number_rules_filter_the_library ... ok
-test smart_playlist::tests::unknown_fields_and_bad_values_are_ignored_not_fatal ... ok
-test source_install::tests::atomic_update_survives_reload_rejects_stale_confirmation_and_supports_rollback ... ok
-test source_install::tests::descriptors_reject_unsafe_identity_and_invalid_network_capabilities ... ok
-test source_policy::tests::empty_is_distinct_from_unconfigured ... ok
-test source_policy::tests::known_platforms_survive_storage_round_trip_and_old_policies_remain_valid ... ok
-test source_policy::tests::rejects_invalid_version_ids_and_duplicates ... ok
-test source_policy::tests::unknown_platforms_survive_package_changes ... ok
-test source_window::tests::engine_url_paths ... ok
-test style_analysis::acoustic::tests::periodic_kick_train_detects_120_bpm ... ok
-test style_analysis::acoustic::tests::pure_sine_reports_expected_centroid_low_flatness_and_unit_band_sum ... ok
-test style_analysis::acoustic::tests::resample_44100_to_16000_preserves_duration ... ok
-test style_analysis::discogs::tests::averages_patch_predictions_and_keeps_discogs_class_identity ... ok
-test recognition::tests::unmatched_audio_uses_three_distinct_segments_and_stops ... ok
-test style_analysis::discogs::tests::normalize_prediction_row_uses_sigmoid_for_logits ... ok
-test style_analysis::discogs::tests::chunked_sinc_resampler_matches_one_shot_resampler ... ok
-test style_analysis::discogs::tests::prepare_full_track_patches_rejects_pure_silence ... ok
-test style_analysis::discogs::tests::prepares_six_point_four_seconds_as_five_overlapping_effnet_patches ... ok
-test style_analysis::discogs::tests::rejects_audio_shorter_than_one_effnet_patch ... ok
-test style_analysis::discogs::tests::resample_to_16k_sinc_attenuates_aliasing_above_nyquist ... ok
-test style_analysis::discogs::tests::slaney_mel_points_match_essentia_linear_and_log_regions ... ok
-test style_analysis::discogs::tests::unit_tri_filterbank_normalizes_high_bands_against_bandwidth ... ok
-test style_analysis::ffi::tests::parses_audioset_csv_with_quoted_names ... ok
-test style_analysis::model::tests::discogs_inference_with_shared_runtime ... ignored, explicit Discogs-EffNet model and verified live subtitle runtime required
-test style_analysis::model::tests::model_download_urls_use_cnb_release_url ... ok
-test style_analysis::model::tests::needs_install_detects_missing_or_invalid_model ... ok
-test style_analysis::model::tests::standalone_runtime_verification_rejects_same_size_tampered_library ... ok
-test recognition::tests::silence_errors_and_network_failures_are_not_retried_as_catalog_misses ... ok
-test style_analysis::offline::tests::offline_download_rejects_partial_audio_and_cleans_up ... ok
-test style_analysis::offline::tests::temp_audio_file_cleans_up_on_drop ... ok
-test style_analysis::tags::tests::parses_bpm_bounds_and_wire_format ... ok
-test subtitle_models::tests::cancelled_or_invalid_selection_preserves_saved_root ... ok
-test style_analysis::offline::tests::decode_file_to_16k_mono_reads_stereo_wav_and_respects_cue_window ... ok
-test style_analysis::discogs::tests::prepare_full_track_patches_filters_silence_and_caps_patch_count ... ok
-test subtitle_models::tests::unset_root_uses_the_existing_app_data_location ... ok
-test subtitle_models::tests::write_probe_owns_only_files_created_by_this_call ... ok
-test tags::tests::empty_string_and_zero_clear_the_tag ... ok
-test tags::tests::number_fields_tolerate_writer_quirks ... ok
-test tags::tests::refuses_cue_virtual_unsupported_and_empty_patch ... ok
-test tags::tests::restore_puts_the_original_snapshot_back ... ok
-test tags::tests::untouched_fields_survive_an_edit ... ok
-test tags::tests::writes_and_reads_back_every_editable_field ... ok
-test uri_scheme::tests::actions_from_args_skips_non_uris ... ok
-test uri_scheme::tests::audio_extension_whitelist_matches_file_assoc ... ok
-test uri_scheme::tests::keeps_path_with_other_params ... ok
-test uri_scheme::tests::parses_local_track_id ... ok
-test uri_scheme::tests::parses_percent_encoded_path ... ok
-test uri_scheme::tests::percent_decode_keeps_broken_escapes ... ok
-test uri_scheme::tests::registration_entries_use_hkcu_classes_and_percent_one ... ok
-test uri_scheme::tests::registration_rejects_quotes_in_path ... ok
-test uri_scheme::tests::rejects_unknown_or_incomplete_links ... ok
-test uri_scheme::tests::scheme_and_keys_are_case_insensitive ... ok
-test subtitle_models::tests::custom_root_reopens_and_reset_preserves_both_directories ... ok
-test subtitle_models::tests::live_activity_before_open_and_during_picker_cannot_change_root ... ok
-test audio::playback_speed_tests::format_refresh_does_not_accumulate_resampling_clock_drift has been running for over 60 seconds
-test audio::playback_speed_tests::format_refresh_does_not_accumulate_resampling_clock_drift ... ok
+Progress: resolved 1, reused 0, downloaded 0, added 0
+Packages are hard linked from the content-addressable store to the virtual store.
+  Content-addressable store is at: /home/runner/setup-pnpm/node_modules/.bin/store/v11
+  Virtual store is at:             node_modules/.pnpm
+Downloading @tauri-apps/cli-linux-x64-gnu@2.13.1: 10.03 MB/10.03 MB, done
+Downloading @rolldown/binding-linux-x64-gnu@1.6.0: 11.34 MB/11.34 MB, done
+Downloading @typescript/typescript-linux-x64@7.1.2: 11.18 MB/11.18 MB, done
+Progress: resolved 259, reused 0, downloaded 259, added 259, done
+Packages: +259 (100% downloaded)
+↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓↓
 
-test result: ok. 1031 passed; 0 failed; 15 ignored; 0 measured; 0 filtered out; finished in 65.58s
+✓ Lockfile passes supply-chain policies
+· Lockfile is up to date, resolution step is skipped
 
-     Running unittests src/main.rs (target/native-check/debug/build/quietmusic/c6f91361d6a53e49/out/quietmusic-c6f91361d6a53e49)
+Done in 1.7s using pnpm v12.31.0
+== step-2.log
+$ node scripts/sync-config.mjs --check
+[config] 全部一致（版本 3.1.2 / 312）
+== step-3.log
+$ tsc --noEmit
+== step-4.log
+$ node scripts/check-motion.mjs
+[check-motion] 字号/动效令牌检查通过（0 违规）
+== step-5.log
+$ eslint .
+== step-6.log
+tests/account-daily-recommend.test.ts
+tests/settings-appearance-entry.test.tsx
+AssertionError: expected [ '通用', '桌面歌词', '播放', '播放条', …(8) ] to deeply equal [ '通用', '桌面歌词', '播放', '播放条', …(8) ]
+tests/song-style-coordinator.test.tsx
+AssertionError: expected "vi.fn()" to be called with arguments: [ { id: '8888', …(6) }, '128k' ]
+tests/source-registry.test.ts
+tests/source-scripts-dispatcher.test.ts
+AssertionError: expected [Function] to throw error including '音源包返回结构不符' but got '音源插件返回结构不符（recommendations）'
+tests/source-scripts-search-many.test.ts
+AssertionError: expected [Function] to throw error matching /数据包版本过旧：当前数据包缺少 searchMany 入口（需要 数据包 …/ but got '当前平台插件未提供 searchMany，请在插件中心检查更新或选择其他平台'
+AssertionError: expected [Function] to throw error matching /设置 → 音源包/ but got '当前平台插件未提供 searchMany，请在插件中心检查更新或选择其他平台'
+tests/source-scripts-search-merged.test.ts
+AssertionError: expected [Function] to throw error matching /数据包版本过旧：当前数据包缺少 searchMerged 入口/ but got '当前平台插件未提供 searchMerged，请在插件中心检查更新或选择其…'
+AssertionError: expected [Function] to throw error matching /设置 → 音源包/ but got '当前平台插件未提供 searchMerged，请在插件中心检查更新或选择其…'
+tests/source-scripts-source-filter.test.ts
+AssertionError: expected [Function] to throw error matching /数据包版本过旧/ but got '当前平台插件未提供 searchMany，请在插件中心检查更新或选择其他平台'
+Error: 未能获取该歌曲的可分析音频地址。
+ Test Files  8 failed | 245 passed (253)
+      Tests  11 failed | 2708 passed (2719)
+== step-7.log
+      Tests  11 failed | 2708 passed (2719)
+     Errors  1 error
+   Start at  04:49:23
+   Duration  69.97s (environment 39%, tests 38%, import 17%, transform 5%, setup 1%, worker 1%)
 
-running 0 tests
-
-test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
-
-     Running tests/flac_seek.rs (target/native-check/debug/build/quietmusic/e823e633c143ec29/out/flac_seek-e823e633c143ec29)
-
-running 2 tests
-test flac_stream_without_random_access_rejects_rewind ... ok
-test flac_seek_matches_linear_decode_in_both_directions ... ok
-
-test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
-
-     Running tests/live_astral.rs (target/native-check/debug/build/quietmusic/f836c872efac3ff6/out/live_astral-f836c872efac3ff6)
-
-running 1 test
-test live_update_check_version_and_messages ... ignored, 需要外网 + 本机私有配置，不进 CI
-
-test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
-
-   Doc-tests quietmusic_lib
-
-running 1 test
-test src/lyric_access.rs - lyric_access (line 25) ... ignored
-
-test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
-
-
-running 10 tests
-test ipc_guard::tests::engine_window_keeps_its_own_commands ... ok
-test ipc_guard::tests::lyrics_window_denies_unrelated_native_capabilities ... ok
-test ipc_guard::tests::generic_settings_reject_native_namespaces_but_keep_frontend_source_accounts ... ok
-test ipc_guard::tests::engine_window_is_denied_by_default ... ok
-test ipc_guard::tests::lyrics_window_keeps_entry_playback_drag_style_and_lyric_loading_commands ... ok
-test ipc_guard::tests::other_windows_are_untouched ... ok
-test ipc_guard::tests::plugin_commands_go_to_tauri_acl ... ok
-test production_dispatch_keeps_main_and_engine_boundaries_distinct ... ok
-test production_lyrics_dispatch_keeps_real_entry_and_hook_command_paths ... ok
-test production_lyrics_dispatch_rejects_unrelated_native_commands ... ok
-
-test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+    Isolate  253 workers spawned · ~364ms startup each (spawn + environment, per file)
+             at least ~30.30s faster with isolate: false — reuses workers across files instead of one per file
 
