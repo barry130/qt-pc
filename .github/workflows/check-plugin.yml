@@ -74,6 +74,7 @@ jobs:
           set -o pipefail
           (
             set -e
+            rustup component add rustfmt --toolchain 1.101.0
             rustfmt --edition 2024 src-tauri/src/source_install/compat.rs
             node scripts/check-native.mjs
           ) 2>&1 | tee "$RUNNER_TEMP/step-4.log"

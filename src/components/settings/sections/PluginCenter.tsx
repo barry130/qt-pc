@@ -98,7 +98,7 @@ function Permissions({ preview, busy, onClose, onConfirm }: {
         {preview.installed && external && <p>{t("plugin.replaceScript")}</p>}
         {meta.format === "lx" && <p>{t("plugin.lxHint")}</p>}
         <ul className="list-disc space-y-1 pl-5">
-          <li>{t(external ? "plugin.isolated" : "plugin.network")}</li>
+          <li>{t(external ? "plugin.scriptSandbox" : "plugin.network")}</li>
           {meta.format === "script" && meta.permissions.includes("account") && <li>{t("plugin.accountGrant")}</li>}
           {meta.format === "http" && <li>{t("plugin.domains")} · {meta.domains.join(", ")}</li>}
         </ul>
