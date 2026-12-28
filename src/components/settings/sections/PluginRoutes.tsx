@@ -62,7 +62,7 @@ function PriorityList<T>({ choices, selected, identify, onChange }: {
 function supports(manifest: PluginManifest, capability: DataCapability) {
   if (manifest.format === "http") return !!manifest.data && Object.hasOwn(manifest.data, capability);
   if (capability === "account") return manifest.permissions.includes("account");
-  return manifest.features[capability] !== false;
+  return manifest.features?.[capability] !== false;
 }
 
 export function PluginRoutes({ state, manifest, defaults, onClose, onSaved }: {

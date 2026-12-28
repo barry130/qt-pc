@@ -1139,8 +1139,9 @@ export async function clearWebCache(): Promise<AudioCacheClearResult> {
 }
 
 /** 清理进程内播放地址缓存（不删除磁盘音频文件）。 */
-export async function clearPlayUrlCache(): Promise<RuntimeCacheClearResult> {
-  return invoke("clear_play_url_cache");
+export async function clearPlayUrlCache(keepPlayIntent?: number): Promise<RuntimeCacheClearResult> {
+  return keepPlayIntent === undefined ? invoke("clear_play_url_cache")
+    : invoke("clear_play_url_cache", { keepPlayIntent });
 }
 
 /** 播放缓存体积上限（MB，0 = 不限）；引擎落 settings 并立即修剪 */

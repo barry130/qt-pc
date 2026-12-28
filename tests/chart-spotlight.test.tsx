@@ -19,7 +19,7 @@ vi.mock("@/stores/sourceRegistry", () => ({
   useAnySourceSupports: () => true,
   useSourceSupports: (_source: string, feature: string) => feature === "charts",
 }));
-vi.mock("@/source-engine/client", () => ({ engineSnapshot: () => ({ phase: "ready", pack: {} }) }));
+vi.mock("@/source-engine/client", () => ({ engineSnapshot: () => ({ phase: "ready", plugins: [] }), onEnginePhaseChange: () => () => {} }));
 vi.mock("@/components/discovery/DiscoveryShortcuts", () => ({ DiscoveryShortcuts: () => null }));
 vi.mock("@/components/mine/LocalMixSection", () => ({ LocalMixSection: () => null }));
 vi.mock("@/components/notice/qt-NoticeBar", () => ({ NoticeBarHost: () => null }));

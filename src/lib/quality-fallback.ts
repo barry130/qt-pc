@@ -1,31 +1,12 @@
-/**
- * 取链的档位回退阶梯（**唯一实现**，播放预解析与引擎取链桥共用）。
- *
- * 为什么需要：音源包的每条线路都声明了自己能出哪几档，取链时**只跑支持该档的
- * 线路**，不做降档重试。而播不出 320 的情况与「这歌没有无损」不同——音频源
- * 本身只有一档文件时，高码率前缀（M800 / F000 等）CDN 直接 404，每次都被
- * Range 预检判成死链。2026-10-17 实测 QQ 有声书章节：
- *   · M500（128k）→ 206 audio/mpeg，12,247,262 字节 / 765s ≈ 128kbps ✔
- *   · M800 / F000 → vkey 接口不给 purl；C400 → 404 / 64 字节
- * 就属于这一类：128 一拿就中，320/flac 全灭。不降档的话，用户默认音质
- * 是 320 就永远播不出来（表现是「这些是不是无法播放」）。
- *
- * 为什么抽成独立模块：同一条回退逻辑此前只长在 `stores/player.ts` 的播放动作
- * 预解析里，而引擎主导的换歌（自然播完自动切歌 / 随机下一首 / 打开流失败重取）
- * 走的是 `hooks/usePlayUrlBridge.ts` 的应答路径 —— 那里没有回退，于是
- * 「点一下能放、自动播下一集就报无法播放」。两处必须是同一份实现，否则口径
- * 一定分叉（历史上 play-guard 就分叉过一次）。
- *
- * 只回退到**该平台注册表声明过的档位**，顺序与 clampQualityForPlatform 同源
- * （QUALITIES 由低到高，qualityRanksOf 取反成高→低），不猜包外档位。
- */
+/** 插件宿主统一执行线路、跨平台匹配与降档；这里只保留曲目偏好和专辑上限。 */
 import * as ipc from "@/services/ipc";
 import { resolvePlayUrlDetailed } from "@/source-scripts";
 import { normalizeQualityForSource, qualityRanksOf, useSourceRegistryStore } from "@/stores/sourceRegistry";
-import { mirrorPlayUrlLine, rememberPlayUrlLine, playUrlHitLine } from "@/source-scripts/playurl-line";
+import { rememberPlayUrlLine } from "@/source-scripts/playurl-line";
+import type { ResolveOptions } from "@/source-engine/client";
 import { broadcastPlayUrlLine } from "@/lib/play-url-broadcast";
-import type { Quality, Track } from "@/types";
-import { preferredSource } from "@/lib/preferred-source";
+import type { Track } from "@/types";
+import { readPlaybackPreference } from "@/lib/preferred-source";
 import { sourcePlayQualityOf } from "@/lib/source-quality";
 import { sourceEnabled, sourcePolicyRevision, assertSourcePolicyCurrent, waitSourcePolicy } from "./source-policy";
 
@@ -160,77 +141,57 @@ export function qualityFallbackLadder(platform: string, rawWanted: string, album
   return start >= 0 ? cleaned.slice(start) : cleaned;
 }
 
-/**
- * 按回退阶梯逐档取链，返回第一次出链的完整结果。
- *
- * 全部失败时把 `stalled` 汇成「只要有一次是环境问题就算环境问题」：引擎据此
- * 不把曲目拉黑、不计入连续失败熔断（2026-10-03 弱网修复）。降档成功时
- * `actualQuality` 由包侧按实测码率重标，宿主下载命名不会虚标。
- */
+/** 仅当偏好和原生缓存代次都仍有效时，才提交地址和命中线路。 */
 export async function resolvePlayUrlWithFallback(
   track: Track,
   wanted: string,
+  options: ResolveOptions & {
+    playIntent?: number;
+    current?: () => boolean;
+    deferLine?: (publish: () => void) => void;
+  } = {},
 ): Promise<FallbackResolveResult> {
   await waitSourcePolicy();
   const policyToken = sourcePolicyRevision();
-  // 手选可能发生在旧请求取链期间。按最新偏好重试，避免晚到的旧请求把原歌
-  // 的 Native URL 缓存重新覆盖为旧源；队列/本地查找保留原歌身份。
+  const { playIntent, current, purpose = "play", refresh } = options;
+  const preference = async () => {
+    if (options.preferred) return options.preferred;
+    const saved = await readPlaybackPreference(track);
+    return saved && sourceEnabled(saved.platform) ? saved : undefined;
+  };
   for (let attempt = 0; attempt < 3; attempt++) {
-    const saved = await preferredSource(track);
-    const preferred = saved && sourceEnabled(saved.platform) ? saved : null;
-    const target = preferred ?? track;
-    const selectedQuality = preferred ? sourcePlayQualityOf(preferred.platform) : wanted;
-    const result = await resolvePreferred(target, selectedQuality);
+    const preferred = await preference();
+    const requested = purpose === "play" && preferred?.targetSong && preferred.platform !== track.platform
+      ? sourcePlayQualityOf(preferred.platform) : wanted;
+    const ceiling = purpose === "play" && !preferred
+      ? peekQualityCeiling(track.platform, track.album) ?? undefined : undefined;
+    const result = await resolvePlayUrlDetailed(track, requested, {
+      purpose, preferred, refresh, ceiling, deferCache: true,
+    });
     assertSourcePolicyCurrent(policyToken);
-    const latestSaved = await preferredSource(track);
-    const latest = latestSaved && sourceEnabled(latestSaved.platform) ? latestSaved : track;
+    const latest = await preference();
     assertSourcePolicyCurrent(policyToken);
-    if (latest.platform !== target.platform || latest.id !== target.id) continue;
-    if (!preferred) return result;
-    if (result.url.length > 0) {
-      await ipc.setResolvedPlayUrl(track, wanted, result.url, result.referer, result.size, result.actualQuality, result.cacheEpoch);
-      const line = playUrlHitLine(preferred, result.quality);
-      const selectedLine = line?.kind === "cross" ? line : { id: "cross:" + preferred.platform, name: "已保存的手动音源", kind: "cross" as const, targetSong: { id: preferred.id, name: preferred.title, singer: preferred.singer, album: preferred.album, picUrl: preferred.picUrl, interval: preferred.duration, musicId: preferred.musicId } };
-      rememberPlayUrlLine(track, wanted, selectedLine);
-      if (result.quality !== wanted) rememberPlayUrlLine(track, result.quality, selectedLine);
-      broadcastPlayUrlLine(track, wanted);
+    if (current && !current()) throw new Error("播放操作已取消");
+    if (JSON.stringify(latest) !== JSON.stringify(preferred)) continue;
+    if (!result.url) return { ...result, quality: "" };
+    const quality = result.resolvedQuality || requested;
+    if (purpose === "play") {
+      await ipc.setResolvedPlayUrl(track, wanted, result.url, result.referer, result.size,
+        result.actualQuality, result.cacheEpoch, ...(playIntent === undefined ? [] : [playIntent]));
+      if (current && !current()) throw new Error("播放操作已取消");
+      assertSourcePolicyCurrent(policyToken);
+      if (!preferred && quality !== requested && result.line?.kind !== "cross") {
+        rememberCeiling(track.platform, track.album, quality);
+      }
+      const publish = () => {
+        rememberPlayUrlLine(track, wanted, result.line ?? null, result.officialNote);
+        if (quality !== wanted) rememberPlayUrlLine(track, quality, result.line ?? null, result.officialNote);
+        broadcastPlayUrlLine(track, wanted);
+      };
+      if (options.deferLine) options.deferLine(publish);
+      else publish();
     }
-    return { ...result, requestedQuality: selectedQuality };
+    return { ...result, quality, ...(requested !== wanted ? { requestedQuality: requested } : {}) };
   }
   throw new Error("音源选择已变化，请重新播放");
-}
-
-async function resolvePreferred(track: Track, wanted: string): Promise<FallbackResolveResult> {
-  const attempts = qualityFallbackLadder(track.platform, wanted, track.album);
-  let stalled = false;
-  for (const quality of attempts) {
-    const res = await resolvePlayUrlDetailed(track, quality);
-    if (res.url.length > 0) {
-      if (quality !== wanted) {
-        // 降档命中时，`resolvePlayUrlDetailed` 只把地址写进**实际档位**的缓存键
-        // （platform:id:128）。而引擎随后是按**请求档**（320）查缓存的，必然未命中，
-        // 又要经 playurl_bridge 问一次前端 —— 每播一集都白跑一轮跨进程往返，
-        // 弱网下就是「点一下等好几秒」。这里补写一份请求档的键，让引擎直接命中。
-        // 只补写成功出链的这一次，不写失败，避免把死档位固化进缓存。
-        await ipc
-          .setResolvedPlayUrl(track, wanted, res.url, res.referer, res.size, res.actualQuality, res.cacheEpoch)
-          ;
-        // 线路记忆也镜像到请求档：否则播放页按请求档查 playUrlHitLine 查不到，
-        // 「换源后歌词跟着换」在降档播放时不生效（见 mirrorPlayUrlLine 注释）。
-        mirrorPlayUrlLine(track, quality as Quality, wanted as Quality);
-      }
-      // 只在**真实观测到降档**时记上限。以请求档命中时不能记：那只证明「这一档能出」，
-      // 并不证明更高档出不了 —— 记了会把 flac 也一起挡在门外（请求 320 成功 ≠ 这张
-      // 专辑没有无损）。
-      if (quality !== wanted) rememberCeiling(track.platform, track.album, quality);
-      // 出链即广播命中线路：桌面歌词窗口是独立 WebView，读不到主窗口的线路记忆，
-      // 只能靠这条事件判断「当前地址是否被跨源兜底接走」并按目标源重取歌词。
-      // 放在这个漏斗里而不是只放在引擎取链桥上 —— 用户点播放时地址由前端预解析，
-      // 引擎不会再问前端，那条路径以前根本发不出事件（见 play-url-broadcast.ts）。
-      broadcastPlayUrlLine(track, quality as Quality);
-      return { ...res, quality };
-    }
-    if (res.stalled) stalled = true;
-  }
-  return { url: "", stalled, referer: "", size: null, actualQuality: "", quality: "" };
 }

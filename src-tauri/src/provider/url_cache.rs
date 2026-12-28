@@ -223,14 +223,25 @@ impl PlayUrlCache {
     ///
     /// 该缓存只存在进程内，清空后下一次播放会重新走前端音源脚本取链。
     pub fn clear(&self) -> usize {
+        self.clear_except_intent(None)
+    }
+
+    /// A confirmed manual route is the only entry allowed to survive its own
+    /// preference change. Login, policy and plugin changes always clear all.
+    pub fn clear_except_intent(&self, intent: Option<u64>) -> usize {
         let Ok(mut inner) = self.inner.lock() else {
             return 0;
         };
         inner.generation = inner.generation.wrapping_add(1);
         let count = inner.map.len();
-        inner.map.clear();
+        if let Some(intent) = intent {
+            let prefix = format!("#intent:{intent}:");
+            inner.map.retain(|key, _| key.starts_with(&prefix));
+        } else {
+            inner.map.clear();
+        }
         inner.inserts_since_sweep = 0;
-        count
+        count - inner.map.len()
     }
 
     /// 播放失败时作废缓存
@@ -266,6 +277,23 @@ mod tests {
         assert!(cache.get(&PlayPurpose::Preload.key("qq", "42", "320")).is_none());
         assert!(cache.get(&once).is_none());
         assert_ne!(once, PlayUrlCache::intent_key("qq", "42", 8));
+    }
+
+    #[test]
+    fn manual_play_invalidates_old_routes_and_unrelated_tickets() {
+        let cache = PlayUrlCache::new();
+        let selected = PlayUrlCache::intent_key("qq", "one", 8);
+        let stale = PlayUrlCache::intent_key("qq", "one", 80);
+        let ordinary = PlayPurpose::Play.key("qq", "one", "320");
+        let generation = cache.generation();
+        for key in [&selected, &stale, &ordinary] {
+            cache.set(key.clone(), hit("https://media.example.org/audio", ""));
+        }
+        assert_eq!(cache.clear_except_intent(Some(8)), 2);
+        assert!(cache.get(&selected).is_some());
+        assert!(cache.get(&stale).is_none());
+        assert!(!cache.set_if_current(ordinary, hit("stale", ""), generation));
+        assert_eq!(cache.clear(), 1);
     }
 
     #[test]

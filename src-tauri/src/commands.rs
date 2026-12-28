@@ -1120,9 +1120,10 @@ pub async fn cmd_clear_web_cache(app: tauri::AppHandle) -> Result<AudioCacheClea
 #[tauri::command(rename = "clear_play_url_cache")]
 pub async fn cmd_clear_play_url_cache(
     state: State<'_, AppState>,
+    keep_play_intent: Option<u64>,
 ) -> Result<RuntimeCacheClearResult, String> {
     Ok(RuntimeCacheClearResult {
-        cleared_count: state.url_cache.clear() as u64,
+        cleared_count: state.url_cache.clear_except_intent(keep_play_intent) as u64,
     })
 }
 

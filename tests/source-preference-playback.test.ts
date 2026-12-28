@@ -42,8 +42,12 @@ describe("saved source playback", () => {
   it("resolves the saved track with its own quality, mirrors the original cache, and broadcasts the correct lyric target", async () => {
     const original = track("qq"), selected = track("kw");
     await savePreferredSource(original, selected);
+    io.resolve.mockResolvedValueOnce({ ...hit(), line: { kind: "cross", id: "cross:kw", lineId: "a",
+      name: "route", platform: "kw", targetSong: { id: selected.id } } });
     const resolved = await resolvePlayUrlWithFallback(original, "flac");
-    expect(io.resolve).toHaveBeenCalledWith(selected, "128");
+    expect(io.resolve).toHaveBeenCalledWith(original, "128", expect.objectContaining({
+      preferred: expect.objectContaining({ platform: "kw", targetSong: expect.objectContaining({ id: selected.id }) }),
+    }));
     expect(resolved.requestedQuality).toBe("128");
     expect(io.invoke).toHaveBeenCalledWith("set_resolved_play_url", {
       track: original, quality: "flac", url: "https://audio/selected", referer: "https://cdn/", size: 200000, actualQuality: "128",
@@ -73,7 +77,8 @@ describe("saved source playback", () => {
     finish(hit("https://audio/old"));
     const result = await pending;
     expect(result.url).toBe("https://audio/selected");
-    expect(io.resolve.mock.calls.at(-1)?.[0]).toEqual(second);
+    expect(io.resolve.mock.calls.at(-1)?.[0]).toEqual(original);
+    expect(io.resolve.mock.calls.at(-1)?.[2].preferred).toMatchObject({ platform: second.platform, targetSong: { id: second.id } });
     expect(io.invoke.mock.calls.at(-1)?.[1]).toMatchObject({ track: original, url: "https://audio/selected" });
   });
 

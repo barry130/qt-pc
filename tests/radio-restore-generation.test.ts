@@ -25,8 +25,7 @@ const ipcMocks = vi.hoisted(() => ({
 
 vi.mock("@/services/ipc", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/services/ipc")>();
-  return { ...ipcMocks, SOURCE_META_CHANGED_EVENT: actual.SOURCE_META_CHANGED_EVENT,
-    SOURCE_PACK_CHANGED_EVENT: actual.SOURCE_PACK_CHANGED_EVENT };
+  return { ...ipcMocks, SOURCE_PLUGINS_CHANGED_EVENT: actual.SOURCE_PLUGINS_CHANGED_EVENT };
 });
 
 const qualityMocks = vi.hoisted(() => ({

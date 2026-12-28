@@ -84,8 +84,7 @@ function loadSourceRegistry(hot: Hot): SourceRegistryModule {
       },
     },
     "@/services/ipc": {
-      SOURCE_META_CHANGED_EVENT: "source-meta-changed",
-      SOURCE_PACK_CHANGED_EVENT: "source-pack-changed",
+      SOURCE_PLUGINS_CHANGED_EVENT: "source-plugins-changed",
     },
     "@/lib/source-auth": {
       SOURCE_PLAY_LOGIN_CHANGED_EVENT: "qt-source-play-login-changed",
@@ -204,7 +203,7 @@ describe("sourceRegistry HMR 生命周期", () => {
       ...WYY_REGISTRY,
       sources: [{ ...WYY_REGISTRY.sources[0]!, name: "新版网易云音乐" }],
     };
-    h.nativeEvents.dispatchEvent(new Event("source-meta-changed"));
+    h.nativeEvents.dispatchEvent(new Event("source-plugins-changed"));
     await vi.advanceTimersByTimeAsync(2500);
 
     // 正控制：总线确实推送到了仍有效的新模块，非「完全没派发事件」的假通过。

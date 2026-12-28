@@ -74,8 +74,7 @@ vi.mock("@/services/ipc", () => ({
     ipcState.store.set(key, value);
     return Promise.resolve();
   },
-  SOURCE_META_CHANGED_EVENT: "source-meta-changed",
-  SOURCE_PACK_CHANGED_EVENT: "source-pack-changed",
+  SOURCE_PLUGINS_CHANGED_EVENT: "source-plugins-changed",
   LOCAL_PLATFORM: "local",
   listMyPlaylists: () => Promise.resolve(ipcState.mine),
   isPlaylistFavorited: (platform: string, id: string) => {

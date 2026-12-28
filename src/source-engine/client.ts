@@ -22,6 +22,7 @@ interface EngineReply {
   size?: number | null;
   /** 按实测码率重标后的档位（包侧 snapQualityToMeasured；空串/缺失 = 未重标） */
   actualQuality?: string;
+  resolvedQuality?: string;
   /** 官方前置线路的尝试结论（诊断用；空串 = 官方命中或未参与） */
   officialNote?: string;
   phase?: EnginePhase;
@@ -42,6 +43,8 @@ export interface EnginePluginSnapshot {
 export interface ResolveOptions {
   purpose?: PlayPurpose;
   preferred?: PreferredLine;
+  refresh?: boolean;
+  ceiling?: string;
 }
 
 let plugins: EnginePluginSnapshot[] = [];
@@ -79,6 +82,7 @@ export interface PlayUrlLine {
 export interface EngineResolved {
   url: string;
   line: PlayUrlLine | null;
+  resolvedQuality?: string;
   /**
    * 取链失败时 bundle 抛出的逐线路 trace（`kg@320 kg-yuxi=超时未返回; …;
    * cross:kw=预算耗尽未跑`）；成功或引擎页较旧时为空串。
@@ -415,6 +419,9 @@ function normalizeTargetSong(raw: unknown): MusicInfo | null {
     picUrl: typeof obj.picUrl === "string" ? obj.picUrl : "",
     interval: typeof obj.interval === "number" ? obj.interval : 0,
     musicId: typeof obj.musicId === "string" ? obj.musicId : null,
+    ...(typeof obj.version === "string" ? { version: obj.version } : {}),
+    ...(typeof obj.isrc === "string" ? { isrc: obj.isrc } : {}),
+    ...(typeof obj.durationReliable === "boolean" ? { durationReliable: obj.durationReliable } : {}),
   };
 }
 
@@ -463,7 +470,8 @@ export async function engineResolve(
     if (stalled) log.warn(detail);
     else log.error(detail);
   }
-  return { url, line: normalizeLine(answer.line), error, stalled, referer, size, actualQuality, officialNote };
+  return { url, line: normalizeLine(answer.line), error, stalled, referer, size, actualQuality, officialNote,
+    ...(typeof answer.resolvedQuality === "string" ? { resolvedQuality: answer.resolvedQuality } : {}) };
 }
 
 /** 取链失败/未就绪的统一应答（没有地址，也就没有体积与实测档位） */

@@ -112,6 +112,7 @@ it("a source choice waiting for its preference ACK cannot become newer than a su
       acceptedQueues.push(tracks);
       return { applied: true, target: nativeTarget } satisfies QueueCommitReply;
     }
+    if (command === "play_url_cache_epoch") return 4;
     if (command === "clear_play_url_cache") {
       clearCount += 1;
       return cacheClear.promise;
@@ -138,10 +139,14 @@ it("a source choice waiting for its preference ACK cannot become newer than a su
   ) => {
     if (event !== "source-engine-request") throw new Error(`Unexpected engine event: ${event}`);
     if (request.kind === "status") {
-      respond({ requestId: request.requestId, phase: "ready", pack: null });
+      respond({ requestId: request.requestId, phase: "ready", revision: 1, plugins: [] });
     } else if (request.kind === "invoke" && request.entry === "sourceRegistry") {
       respond({ requestId: request.requestId, result: JSON.stringify({ sources: [], qualities: [] }) });
-    } else if (request.kind === "invoke" && request.entry === "searchAll") {
+    } else if (request.kind === "invoke" && request.entry === "routeOptions") {
+      respond({ requestId: request.requestId, result: JSON.stringify({ lines: [] }) });
+    } else if (request.kind === "invoke" && request.entry === "sourceAvailability") {
+      respond({ requestId: request.requestId, result: JSON.stringify({ state: "unknown", expiresAt: 0 }) });
+    } else if (request.kind === "invoke" && request.entry === "switchCandidates") {
       searchRequests.push(request);
       respond({
         requestId: request.requestId,
@@ -174,7 +179,7 @@ it("a source choice waiting for its preference ACK cannot become newer than a su
     // source-engine request/listen path, not peek-cache or provider/store mocks.
     expect(await findSourceCandidates(original)).toEqual([{ track: candidate, score: 16 }]);
     expect(searchRequests).toHaveLength(1);
-    expect(searchRequests[0]?.args).toEqual({ keyword: "Owned source-choice song Owned artist", page: 1, size: 5 });
+    expect(searchRequests[0]?.args).toMatchObject({ platform: "wyy", song: { id: original.id }, page: 1, size: 5 });
 
     function PlaybackSurface() {
       const playQueue = usePlayerStore((store) => store.playQueue);
@@ -236,9 +241,12 @@ it("a source choice waiting for its preference ACK cannot become newer than a su
     expect(queueRequests.map(({ tracks }) => tracks)).toEqual([[newer]]);
     expect(nativeTarget).toEqual(newerTarget);
     expect(picked).toEqual([]);
-    expect(resolveRequests).toEqual([]);
-    expect(native.invoke.mock.calls.filter(([command]) => command === "set_resolved_play_url" || command === "seek")).toEqual([]);
-    expect(clearCount).toBe(0);
+    expect(resolveRequests).toHaveLength(1);
+    expect(resolveRequests[0]).toMatchObject({ source: original.platform, preferred: { platform: "qq", strict: true } });
+    const prepared = native.invoke.mock.calls.filter(([command]) => command === "set_resolved_play_url" || command === "seek");
+    expect(prepared).toHaveLength(1);
+    expect(prepared[0]?.[1]).toMatchObject({ playIntent: begins[0]?.ticket, track: original });
+    expect(clearCount).toBe(1);
     expect(beginsWhileSaving).toBe(1);
     expect(beginsBeforeAck).toBe(2);
     expect(begins.map(({ afterAck }) => afterAck)).toEqual([false, false]);

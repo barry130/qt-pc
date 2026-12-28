@@ -236,7 +236,7 @@
             const song = payload.song || {};
             output = JSON.parse(await runtime.entries.getPlayUrl({
               ...song, platform: payload.source, duration: song.interval, quality: payload.quality,
-              preferred: payload.preferred, purpose: payload.purpose,
+              preferred: payload.preferred, purpose: payload.purpose, refresh: payload.refresh, ceiling: payload.ceiling,
             }));
           } else throw new Error("请求类型无效");
           if (generation !== token) throw new Error("音乐源设置已变化，请重试");

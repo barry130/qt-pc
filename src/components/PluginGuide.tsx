@@ -1,15 +1,12 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import { useListPreferences } from "@/stores/listPreferences";
-import { Database, Settings2 } from "lucide-react";
-import { Button, Modal } from "@/components/ui";
+import { Database, Settings2, PackageOpen, X } from "lucide-react";
+import { Button, IconButton, Modal } from "@/components/ui";
 import { getSourceState } from "@/source-scripts/source-update";
 import { useTauriEvent } from "@/hooks/useTauriEvent";
 import { SOURCE_PLUGINS_CHANGED_EVENT } from "@/services/ipc";
 import { disclaimerVisible, useDisclaimerStore } from "@/stores/disclaimer";
-import { useRef } from "react";
-import { PackageOpen, X } from "lucide-react";
-import { IconButton } from "@/components/ui";
 import { packageContinuation, usePackageContinuation } from "@/stores/packageContinuation";
 import { usePlayerStore } from "@/stores/player";
 import { useAuthStore } from "@/stores/auth";

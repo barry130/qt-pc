@@ -80,7 +80,7 @@ function Permissions({ preview, busy, onClose, onConfirm }: {
   const t = useT();
   const { manifest: meta, sourceUrl, sha256, size } = preview;
   const data = meta.format === "http" ? Object.keys(meta.data ?? {}) :
-    Object.entries(meta.features).filter(([, enabled]) => enabled).map(([name]) => name);
+    Object.entries(meta.features ?? {}).filter(([, enabled]) => enabled).map(([name]) => name);
   return (
     <Modal open title={meta.name + " · " + meta.versionName} description={t("plugin.permission")}
       size="wide" onClose={onClose} dismissible={!busy} footer={<>
@@ -193,7 +193,10 @@ export function PluginCenter(): React.JSX.Element {
   };
   const stage = (source: CatalogEntry | string | null) => void run(async () => {
     const item = await previewPlugin(source);
-    if (!item) return;
+    if (!item) {
+      if (pending) clearPackageContinuation(pending);
+      return;
+    }
     const result = await engineInvoke("validatePluginManifest", { manifest: item.manifest });
     if (!result?.ok) throw new Error(t("plugin.verify"));
     setPreview(item);
@@ -305,7 +308,10 @@ export function PluginCenter(): React.JSX.Element {
             icon={<Plus className="h-4 w-4" />}>{t("plugin.addRepo")}</Button>
         </div>
       </section>
-      {preview && <Permissions preview={preview} busy={busy} onClose={() => setPreview(null)}
+      {preview && <Permissions preview={preview} busy={busy} onClose={() => {
+        setPreview(null);
+        if (pending) clearPackageContinuation(pending);
+      }}
         onConfirm={() => void run(async () => {
           await installPlugin(preview.token);
           setPreview(null);

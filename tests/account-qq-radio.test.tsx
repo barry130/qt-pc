@@ -21,7 +21,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: async (command: string, args: R
   if (command === "get_setting") return boundary.settings.get(String(args.key)) ?? null;
   if (command === "set_setting") { boundary.settings.set(String(args.key), String(args.value)); return; }
   if (command === "clear_play_url_cache" || command === "write_log") return 0;
-  if (command === "source_state") return { activeMetaId: "owned-qq-meta", packs: [{ id: "owned-qq-meta", kind: "meta", versionCode: 1 }] };
+  if (command === "source_state") return { revision: 19, plugins: [{ enabled: true, manifest: { id: "owned-qq-meta", platform: "qq", versionCode: 1 } }] };
   if (command === "begin_play_intent") {
     if (args.expectedRevision !== undefined && (args.expectedRevision !== boundary.queueRevision || (boundary.ticket > 0 && !boundary.committed.has(boundary.ticket)))) return null;
     return ++boundary.ticket;
@@ -55,7 +55,7 @@ vi.mock("@tauri-apps/api/event", () => ({
   emitTo: async (_label: string, event: string, request: Record<string, unknown>) => {
     if (event !== "source-engine-request") throw new Error("Unexpected owned QQ desktop event");
     boundary.requests.push(request);
-    if (request.kind === "status") { publish({ requestId: request.requestId, phase: "ready", pack: null, meta: { id: "owned-qq-meta", code: 1, revision: "19" } }); return; }
+    if (request.kind === "status") { publish({ requestId: request.requestId, phase: "ready", revision: 19, plugins: [{ id: "owned-qq-meta", platform: "qq", code: 1 }] }); return; }
     if (request.kind === "resolve") { publish({ requestId: request.requestId, url: "", line: null, error: "", stalled: false }); return; }
     if (request.kind !== "invoke") throw new Error("Unexpected owned QQ RPC kind");
     let result: Record<string, unknown>;

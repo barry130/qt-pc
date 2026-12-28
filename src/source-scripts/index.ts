@@ -1,5 +1,5 @@
 /** All platform data and playback calls use the same isolated plugin runtime. */
-import type { ResolveOptions } from "@/source-engine/client";
+import type { PlayUrlLine, ResolveOptions } from "@/source-engine/client";
 import * as ipc from "@/services/ipc";
 import type {
   Album,
@@ -52,7 +52,7 @@ function engineError(entry: string): Error {
 }
 
 /**
- * 音源数据接口统一调用：全部经引擎窗口转给音源包入口（__qtEntries）。
+ * 音源数据接口统一调用：全部经引擎窗口转给音源插件入口（__qtEntries）。
  * 引擎不可用 / 入口报错 / 超时 / 返回结构不符 → 抛 engineError 类错误。
  *
  * @param entry bundle 入口名（qt-entries.ts 的 __qtEntries 键）
@@ -76,7 +76,7 @@ async function sourceCall<T>(
     payload = await engineInvoke(entry, args, timeoutMs ?? INVOKE_TIMEOUT_MS);
   } catch (err) {
     // bundle 明确报错（入口不存在 / 入口内部失败）：带出原文，便于定位与提示更新
-    throw new Error(`音源包调用失败：${err instanceof Error ? err.message : String(err)}`, {
+    throw new Error(`音源插件调用失败：${err instanceof Error ? err.message : String(err)}`, {
       cause: err,
     });
   }
@@ -84,16 +84,17 @@ async function sourceCall<T>(
   if (!local && policyToken !== sourcePolicyRevision()) throw new Error("音乐源设置已变化，请重试");
   const picked = pick(payload);
   if (picked === undefined || picked === null) {
-    throw new Error(`音源包返回结构不符（${entry}）`);
+    throw new Error(`音源插件返回结构不符（${entry}）`);
   }
   return picked;
 }
 
 // ---------- scheme 分发 ----------
 
-export async function sourceAvailability(track: Track, quality: string, check = false): Promise<import("./qt-contract/contract").SourceAvailability> {
+export async function sourceAvailability(track: Track, quality: string, check = false, candidate?: Track): Promise<import("./qt-contract/contract").SourceAvailability> {
   return sourceCall("sourceAvailability", {
     platform: track.platform, ...fromAppTrack(track), duration: track.duration, quality, check,
+    ...(candidate ? { preferred: { platform: candidate.platform, targetSong: fromAppTrack(candidate), strict: true } } : {}),
   }, (payload) => typeof payload.state === "string" && typeof payload.expiresAt === "number"
     ? payload as unknown as import("./qt-contract/contract").SourceAvailability : undefined);
 }
@@ -135,6 +136,27 @@ function fromAppTrack(track: Track): MusicInfo {
     isrc: track.isrc,
     durationReliable: track.durationReliable,
   };
+}
+
+export interface RouteOption {
+  platform: string;
+  lineId: string;
+  platformName: string;
+  name: string;
+  quality: string;
+}
+
+export function playbackRouteOptions(track: Track, quality: string): Promise<RouteOption[]> {
+  return sourceCall("routeOptions", { platform: track.platform, quality, purpose: "play" },
+    data => Array.isArray(data.lines) ? data.lines as RouteOption[] : undefined);
+}
+
+export async function searchSwitchCandidates(track: Track, quality: string, page: number, size: number) {
+  const batches = await sourceCall<{ source: Source; list: MusicInfo[] }[]>(
+    "switchCandidates", { platform: track.platform, quality, song: fromAppTrack(track), page, size },
+    data => Array.isArray(data.batches) ? data.batches : undefined,
+  );
+  return batches.map(({ source, list }) => ({ source, tracks: list.map(t => toAppTrack(t, source)) }));
 }
 
 function toAppPlaylist(item: { id: string; platform: Source; name: string; picUrl: string; playCount: string; description?: string | null; tracks?: MusicInfo[]; complete?: boolean }, ): Playlist {
@@ -531,7 +553,7 @@ export async function getAlbumDetail(
 }
 
 /**
- * 搜索类接口的每页条数上限 —— **由音源包声明，宿主不再持有清单**。
+ * 搜索类接口的每页条数上限 —— **由音源插件声明，宿主不再持有清单**。
  *
  * 上游对超限请求的处理方式完全不同，必须按音源取真实上限，「满页 = 还有下一页」
  * 的推断才成立（否则详情页会少一大截或一页不返回）。历史上这张表写死在宿主：
@@ -636,13 +658,7 @@ function notifyMissingPlugin(error: string, track: Track): void {
   }
 }
 
-/**
- * 预解析播放地址（播放动作发起前调用）：
- * 只走音源引擎窗口——数据包/播放包都按本地安装状态装配，就绪才参与，
- * 超时/失败静默。解析结果回填 Rust 引擎的 PlayUrl 缓存，引擎播放时命中
- * 缓存直接使用。包内自带多线路换源与跨源兜底；返回空串 = 本次取链失败
- * （由引擎兜底/报错）。
- */
+/** 获取当前平台的播放地址，成功后按播放用途写入原生缓存。 */
 export async function resolvePlayUrl(
   track: Track,
   quality: Quality,
@@ -659,7 +675,7 @@ export async function resolvePlayUrl(
  * 「网络质量差一点就疯狂不可用」。
  *
  * `referer` 随地址一并回填：宿主（播放 range_reader / 下载 download.rs）拿
- * 这个地址去 CDN 取字节时要带的头，由音源包按源声明下发（B 站部分 CDN 节点
+ * 这个地址去 CDN 取字节时要带的头，由音源插件按源声明下发（B 站部分 CDN 节点
  * 无 Referer 直接 403）。空串 = 不发。
  *
  * `size` / `actualQuality` 是 2026-10-06 加的「取链诚实性」字段：包侧在 Range
@@ -667,11 +683,24 @@ export async function resolvePlayUrl(
  * 知道「请求的是 flac」，于是下载把 320k 的文件命名成 `.flac` —— 虚标。
  * `size = null` / `actualQuality = ""` 表示这次没测出来，调用方按未知处理。
  */
+export interface DetailedPlayUrl {
+  url: string;
+  stalled: boolean;
+  referer: string;
+  size: number | null;
+  actualQuality: string;
+  cacheEpoch?: number;
+  resolvedQuality?: string;
+  line?: PlayUrlLine | null;
+  officialNote?: string;
+  error?: string;
+}
+
 export async function resolvePlayUrlDetailed(
   track: Track,
   quality: Quality,
-  options: ResolveOptions = {},
-): Promise<{ url: string; stalled: boolean; referer: string; size: number | null; actualQuality: string; cacheEpoch?: number }> {
+  { deferCache, ...options }: ResolveOptions & { deferCache?: boolean } = {},
+): Promise<DetailedPlayUrl> {
   // 提前返回的两条路径都直接带字面量返回；落到末尾 return 的路径上，
   // try / catch 两路都会先赋值（resolved.stalled / true），声明处无需初始化。
   let stalled: boolean;
@@ -691,41 +720,31 @@ export async function resolvePlayUrlDetailed(
     if (policyToken !== sourcePolicyRevision()) throw new Error("音乐源设置已变化，请重试");
     if (isSourcePolicyError(resolved.error)) throw new Error(resolved.error);
     if (resolved.url.length > 0) {
-      // 命中线路与地址一起记（管理端「当前播放地址」要显示走的是哪条源）：
-      // 地址被引擎缓存复用，线路必须跟着地址走，不能只看最后一次取链
-      // officialNote = 官方前置线路的尝试结论（非空 = 官方没走成，落了第三方）
-      rememberPlayUrlLine(track, quality, resolved.line, resolved.officialNote);
-      // 回填时连 Referer 一起写进引擎缓存：缓存里的地址后续由播放/下载直接
-      // 取字节，没有头就等于把能播的地址变成 403（见 EngineResolved.referer）
-      await ipc.setResolvedPlayUrl(
-        track,
-        quality,
-        resolved.url,
-        resolved.referer,
-        resolved.size,
-        resolved.actualQuality,
-        cacheEpoch,
-      );
-      return {
-        url: resolved.url,
-        stalled: false,
-        referer: resolved.referer,
-        size: resolved.size,
-        actualQuality: resolved.actualQuality,
-        cacheEpoch,
-      };
+      if (!deferCache && (options.purpose ?? "play") === "play") {
+        await ipc.setResolvedPlayUrl(track, quality, resolved.url, resolved.referer, resolved.size,
+          resolved.actualQuality, cacheEpoch);
+        rememberPlayUrlLine(track, quality, resolved.line, resolved.officialNote);
+      }
+      const { url, referer, size, actualQuality, line, officialNote, resolvedQuality } = resolved;
+      return { url, stalled: false, referer, size, actualQuality, cacheEpoch,
+        ...(deferCache ? { line, officialNote, resolvedQuality } : {}) };
     }
     // 失败死因（逐线路 trace）也记下来：面板显示「上次取链死因」，
     // 否则「取不到地址」在 PC 上完全不可诊断（2026-09-24 kg 不换源即此类）
-    rememberPlayUrlMiss(track, quality, resolved.error);
-    notifyMissingPlugin(resolved.error, track);
+    if ((options.purpose ?? "play") === "play") {
+      rememberPlayUrlMiss(track, quality, resolved.error);
+      notifyMissingPlugin(resolved.error, track);
+    }
     stalled = resolved.stalled;
+    if (options.preferred?.strict) throw new Error(resolved.error || "指定线路当前不可用");
   } catch (e) {
     // 引擎层已尽力（多线路换源 + 跨源兜底）：本次播放失败
-    if (isSourcePolicyError(e)) throw e;
+    if (options.preferred?.strict || isSourcePolicyError(e)) throw e;
     const msg = e instanceof Error ? e.message : String(e);
-    rememberPlayUrlMiss(track, quality, msg);
-    notifyMissingPlugin(msg, track);
+    if ((options.purpose ?? "play") === "play") {
+      rememberPlayUrlMiss(track, quality, msg);
+      notifyMissingPlugin(msg, track);
+    }
     stalled = true;
   }
   return { url: "", stalled, referer: "", size: null, actualQuality: "" };
@@ -769,7 +788,7 @@ export async function getTrackCover(track: Track): Promise<string> {
 /**
  * 歌单分享链接 / 裸 ID 解析（2026-10-06，报告 §4 第 11 项）。
  *
- * 解析的权威实现已下沉到音源包（`qt-sources/src/actions/sheet-import.ts`，
+ * 解析的权威实现已下沉到音源插件（`qt-sources/src/actions/sheet-import.ts`，
  * 入口 `parseSheet`）——此前 PC 的 lib/playlist-link.ts 与安卓
  * services/music-api.ts 各写一份且已漂移（安卓缺 kg 原生 ID、缺显式 id 提取、
  * 缺 .html 还原）。本函数优先调包内入口，拿不到（老包 26 入口、引擎未就绪、
@@ -1616,5 +1635,4 @@ export async function accountPlaylists(source: SourceId): Promise<SourceAccountP
 }
 
 // ---------- MV ----------
-// MV/视频接口已随双音源包架构移除（播放包不再产出 videoUrl，客户端全链路删除）。
 
