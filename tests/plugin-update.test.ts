@@ -117,7 +117,7 @@ describe("MusicFree subscriptions", () => {
     expect(await previewPlugin(item)).toEqual(file);
     expect(invoke).toHaveBeenCalledWith("source_plugin_stage", { url: item.url, sha256: item.sha256 });
     for (const change of [{ format: "lx" }, { versionName: "0.0.1" }]) {
-      invoke.mockResolvedValueOnce({ ...file, manifest: { ...file.manifest, ...change } });
+      invoke.mockResolvedValueOnce({ ...file, manifest: { ...file.manifest, ...change } }).mockResolvedValueOnce(undefined);
       await expect(previewPlugin(item)).rejects.toThrow(/MusicFree/);
       expect(invoke).toHaveBeenLastCalledWith("source_plugin_discard", { token: "p" });
     }
