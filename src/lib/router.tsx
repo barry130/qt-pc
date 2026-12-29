@@ -9,6 +9,7 @@ import {
 } from "@tanstack/react-router";
 import { AppShell } from "@/components/layout/AppShell";
 import { PlaceholderPage } from "@/components/layout/PlaceholderPage";
+import { supportsIsland } from "@/lib/island-support";
 import { lazyPage } from "@/lib/lazyPage";
 import { parseSearchType, type SearchType } from "@/lib/search-params";
 import { LOCAL_PLATFORM } from "@/services/ipc";
@@ -373,7 +374,7 @@ const settingsRoute = createRoute({
     if (params.section === "appearance") {
       throw redirect({ to: "/appearance" });
     }
-    if (params.section === "scrobble") {
+    if (params.section === "scrobble" || (params.section === "island" && !supportsIsland())) {
       throw redirect({ to: "/settings/$section", params: { section: "general" }, replace: true });
     }
   },

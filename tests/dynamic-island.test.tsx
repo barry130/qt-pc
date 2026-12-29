@@ -1,14 +1,14 @@
 // @vitest-environment jsdom
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { DynamicIsland } from "@/components/player/DynamicIsland";
 import { IslandBridge } from "@/components/player/IslandBridge";
-import { IslandSetting } from "@/components/settings/sections/GeneralSection";
+import { IslandPreferences } from "@/components/settings/sections/IslandPreferences";
 import { searchSettings } from "@/lib/settings-search";
 import { useLocaleStore } from "@/lib/i18n";
 import { usePlayerStore } from "@/stores/player";
 import { useBroadcastStore } from "@/stores/broadcast";
-import type { IslandSnapshot } from "@/services/island";
+import { islandDefaults, type IslandOptions, type IslandSnapshot } from "@/services/island";
 import type { Track } from "@/types";
 
 const lookup = vi.hoisted(() => vi.fn());
@@ -31,10 +31,57 @@ const bus = vi.hoisted(() => {
     listeners, send,
     get: vi.fn(async () => true),
     set: vi.fn(async (enabled: boolean) => enabled),
-    resize: vi.fn(async (_expanded: boolean, _lyrics: boolean) => {}),
+    getOptions: vi.fn(async (): Promise<IslandOptions> => islandDefaults),
+    setOptions: vi.fn(async (_options: IslandOptions) => {}),
+    resize: vi.fn(async (_expanded: boolean, _lyrics: boolean, _calendar?: boolean) => {}),
     action: vi.fn(async (name: string) => send("island-control", name)),
     emitTo: vi.fn(async (_label: string, name: string, payload: unknown) => send(name, payload)),
   };
+});
+
+it("保存失败时保留宽度和歌词设置，重试可保存", async () => {
+  render(<IslandPreferences />);
+  const width = await screen.findByRole("slider", { name: "宽度" });
+  fireEvent.change(width, { target: { value: "420" } });
+  fireEvent.click(screen.getByRole("switch", { name: "展开时显示译文" }));
+  bus.setOptions.mockRejectedValueOnce(new Error("保存失败"));
+  fireEvent.click(button("保存"));
+  expect((await screen.findByRole("alert")).textContent).toBe("保存失败");
+  expect(width.getAttribute("aria-valuetext")).toBe("420 px");
+  fireEvent.click(button("保存"));
+  await waitFor(() => expect(button("保存").hasAttribute("disabled")).toBe(true));
+  expect(bus.setOptions.mock.calls).toEqual([
+    [{ ...islandDefaults, width: 420, showTranslation: false }],
+    [{ ...islandDefaults, width: 420, showTranslation: false }],
+  ]);
+});
+
+it.each(["macos", "linux"])("%s 不显示灵动岛导航与搜索，不启动 IPC", platform => {
+  vi.stubEnv("TAURI_ENV_PLATFORM", platform);
+  render(<IslandBridge />);
+  expect(searchSettings("灵动岛").filter(match => match.section === "island")).toEqual([]);
+  expect(searchSettings("").filter(match => match.section === "island")).toEqual([]);
+  expect(bus.listeners.size).toBe(0);
+  expect(bus.get).not.toHaveBeenCalled();
+});
+
+it("收起穿透时只用快捷操作展开，空闲时打开以周日起始的日历", async () => {
+  bus.getOptions.mockResolvedValueOnce({ ...islandDefaults, clickThrough: true, calendarOnIdle: true, sundayFirst: true });
+  render(<DynamicIsland />);
+  const island = screen.getByRole("main");
+  await waitFor(() => expect(island.style.opacity).toBe("0.75"));
+  fireEvent.mouseEnter(island);
+  expect(bus.resize).not.toHaveBeenCalled();
+  act(() => bus.send("island-toggle-panel", null));
+  const calendar = await screen.findByRole("region", { name: "日历" });
+  expect(calendar.querySelector(".island-days b")?.textContent).toBe("日");
+  expect(bus.resize).toHaveBeenCalledWith(true, false, true);
+  fireEvent.click(button("下个月"));
+  fireEvent.click(button("今天"));
+  expect(calendar.querySelector('[aria-current="date"]')).toBeTruthy();
+  fireEvent.keyDown(button("今天"), { key: "Escape" });
+  await screen.findByRole("button", { name: "展开灵动岛" });
+  expect(island.style.opacity).toBe("0.75");
 });
 
 vi.mock("@tauri-apps/api/event", () => ({
@@ -47,7 +94,10 @@ vi.mock("@tauri-apps/api/event", () => ({
     return () => group.delete(listener);
   },
 }));
-vi.mock("@/services/island", () => ({
+vi.mock("@/services/island", async importOriginal => ({
+  ...await importOriginal<typeof import("@/services/island")>(),
+  getIslandOptions: bus.getOptions,
+  setIslandOptions: bus.setOptions,
   getIslandEnabled: bus.get,
   setIslandEnabled: bus.set,
   setIslandExpanded: bus.resize,
@@ -56,12 +106,15 @@ vi.mock("@/services/island", () => ({
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.stubEnv("TAURI_ENV_PLATFORM", "windows");
   lookup.mockResolvedValue({ lrc: "", translation: "" });
   bus.listeners.clear();
   useLocaleStore.getState().setLocale("zh-CN");
   usePlayerStore.setState(usePlayerStore.getInitialState());
   useBroadcastStore.setState(useBroadcastStore.getInitialState());
 });
+
+afterEach(() => vi.unstubAllEnvs());
 
 const button = (name: string) => screen.getByRole("button", { name });
 
@@ -74,9 +127,9 @@ function deferred<T>() {
 it("设置可搜索，托盘和小窗的切换优先于迟到的初始值，操作失败保持原状态", async () => {
   const delayed = deferred<boolean>();
   bus.get.mockReturnValueOnce(delayed.promise);
-  expect(searchSettings("灵动岛")[0]).toMatchObject({ section: "general", focus: "settings.general.island.title" });
-  render(<IslandSetting />);
-  const control = screen.getByRole("switch", { name: "灵动岛" });
+  expect(searchSettings("开启灵动岛")).toContainEqual(expect.objectContaining({ section: "island", focus: "island.enable" }));
+  render(<IslandPreferences />);
+  const control = screen.getByRole("switch", { name: "开启灵动岛" });
   await waitFor(() => expect(bus.get).toHaveBeenCalled());
   await act(async () => {
     bus.send("island-window-changed", true);
@@ -178,6 +231,7 @@ it("关掉时不转发，悬停展开与离开收起不会被迟到的回执反�
   act(() => bus.send("island-playback", summary));
   const island = screen.getByRole("main");
   expect(island.dataset.motion).toBe("off");
+  expect(screen.getByText("独奏 - 音乐家")).toBeTruthy();
   const delayed = deferred<void>();
   bus.resize.mockReturnValueOnce(delayed.promise);
   fireEvent.mouseEnter(island);

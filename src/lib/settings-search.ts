@@ -1,4 +1,5 @@
 import { t, type MessageKey } from "@/lib/i18n";
+import { supportsIsland } from "@/lib/island-support";
 
 interface SettingsSection {
   section: string;
@@ -13,7 +14,6 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
     rows: [
       ["settings.language", "语言 language"],
       ["settings.general.autostart.title", "开机自启 自动启动 autostart"],
-      ["settings.general.island.title", "灵动岛 桌面 顶部 悬浮 播放控制 dynamic island"],
       ["settings.general.cacheLimit.title", "缓存大小 容量 cache limit"],
       ["settings.general.cacheDir.title", "缓存目录 缓存位置 cache folder"],
       ["settings.general.clear.title", "清理缓存 清空缓存 clear cache"],
@@ -28,6 +28,29 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
       ["settings.desktopLyric.lock", "锁定 穿透 lock"],
       ["settings.desktopLyric.font", "字体 font"],
       ["settings.desktopLyric.resetPosition", "重置位置 reset position"],
+    ],
+  },
+  {
+    section: "island", title: "island.title", keywords: "灵动岛 dynamic island 桌面 悬浮 播放控制",
+    rows: [
+      ["island.enable", "开启 开关 启用 enable"],
+      ["island.shape", "外观 顶部 胶囊 触顶 刘海 notch pill capsule"],
+      ["island.width", "长度 宽度 尺寸 width size"],
+      ["island.x", "横向 水平位置 移动 定位 position horizontal"],
+      ["island.y", "纵向 垂直位置 vertical"],
+      ["island.showCover", "封面 专辑 cover"],
+      ["island.showWaveform", "波形 动效 频谱 waveform animation"],
+      ["island.lines", "歌词行数 多行 lyrics lines"],
+      ["island.expandedLines", "展开 歌词行数 expanded"],
+      ["island.fontSize", "歌词 字号 文字大小 font size"],
+      ["island.showTranslation", "歌词 翻译 译文 translation"],
+      ["island.clickThrough", "鼠标穿透 点击穿透 下方 遮挡 click through pass through"],
+      ["island.opacity", "透明度 opacity"],
+      ["island.hoverExpand", "悬停 单击 展开 hover click"],
+      ["island.idleClock", "空闲 日期 时间 时钟 date time clock"],
+      ["island.calendarOnIdle", "日历 月历 calendar"],
+      ["island.sundayFirst", "日历 周日 周一 星期 week sunday"],
+      ["island.hour12", "时间格式 12小时 24小时 hour clock"],
     ],
   },
   {
@@ -96,6 +119,7 @@ export function searchSettings(query: string): SettingsMatch[] {
   };
   const results: SettingsMatch[] = [];
   for (const { section, title, keywords, rows } of SETTINGS_SECTIONS) {
+    if (section === "island" && !supportsIsland()) continue;
     const label = t(title);
     const group = `${t("settings.title")} settings 设置 ${section} ${label}`;
     if (matches(`${group} ${keywords}`)) {

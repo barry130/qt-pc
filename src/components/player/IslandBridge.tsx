@@ -4,6 +4,7 @@ import { useIslandEnabled } from "@/hooks/useIslandEnabled";
 import { useIslandLyric } from "@/hooks/useIslandLyric";
 import { useNowPlayingCover } from "@/hooks/useNowPlayingLocalMedia";
 import { useLocaleStore } from "@/lib/i18n";
+import { supportsIsland } from "@/lib/island-support";
 import { log } from "@/lib/logger";
 import { qtresImageSrc } from "@/lib/lrc";
 import { ISLAND_WINDOW_LABEL } from "@/lib/window-labels";
@@ -13,6 +14,10 @@ import { useBroadcastStore } from "@/stores/broadcast";
 import { usePlayerStore } from "@/stores/player";
 
 export function IslandBridge() {
+  return supportsIsland() ? <WindowsIslandBridge /> : null;
+}
+
+function WindowsIslandBridge() {
   const { enabled } = useIslandEnabled();
   return enabled ? <IslandPublisher /> : null;
 }

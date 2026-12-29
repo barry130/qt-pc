@@ -18,7 +18,6 @@ try {
   const labels = [
     ['source_window.rs', 'SOURCE_ENGINE_LABEL', 'source-window-label.rs'],
     ['lyric_window.rs', 'LYRIC_WINDOW_LABEL', 'lyric-window-label.rs'],
-    ['island_window.rs', 'ISLAND_WINDOW_LABEL', 'island-window-label.rs'],
   ];
   const env = { ...process.env };
   for (const [source, name, target] of labels) {

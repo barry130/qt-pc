@@ -25,6 +25,7 @@ pub mod external_open;
 pub mod file_assoc;
 pub mod file_logger;
 pub mod ipc_guard;
+#[cfg(target_os = "windows")]
 mod island_window;
 /// 库体检（B11）：丢文件 / 零播放 / 超长未分轨三张清单，只读查询 + 忽略清单
 pub mod library_health;
@@ -272,7 +273,9 @@ pub fn run() {
                     // 不退出应用：用户按关闭想的是「退出迷你模式」。
                     api.prevent_close();
                     let _ = crate::mini_window::hide(window.app_handle());
-                } else if window.label() == island_window::ISLAND_WINDOW_LABEL {
+                }
+                #[cfg(target_os = "windows")]
+                if window.label() == ipc_guard::ISLAND_WINDOW_LABEL {
                     api.prevent_close();
                     island_window::request_change(window.app_handle(), Some(false));
                 }
@@ -518,6 +521,7 @@ pub fn run() {
                 });
             }
 
+            #[cfg(target_os = "windows")]
             if let Err(e) = island_window::restore(&handle) {
                 log::warn!("[island] 恢复失败：{e}");
             }
@@ -954,9 +958,17 @@ pub fn run() {
             cmd_test_net_config,
             // 迷你播放器窗口（第二波 §3.21.7.2）
             cmd_toggle_mini_player,
+            #[cfg(target_os = "windows")]
+            island_window::get_island_options,
+            #[cfg(target_os = "windows")]
+            island_window::set_island_options,
+            #[cfg(target_os = "windows")]
             island_window::get_island_enabled,
+            #[cfg(target_os = "windows")]
             island_window::set_island_enabled,
+            #[cfg(target_os = "windows")]
             island_window::set_island_expanded,
+            #[cfg(target_os = "windows")]
             island_window::island_action,
             cmd_get_file_association_state,
             cmd_register_file_associations,

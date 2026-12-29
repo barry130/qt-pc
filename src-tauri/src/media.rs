@@ -21,6 +21,8 @@ pub enum MediaAction {
     DesktopLyric,
     /// 锁定 / 解锁桌面歌词（锁定后不能拖动、工具条隐藏）
     LockLyric,
+    #[cfg(target_os = "windows")]
+    IslandPanel,
 }
 
 impl MediaAction {
@@ -35,6 +37,8 @@ impl MediaAction {
             MediaAction::Mute => "mute",
             MediaAction::DesktopLyric => "desktop_lyric",
             MediaAction::LockLyric => "lock_lyric",
+            #[cfg(target_os = "windows")]
+            MediaAction::IslandPanel => "island_panel",
         }
     }
 
@@ -48,6 +52,8 @@ impl MediaAction {
             "mute" => Some(MediaAction::Mute),
             "desktop_lyric" => Some(MediaAction::DesktopLyric),
             "lock_lyric" => Some(MediaAction::LockLyric),
+            #[cfg(target_os = "windows")]
+            "island_panel" => Some(MediaAction::IslandPanel),
             _ => None,
         }
     }
@@ -94,6 +100,8 @@ pub fn dispatch_media_action(app: &AppHandle, action: MediaAction) {
             // 直接由 Rust 切换窗口（主窗口隐藏/最小化时依然可用，§10.7）
             crate::lyric_window::toggle(app);
         }
+        #[cfg(target_os = "windows")]
+        MediaAction::IslandPanel => crate::island_window::toggle_panel(app),
         MediaAction::LockLyric => {
             // 锁定 = 禁止拖动 + 隐藏工具条；锁定后这是最可靠的解锁入口之一
             // （另外两个是托盘勾选与设置页），所以它必须是全局快捷键。
