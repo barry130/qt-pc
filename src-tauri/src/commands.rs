@@ -56,11 +56,27 @@ const ALLOWED_REQUEST_METHODS: [&str; 7] =
 /// 同时约束已知长度和分块传输的响应。
 const MAX_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
 
+const SOURCE_CERTIFICATE_ERROR: &str = "音源 TLS 证书验证失败";
+const SOURCE_DNS_ERROR: &str = "音源 DNS 域名解析失败";
+
 pub(crate) fn source_request_error(error: reqwest::Error) -> String {
     // 音源 URL 的查询参数可能含登录凭据，错误消息只保留故障类别。
     if error.is_timeout() {
         "音源请求超时，请稍后重试".into()
     } else if error.is_connect() {
+        // reqwest 把证书、解析与 TCP 握手失败都归入 connect。只检查底层错误，
+        // 不把带查询参数的请求或服务端返回的错误文本直接写进日志。
+        let mut cause = std::error::Error::source(&error);
+        while let Some(err) = cause {
+            let message = format!("{err}").to_ascii_lowercase();
+            if message.contains("certificate") || message.contains("unknownissuer") {
+                return SOURCE_CERTIFICATE_ERROR.into();
+            }
+            if message.contains("dns error") || message.contains("failed to lookup address") {
+                return SOURCE_DNS_ERROR.into();
+            }
+            cause = err.source();
+        }
         "音源连接失败，请检查网络或代理设置".into()
     } else if error.is_redirect() {
         "音源重定向地址或跳转次数超出限制".into()
@@ -83,6 +99,18 @@ pub(crate) async fn read_source_body(mut response: reqwest::Response, limit: usi
         body.extend_from_slice(&chunk);
     }
     Ok(body)
+}
+
+/// 部分 CDN 忽略 Range，直接回 200 和整首音频。预检只消费请求的头部，
+/// 保留响应原始 Content-Length 用于音质判定，播放时仍走正常的音频流。
+async fn read_probe_head(mut response: reqwest::Response) -> Result<Vec<u8>, String> {
+    const HEAD: usize = 64;
+    let mut head = Vec::with_capacity(HEAD);
+    while head.len() < HEAD {
+        let Some(chunk) = response.chunk().await.map_err(source_request_error)? else { break };
+        head.extend_from_slice(&chunk[..chunk.len().min(HEAD - head.len())]);
+    }
+    Ok(head)
 }
 
 /// 内置 HTTP 客户端：桌面浏览器 UA 兜底（各平台特殊头由脚本按需覆盖）。
@@ -168,7 +196,48 @@ pub(crate) async fn source_builtin_request(
     url: &str,
     options: Option<&SourceRequestOptions>,
 ) -> Result<SourceResponse, String> {
-    source_builtin_request_with_transport(url, options, &LiveSourceBuiltinTransport).await
+    if !url.contains("music.163.com/") && !url.contains("music.126.net/") {
+        return source_builtin_request_with_transport(url, options, &LiveSourceBuiltinTransport).await;
+    }
+    let started = std::time::Instant::now();
+    let result = source_builtin_request_with_transport(url, options, &LiveSourceBuiltinTransport).await;
+    if let Ok(target) = reqwest::Url::parse(url) {
+        let host = target.host_str().unwrap_or_default();
+        let stage = if host == "music.163.com" && target.path() == "/weapi/song/enhance/player/url/v1" {
+            Some("取链")
+        } else if host.ends_with(".music.126.net") && is_audio_probe(options) {
+            Some("音频预检")
+        } else {
+            None
+        };
+        if let Some(stage) = stage {
+            let ms = started.elapsed().as_millis();
+            match &result {
+                Ok(res) => {
+                    let code = res.body.get("code").and_then(serde_json::Value::as_i64);
+                    let item = res.body.pointer("/data/0/code").and_then(serde_json::Value::as_i64);
+                    log::debug!("[wyy] {stage} {ms}ms HTTP {} code={code:?} item={item:?}", res.status_code);
+                }
+                Err(reason) => {
+                    let kind = match reason.as_str() {
+                        SOURCE_CERTIFICATE_ERROR => "TLS 证书验证失败",
+                        SOURCE_DNS_ERROR => "DNS 解析失败",
+                        s if s.starts_with("音源连接失败") => "连接失败",
+                        s if s.starts_with("音源请求超时") => "超时",
+                        _ => "请求或读取失败",
+                    };
+                    log::warn!("[wyy] {stage} {ms}ms {kind}");
+                }
+            }
+        }
+    }
+    result
+}
+
+fn is_audio_probe(options: Option<&SourceRequestOptions>) -> bool {
+    options.and_then(|o| o.headers.as_ref()).is_some_and(|headers| {
+        headers.iter().any(|(key, value)| key.eq_ignore_ascii_case("range") && value == "bytes=0-63")
+    })
 }
 
 pub async fn source_builtin_request_with_transport(
@@ -238,7 +307,11 @@ pub async fn source_builtin_request_with_transport(
     // 这里不能直接调用 `res.text()`：Range 预检的 FLAC STREAMINFO 位深字段位于
     // 二进制字节中，先按 UTF-8 解码会把高位字节替换/展开，包侧再也无法按字节偏移
     // 读取。先保留原始响应字节做一次可靠嗅探，再按原有文本契约交给脚本。
-    let raw = read_source_body(res, MAX_RESPONSE_BYTES).await?;
+    let raw = if status == 200 && method == "GET" && is_audio_probe(options) {
+        read_probe_head(res).await?
+    } else {
+        read_source_body(res, MAX_RESPONSE_BYTES).await?
+    };
     if let Some(bits) = flac_bits_of(&raw) {
         headers.insert("x-qt-flac-bits".to_string(), bits.to_string());
     }
@@ -7554,6 +7627,16 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn audio_probe_stops_after_requested_prefix_even_when_range_is_ignored() {
+        for size in [0, 12, 64, 128 * 1024] {
+            let bytes = vec![0x5a_u8; size];
+            let response = tauri::http::Response::new(bytes);
+            let head = super::read_probe_head(response.into()).await.unwrap();
+            assert_eq!(head, vec![0x5a_u8; size.min(64)]);
+        }
     }
 
     #[tokio::test]

@@ -11,8 +11,9 @@ use crate::{AppState, MAIN_WINDOW_LABEL, tray};
 
 pub const ISLAND_WINDOW_LABEL: &str = "island";
 const ENABLED_KEY: &str = "island.enabled";
-const COMPACT: (f64, f64) = (284.0, 44.0);
-const EXPANDED: (f64, f64) = (348.0, 136.0);
+const COMPACT: (f64, f64) = (330.0, 48.0);
+const EXPANDED: (f64, f64) = (380.0, 152.0);
+const WITH_LYRICS: (f64, f64) = (380.0, 248.0);
 
 // 窗口操作可能同步等待系统消息循环。只在异步命令和后台任务里取锁。
 static WINDOW_OPS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -21,30 +22,32 @@ fn bounds(
     origin: PhysicalPosition<i32>,
     work: PhysicalSize<u32>,
     scale: f64,
-    expanded: bool,
+    dimensions: (f64, f64),
 ) -> (PhysicalPosition<i32>, PhysicalSize<u32>) {
-    let (width, height) = if expanded { EXPANDED } else { COMPACT };
+    let (width, height) = dimensions;
     let size = PhysicalSize::new(
         work.width.min((width * scale).round() as u32),
         work.height.min((height * scale).round() as u32),
     );
     let top = (10.0 * scale).round() as u32;
     let position = PhysicalPosition::new(
-        origin.x + ((work.width - size.width) / 2) as i32,
+        // 150% 缩放下收起宽度为 495 个物理像素。分别取两个中心，
+        // 避免先对差值取整导致展开时中心向右跳一个像素。
+        origin.x + (work.width / 2 - size.width / 2) as i32,
         origin.y + top.min(work.height - size.height) as i32,
     );
     (position, size)
 }
 
-fn layout(window: &WebviewWindow, expanded: bool) -> tauri::Result<()> {
+fn layout(window: &WebviewWindow, dimensions: (f64, f64)) -> tauri::Result<()> {
     // 工作区排除了顶部任务栏 / 菜单栏，坐标可为负，避免混用逻辑像素和物理像素。
     if let Some(monitor) = window.primary_monitor()? {
         let area = monitor.work_area();
-        let (position, size) = bounds(area.position, area.size, monitor.scale_factor(), expanded);
+        let (position, size) = bounds(area.position, area.size, monitor.scale_factor(), dimensions);
         window.set_size(size)?;
         window.set_position(position)?;
     } else {
-        let (width, height) = if expanded { EXPANDED } else { COMPACT };
+        let (width, height) = dimensions;
         window.set_size(tauri::LogicalSize::new(width, height))?;
         window.center()?;
     }
@@ -72,7 +75,7 @@ fn create(app: &AppHandle) -> Result<(), String> {
     .additional_browser_args(crate::webview_mem::BROWSER_ARGS)
     .build()
     .map_err(|e| format!("创建灵动岛失败：{e}"))?;
-    if let Err(e) = layout(&window, false).and_then(|()| window.show()) {
+    if let Err(e) = layout(&window, COMPACT).and_then(|()| window.show()) {
         let _ = window.destroy();
         return Err(format!("显示灵动岛失败：{e}"));
     }
@@ -147,12 +150,17 @@ pub fn request_change(app: &AppHandle, enabled: Option<bool>) {
 }
 
 #[tauri::command]
-pub async fn set_island_expanded(window: WebviewWindow, expanded: bool) -> Result<(), String> {
+pub async fn set_island_expanded(window: WebviewWindow, expanded: bool, lyrics: bool) -> Result<(), String> {
     if window.label() != ISLAND_WINDOW_LABEL {
         return Err("仅灵动岛可调整自身大小".into());
     }
     let _guard = WINDOW_OPS.lock().await;
-    layout(&window, expanded).map_err(|e| e.to_string())
+    let dimensions = match (expanded, lyrics) {
+        (false, _) => COMPACT,
+        (true, false) => EXPANDED,
+        (true, true) => WITH_LYRICS,
+    };
+    layout(&window, dimensions).map_err(|e| e.to_string())
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -197,13 +205,13 @@ mod tests {
     fn expanding_keeps_center_and_respects_scaled_work_area() {
         let origin = PhysicalPosition::new(-1920, 36);
         let work = PhysicalSize::new(1920, 1044);
-        for expanded in [false, true] {
-            let (pos, size) = bounds(origin, work, 1.5, expanded);
+        for (dimensions, height) in [(COMPACT, 72), (EXPANDED, 228), (WITH_LYRICS, 372)] {
+            let (pos, size) = bounds(origin, work, 1.5, dimensions);
             assert_eq!(pos.x + size.width as i32 / 2, -960);
             assert_eq!(pos.y, 51);
-            assert_eq!(size.height, if expanded { 204 } else { 66 });
+            assert_eq!(size.height, height);
         }
         let tiny = PhysicalSize::new(320, 120);
-        assert_eq!(bounds(origin, tiny, 1.0, true), (origin, tiny));
+        assert_eq!(bounds(origin, tiny, 1.0, WITH_LYRICS), (origin, tiny));
     }
 }
