@@ -134,6 +134,14 @@ jobs:
             foreach ($popup in $popups){
               $choice=Control $popup '^灵动岛$'
               if($choice){ Press $choice; return $true }
+              if ($popup.Current.ClassName -eq '#32768') {
+                $box=$popup.Current.BoundingRectangle
+                if ($box.Height -lt 120) {throw "Unexpected popup $box"}
+                Report "Tauri tray menu $box, selecting the penultimate item"
+                [System.Windows.Forms.SendKeys]::SendWait('{END}{UP}{ENTER}')
+                Start-Sleep -Milliseconds 750
+                return $true
+              }
             }
             $wnds=Top | ForEach-Object {"$($_.Current.Name) class=$($_.Current.ClassName) type=$($_.Current.ControlType.ProgrammaticName)"}
             Report "Process windows $($wnds -join ', ')"
