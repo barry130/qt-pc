@@ -32,7 +32,8 @@ if (query.has("plugins")) {
   qq.manifest.versionCode = 2;
   wyy.versionName = "2026.12.28.1";
   const locked = installed("sample");
-  locked.manifest = { ...locked.manifest, name: "用户导入的 MusicFree 插件", format: "musicfree",
+  locked.manifest = { id: "musicfree.sample", platform: "musicfree_sample", apiVersion: 2, systems: [1103],
+    name: "用户导入的 MusicFree 插件", versionName: "1.0.0", versionCode: 1, format: "musicfree",
     permissions: ["network"], author: "Test", features: {}, lines: [] };
   locked.locked = true;
   locked.encrypted = true;
