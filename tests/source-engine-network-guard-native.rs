@@ -59,7 +59,6 @@ pub mod source_window {
 pub mod lyric_window {
     include!(env!("LYRIC_WINDOW_LABEL_FILE"));
 }
-}
 
 #[path = "../src-tauri/src/ipc_guard.rs"]
 mod ipc_guard;

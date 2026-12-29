@@ -21,6 +21,13 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: npm install --prefix "$RUNNER_TEMP/island" playwright-core@latest --ignore-scripts
+      - name: Prepare CJK fonts for a Chinese desktop
+        run: |
+          if [ -z "$(fc-list :lang=zh | head -1)" ]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends fonts-noto-cjk
+          fi
+          fc-match 'sans:lang=zh'
       - name: Exercise island in Chrome
         run: |
           cat > "$RUNNER_TEMP/island/test.mjs" <<'SCRIPT'
@@ -92,6 +99,9 @@ jobs:
             await page.goto(url + '/widgets-preview.html');
             await dialog.waitFor();
             await checkFilters('light');
+            await page.setViewportSize({ width: 940, height: 596 });
+            await checkFilters('desktop');
+            await page.setViewportSize({ width: 1100, height: 820 });
             await purpose.click();
             await page.getByRole('listbox', { name: '所有用途' }).waitFor();
             await page.keyboard.press('Escape');
@@ -113,6 +123,7 @@ jobs:
             assert(await button('保存').evaluate(n => n.getBoundingClientRect().bottom <= innerHeight));
             await button('添加 HTTP 线路').click();
             await dialog.getByText('添加 HTTP 线路', { exact: true }).waitFor();
+            await page.waitForTimeout(250);
             await page.screenshot({ path: 'plugin-http.png' });
             await button('取消').last().click();
             await tab('跨平台换源').click();
@@ -178,6 +189,8 @@ jobs:
               for (const r of nodes) assert(r.top >= 0 && r.bottom <= r.height + 1 && r.left >= 0 && r.right <= r.width + 1, JSON.stringify(r));
             }
             await checkBounds('.island-summary,.island-lyrics,.island-progress,.island-actions button');
+            await page.evaluate(() => window.emit('island-lyric', { ...window.playback.lyric, current: '当前播放的歌词' }));
+            await page.getByText('当前播放的歌词').waitFor();
             await page.screenshot({ path: 'island-lyrics.png' });
             await page.getByRole('button', { name: '日历', exact: true }).click();
             await page.setViewportSize({ width: 420, height: 352 });
@@ -216,9 +229,29 @@ jobs:
           pnpm exec vite --configLoader native --host localhost --port 1420 > vite.log 2>&1 &
           for i in {1..30}; do curl -sf http://localhost:1420/widgets-preview.html && break || sleep 1; done
           node "$RUNNER_TEMP/island/test.mjs" || { cat vite.log; exit 1; }
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
           name: plugin-and-island-layout
           path: "*.png"
           retention-days: 3
+
+  previews:
+    needs: frontend
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: plugin-and-island-layout
+          path: preview
+      - name: Attach synthetic browser screenshots to this QA branch
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -- preview/plugin-{light,dark,narrow,desktop,http,fallback,data}.png preview/island-{settings,compact,lyrics,paused,calendar}.png
+          git commit -m 'test: capture synthetic plugin and island layout previews for review'
+          git push origin HEAD:refs/heads/ci/verify-island-widgets-20261229
