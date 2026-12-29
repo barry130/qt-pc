@@ -17,6 +17,9 @@ const ID_NEXT: &str = "tray-next";
 const ID_DESKTOP_LYRIC: &str = "tray-desktop-lyric";
 const ID_LOCK_LYRIC: &str = "tray-lock-lyric";
 const ID_MINI: &str = "tray-mini";
+#[cfg(target_os = "windows")]
+const ID_ISLAND_PANEL: &str = "tray-island-panel";
+#[cfg(target_os = "windows")]
 const ID_ISLAND: &str = "tray-island";
 const ID_SHOW_MAIN: &str = "tray-show-main";
 const ID_QUIT: &str = "tray-quit";
@@ -29,13 +32,13 @@ struct LockLyricItem(CheckMenuItem<Wry>);
 /// 「迷你模式」也是勾选项：迷你窗可能从播放条按钮、快捷键或托盘自己切换，
 /// 勾选态必须在弹出菜单前按真实窗口状态刷新（2026-10-31 用户反馈缺 ✔）。
 struct MiniItem(CheckMenuItem<Wry>);
-struct IslandItem(CheckMenuItem<Wry>);
+#[cfg(target_os = "windows")]
+struct IslandItem(CheckMenuItem<Wry>, MenuItem<Wry>);
 
 /// 构建托盘菜单（§14.1 的固定结构 + §10.7 锁定/解锁歌词）。
 /// 菜单与勾选框一起返回，存入 app state 以便从窗口同步。
 type TrayMenuParts = (
     Menu<Wry>,
-    CheckMenuItem<Wry>,
     CheckMenuItem<Wry>,
     CheckMenuItem<Wry>,
     CheckMenuItem<Wry>,
@@ -64,8 +67,13 @@ fn build_menu(app: &AppHandle) -> tauri::Result<TrayMenuParts> {
         lyric_window::get_state(app).locked,
         None::<&str>,
     )?;
+    #[cfg(target_os = "windows")]
     let island = CheckMenuItem::with_id(
         app, ID_ISLAND, "灵动岛", true, crate::island_window::is_active(app), None::<&str>,
+    )?;
+    #[cfg(target_os = "windows")]
+    let panel = MenuItem::with_id(
+        app, ID_ISLAND_PANEL, "展开 / 收起灵动岛", crate::island_window::is_active(app), None::<&str>,
     )?;
     let show_main = MenuItem::with_id(app, ID_SHOW_MAIN, "显示主窗口", true, None::<&str>)?;
     // 迷你模式（§3.21.7.2）：托盘是主窗收起时唯一的总入口，这里必须留着——
@@ -82,7 +90,7 @@ fn build_menu(app: &AppHandle) -> tauri::Result<TrayMenuParts> {
     )?;
     let quit = MenuItem::with_id(app, ID_QUIT, "退出", true, None::<&str>)?;
     // MenuItem 与 CheckMenuItem 是不同类型，统一成 trait object 才能放进同一个菜单
-    let items: [&dyn IsMenuItem<Wry>; 9] = [
+    let items: &[&dyn IsMenuItem<Wry>] = &[
         &play_pause,
         &previous,
         &next,
@@ -90,11 +98,16 @@ fn build_menu(app: &AppHandle) -> tauri::Result<TrayMenuParts> {
         &lock_lyric,
         &show_main,
         &mini,
+        #[cfg(target_os = "windows")]
         &island,
+        #[cfg(target_os = "windows")]
+        &panel,
         &quit,
     ];
-    let menu = Menu::with_items(app, &items)?;
-    Ok((menu, desktop_lyric, lock_lyric, mini, island))
+    let menu = Menu::with_items(app, items)?;
+    #[cfg(target_os = "windows")]
+    app.manage(IslandItem(island, panel));
+    Ok((menu, desktop_lyric, lock_lyric, mini))
 }
 
 /// 按真实状态刷新「显示桌面歌词」的勾选
@@ -130,11 +143,13 @@ pub fn sync_mini_checked(app: &AppHandle) {
     }
 }
 
+#[cfg(target_os = "windows")]
 pub fn sync_island_checked(app: &AppHandle, enabled: bool) {
-    if let Some(item) = app.try_state::<IslandItem>()
-        && let Err(e) = item.0.set_checked(enabled)
-    {
-        log::warn!("[tray] 刷新灵动岛勾选失败: {e}");
+    if let Some(item) = app.try_state::<IslandItem>() {
+        let _ = item.1.set_enabled(enabled);
+        if let Err(e) = item.0.set_checked(enabled) {
+            log::warn!("[tray] 刷新灵动岛勾选失败: {e}");
+        }
     }
 }
 
@@ -166,7 +181,7 @@ pub fn show_main_window(app: &AppHandle) {
 /// 关闭语义从「收进托盘」改成「直接退出」——没有托盘时藏窗口等于杀不掉。
 /// Windows/macOS 下托盘始终可用，实际走不到 false 分支。
 pub fn create_tray(app: &AppHandle) -> bool {
-    let (menu, desktop_lyric, lock_lyric, mini, island) = match build_menu(app) {
+    let (menu, desktop_lyric, lock_lyric, mini) = match build_menu(app) {
         Ok(v) => v,
         Err(e) => {
             log::error!("[tray] 菜单构建失败: {e}");
@@ -177,7 +192,6 @@ pub fn create_tray(app: &AppHandle) -> bool {
     app.manage(DesktopLyricItem(desktop_lyric));
     app.manage(LockLyricItem(lock_lyric));
     app.manage(MiniItem(mini));
-    app.manage(IslandItem(island));
 
     let builder = TrayIconBuilder::with_id("quietmusic-tray")
         .tooltip("轻听")
@@ -201,6 +215,7 @@ pub fn create_tray(app: &AppHandle) -> bool {
                     sync_lyric_checked(tray.app_handle());
                     sync_lock_checked(tray.app_handle());
                     sync_mini_checked(tray.app_handle());
+                    #[cfg(target_os = "windows")]
                     sync_island_checked(tray.app_handle(), crate::island_window::is_active(tray.app_handle()));
                 }
                 _ => {}
@@ -233,6 +248,9 @@ pub fn create_tray(app: &AppHandle) -> bool {
                 }
                 sync_mini_checked(app);
             }
+            #[cfg(target_os = "windows")]
+            ID_ISLAND_PANEL => crate::island_window::toggle_panel(app),
+            #[cfg(target_os = "windows")]
             ID_ISLAND => crate::island_window::request_change(app, None),
             ID_QUIT => {
                 log::info!("[tray] 退出");

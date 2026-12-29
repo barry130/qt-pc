@@ -5,12 +5,12 @@
 use tauri::ipc::Invoke;
 use tauri::Runtime;
 
-use crate::island_window::ISLAND_WINDOW_LABEL;
 use crate::lyric_window::LYRIC_WINDOW_LABEL;
 use crate::source_window::SOURCE_ENGINE_LABEL;
 
 /// 受限窗口只执行已验签的官方代码，第三方脚本只交给 QuickJS。
 pub(crate) const RESTRICTED_WINDOW: &str = SOURCE_ENGINE_LABEL;
+pub(crate) const ISLAND_WINDOW_LABEL: &str = "island";
 
 /// 受限窗口允许调用的应用命令 —— 即引擎页 `source_engine_page.html` 实际用到的全集。
 ///
@@ -78,7 +78,7 @@ pub(crate) fn is_allowed(label: &str, command: &str) -> bool {
         ISLAND_WINDOW_LABEL => matches!(
             command,
             "write_log" | "set_webview_memory_low" | "island_action"
-                | "set_island_expanded" | "set_island_enabled"
+                | "set_island_expanded" | "set_island_enabled" | "get_island_options"
         ),
         _ => true,
     }
@@ -224,9 +224,10 @@ mod tests {
     #[test]
     fn island_only_controls_its_window_and_transport() {
         for cmd in ["write_log", "set_webview_memory_low", "island_action",
-                    "set_island_expanded", "set_island_enabled"] {
+                    "set_island_expanded", "set_island_enabled", "get_island_options"] {
             assert!(is_allowed("island", cmd));
         }
+        assert!(!is_allowed("island", "set_island_options"));
         assert!(!is_allowed(RESTRICTED_WINDOW, "island_action"));
         for cmd in ["get_setting", "source_plugin_file", "builtin_request", "get_queue",
                     "run_update_installer", "delete_local_tracks"] {

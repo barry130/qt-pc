@@ -44,6 +44,9 @@ pub fn default_shortcuts() -> Vec<(MediaAction, &'static str)> {
         (MediaAction::DesktopLyric, "Ctrl+Alt+L"),
         // 锁定后不能拖动、工具条也隐藏，必须有键盘入口才能解锁（§10.7）
         (MediaAction::LockLyric, "Ctrl+Alt+K"),
+        // 仅在用户主动启用时注册，避免升级后占用额外的全局组合键。
+        #[cfg(target_os = "windows")]
+        (MediaAction::IslandPanel, "Ctrl+Alt+I"),
     ]
 }
 
@@ -67,11 +70,14 @@ pub struct ShortcutEntry {
 }
 
 /// 从 settings 表读自定义快捷键，与默认表合并。
-/// 数据库不可用 / 解析失败时退回默认值（全部启用）。
+/// 数据库不可用 / 解析失败时退回默认值。
 pub fn load_shortcuts(db: Option<&Database>) -> Keymap {
     let mut result: Keymap = default_shortcuts()
         .into_iter()
-        .map(|(a, s)| (a, s.to_string(), true))
+        .map(|(action, accelerator)| {
+            let enabled = action.id() != "island_panel";
+            (action, accelerator.to_owned(), enabled)
+        })
         .collect();
     let Some(db) = db else {
         return result;
@@ -165,8 +171,8 @@ mod tests {
         let defaults = default_shortcuts();
         assert_eq!(
             defaults.len(),
-            8,
-            "§14.2 默认表 8 项（搜索 Ctrl+F 不注册全局）"
+            if cfg!(target_os = "windows") { 9 } else { 8 },
+            "搜索 Ctrl+F 不注册全局"
         );
         for (_, accel) in &defaults {
             assert!(!accel.contains('F'), "不得注册 Ctrl+F: {accel}");
@@ -209,7 +215,9 @@ mod tests {
         assert_eq!(get("desktop_lyric"), ("Ctrl+Alt+L".into(), false));
         // 禁用 + 未覆盖 key
         assert_eq!(get("mute"), ("Ctrl+Alt+M".into(), false));
-        // 未提及的动作保持默认启用
+        #[cfg(target_os = "windows")]
+        assert_eq!(get("island_panel"), ("Ctrl+Alt+I".into(), false));
+        // 原有动作保持默认启用
         assert_eq!(get("next"), ("Ctrl+Alt+Right".into(), true));
     }
 

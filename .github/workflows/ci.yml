@@ -13,7 +13,7 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: windows-x64
-          run-id: 52482809918
+          run-id: 52545105307
           github-token: ${{ github.token }}
           path: package
       - name: Extract x64 app and prepare Microsoft WebView2
@@ -54,6 +54,7 @@ jobs:
             [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr w, int index);
             [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr w);
             [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr w);
+            [DllImport("user32.dll")] public static extern void keybd_event(byte key, byte scan, int flags, UIntPtr extra);
           }
           '@
           $env:QUIETMUSIC_PORTABLE='1'
@@ -107,6 +108,24 @@ jobs:
             }
             Start-Sleep -Milliseconds 540
           }
+          function Navigate-Island {
+            Press (Await-UI {Control $main '^(灵动岛|Dynamic Island)$'} 'island settings tab')
+          }
+          function Click-At([int]$x,[int]$y) {
+            [void][WinUI]::SetCursorPos($x,$y)
+            Start-Sleep -Milliseconds 140
+            [WinUI]::mouse_event(2,0,0,0,0)
+            [WinUI]::mouse_event(4,0,0,0,0)
+            for ($i=0;$i -lt 10;$i++) {
+              [Windows.Forms.Application]::DoEvents()
+              Start-Sleep -Milliseconds 45
+            }
+          }
+          function Panel-Shortcut {
+            foreach($key in @(0x11,0x12,0x49)){ [WinUI]::keybd_event($key,0,0,[UIntPtr]::Zero) }
+            Start-Sleep -Milliseconds 70
+            foreach($key in @(0x49,0x12,0x11)){ [WinUI]::keybd_event($key,0,2,[UIntPtr]::Zero) }
+          }
           function TrayIcon {
             $targets=$root.FindAll([Windows.Automation.TreeScope]::Children,$any) | Where-Object { $_.Current.ClassName -match 'Shell_TrayWnd|NotifyIconOverflowWindow|TopLevelWindowForOverflowXamlIsland' }
             foreach($target in $targets) {
@@ -153,7 +172,7 @@ jobs:
             $onTop=([WinUI]::GetWindowLong($h,-20) -band 8) -ne 0
             Report "$label $r topmost=$onTop scale=$scale work=$screen"
             if (!$onTop -or [Math]::Abs($r.Width-$wantWidth*$scale) -gt 2 -or [Math]::Abs($r.Height-$wantHeight*$scale) -gt 2) { throw "Incorrect $label size or z-order" }
-            if ([Math]::Abs($r.X+$r.Width/2-$screen.Left-$screen.Width/2) -gt 2 -or [Math]::Abs($r.Y-$screen.Top-10*$scale) -gt 2) { throw "Wrong position $label" }
+            if ([Math]::Abs($r.X+$r.Width/2-$screen.Left-$screen.Width/2) -gt 2 -or [Math]::Abs($r.Y-$screen.Top-[Math]::Round(($screen.Height-$r.Height)/100.0)) -gt 2) { throw "Wrong position $label" }
             $bmp=[Drawing.Bitmap]::new([int]$r.Width,[int]$r.Height)
             $g=[Drawing.Graphics]::FromImage($bmp)
             $g.CopyFromScreen([int]$r.Left,[int]$r.Top,0,0,$bmp.Size)
@@ -171,12 +190,12 @@ jobs:
             Start-Sleep -Milliseconds 750
             $settings=Await-UI {Control $main '^(设置|Settings)$'} 'Settings'
             Press $settings
-            $switch=Await-UI {Control $main '^(灵动岛|Dynamic Island)$'} 'general switch'
-            Press $switch
+            Navigate-Island
+            Press (Await-UI {Control $main '^(开启灵动岛|Enable Dynamic Island)$'} 'island switch')
             $island=Await-UI {Island} 'island'
-            Press (Await-UI {Control $main '^(灵动岛|Dynamic Island)$'} 'turn off in settings')
+            Press (Await-UI {Control $main '^(开启灵动岛|Enable Dynamic Island)$'} 'turn off in settings')
             [void](Await-UI {!(Island)} 'settings close')
-            Press (Await-UI {Control $main '^(灵动岛|Dynamic Island)$'} 'turn on again')
+            Press (Await-UI {Control $main '^(开启灵动岛|Enable Dynamic Island)$'} 'turn on again')
             $island=Await-UI {Island} 'recreated island'
             Report 'Settings switch: off -> on -> off -> on'
             [void](Await-UI {Control $island '^展开灵动岛|^Expand Dynamic Island'} 'compact title')
@@ -200,18 +219,63 @@ jobs:
             [void][WinUI]::SetCursorPos(7,400)
             [void](Await-UI {Control $island '^展开灵动岛|^Expand Dynamic Island'} 'shrink')
             Check-Size $island 330 48 'collapsed'
+            $pass=Await-UI {Control $main '^(收起时鼠标穿透|Pass clicks through when collapsed)$'} 'click through switch'
+            Press $pass
+            Press (Await-UI {Control $main '^(保存|Save)$'} 'apply island options')
+            $r=$island.Current.BoundingRectangle
+            $form=[Windows.Forms.Form]::new()
+            try {
+              $form.StartPosition=[Windows.Forms.FormStartPosition]::Manual
+              $form.FormBorderStyle=[Windows.Forms.FormBorderStyle]::None
+              $form.SetBounds([int]$r.Left,[int]$r.Top,380,210)
+              $behind=[Windows.Forms.Button]::new()
+              $behind.Text='Click target behind island'
+              $behind.Dock=[Windows.Forms.DockStyle]::Fill
+              $script:clickCount=0
+              $behind.add_Click({ $script:clickCount++ })
+              $form.Controls.Add($behind)
+              $form.Show()
+              [Windows.Forms.Application]::DoEvents()
+              Click-At ($r.Left+$r.Width/2) ($r.Top+$r.Height/2)
+              if ($script:clickCount -ne 1) {throw 'Underlying window did not receive the click'}
+              if (!(Control $island '^展开灵动岛|^Expand Dynamic Island')) {throw 'Pass-through compact island intercepted the click'}
+              Report 'A real mouse click reached the WinForms button behind the compact island'
+            } finally { $form.Dispose() }
+            Press (Await-UI {Control $main '^(快捷键|Shortcuts)$'} 'shortcut settings')
+            $shortcut=Await-UI {Control $main '^(展开 / 收起灵动岛 快捷键|Expand / collapse Dynamic Island shortcut)$'} 'island shortcut row'
+            $walker=[Windows.Automation.TreeWalker]::RawViewWalker
+            $parent=$shortcut
+            $switchInRow=$null
+            for ($i=0; $i -lt 5 -and !$switchInRow; $i++) {
+              $parent=$walker.GetParent($parent)
+              if (!$parent) {break}
+              $switchInRow=Items $parent | Where-Object { $_.Current.ControlType.ProgrammaticName -match 'Button|CheckBox' -and -not $_.Current.Name -and $_.Current.IsEnabled } | Select-Object -First 1
+            }
+            if (!$switchInRow) { throw 'Could not identify island shortcut switch' }
+            Press $switchInRow
+            Press (Await-UI {Control $main '^(保存并生效|Save and apply)$'} 'save shortcut')
+            Panel-Shortcut
+            [void](Await-UI {Control $island '^关闭灵动岛|^Turn off Dynamic Island'} 'hotkey expands click-through island')
+            Check-Size $island 380 152 'expanded-from-pass-through'
+            $calendar=Await-UI {Control $island '^(日历|Calendar)$'} 'open calendar'
+            Press $calendar
+            Check-Size $island 380 352 'calendar'
+            Panel-Shortcut
+            [void](Await-UI {Control $island '^展开灵动岛|^Expand Dynamic Island'} 'hotkey collapses island again')
+            Report 'Global shortcut restored interaction, calendar opened, shortcut collapsed again'
             Close-App
             Boot
             $island=Await-UI {Island} 'restart with preference'
-            $expand=Await-UI {Control $island '^展开灵动岛|^Expand Dynamic Island'} 'restored summary'
-            Press $expand
+            [void](Await-UI {Control $island '^展开灵动岛|^Expand Dynamic Island'} 'restored summary')
+            Panel-Shortcut
             $close=Await-UI {Control $island '^关闭灵动岛|^Turn off Dynamic Island'} 'click expand'
             Press $close
             [void](Await-UI {!(Island)} 'island close')
             Report 'Restart restored the window, clicking close destroyed it'
             $nav=Await-UI {Control $main '^(设置|Settings)$'} 'second settings visit'
             Press $nav
-            $setting=Await-UI {Control $main '^(灵动岛|Dynamic Island)$'} 'preference after closing'
+            Navigate-Island
+            $setting=Await-UI {Control $main '^(开启灵动岛|Enable Dynamic Island)$'} 'preference after closing'
             $p=$null
             if($setting.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern,[ref]$p)){
               if ($p.Current.ToggleState.ToString() -ne 'Off') {throw 'Settings state stale after closing'}
