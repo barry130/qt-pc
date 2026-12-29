@@ -13,6 +13,7 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
     rows: [
       ["settings.language", "语言 language"],
       ["settings.general.autostart.title", "开机自启 自动启动 autostart"],
+      ["settings.general.island.title", "灵动岛 桌面 顶部 悬浮 播放控制 dynamic island"],
       ["settings.general.cacheLimit.title", "缓存大小 容量 cache limit"],
       ["settings.general.cacheDir.title", "缓存目录 缓存位置 cache folder"],
       ["settings.general.clear.title", "清理缓存 清空缓存 clear cache"],

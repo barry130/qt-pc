@@ -1,0 +1,187 @@
+body.island-window {
+  background: transparent;
+}
+
+.island {
+  --island-ink: #f7f7fb;
+  --island-secondary: #b4b3bf;
+  --island-light: #b6abff;
+  display: flex;
+  flex-direction: column;
+  width: 100vw;
+  height: 100vh;
+  padding: 6px 13px 6px 7px;
+  overflow: hidden;
+  border-radius: 22px;
+  background: #0c0c10;
+  box-shadow: inset 0 0 0 1px #ffffff1f;
+  color: var(--island-ink);
+  font: 500 13px/1.35 var(--app-font-family);
+}
+
+.island button {
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+  border-radius: 999px;
+  transition: background-color var(--motion-fast), color var(--motion-fast);
+}
+
+.island button:focus-visible {
+  outline: 2px solid var(--island-light);
+  outline-offset: -2px;
+}
+
+.island-summary {
+  gap: 10px;
+  min-height: 100%;
+  width: 100%;
+  text-align: left;
+}
+
+.island-art {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  overflow: hidden;
+  color: var(--island-light);
+  background: #282638;
+  border-radius: 50%;
+}
+
+.island-art img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.island-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.island-title,
+.island-artist {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.island-title { font-weight: 600; }
+.island-artist { font-size: 12px; margin-top: 3px; color: var(--island-secondary); }
+
+.island-signal {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  color: var(--island-light);
+}
+
+.island-bars {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.island-bars i {
+  width: 3px;
+  height: 15px;
+  background: currentColor;
+  border-radius: 2px;
+  animation: island-sound 680ms ease-in-out infinite alternate;
+}
+
+.island-bars i:nth-child(1) { height: 8px; animation-delay: -370ms; }
+.island-bars i:nth-child(2) { height: 14px; animation-delay: -150ms; }
+.island-bars i:nth-child(3) { height: 19px; animation-delay: -560ms; }
+.island-bars i:nth-child(4) { height: 12px; animation-delay: -240ms; }
+.island-bars i:nth-child(5) { height: 7px; animation-delay: -480ms; }
+.island-spinner { animation: island-spin 1s linear infinite; }
+
+.island[data-expanded="true"] {
+  border-radius: 26px;
+  padding: 12px 16px 10px;
+  animation: island-open var(--motion-base) var(--motion-ease-out-soft);
+  transform-origin: top center;
+}
+
+.island[data-expanded="true"] .island-summary { min-height: 44px; border-radius: 11px; }
+.island[data-expanded="true"] .island-title { font-size: 15px; }
+.island[data-expanded="true"] .island-art { width: 44px; height: 44px; border-radius: 11px; }
+
+.island-panel {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  justify-content: space-evenly;
+}
+
+.island-progress {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  color: var(--island-secondary);
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+}
+
+.island-progress progress {
+  flex: 1;
+  min-width: 0;
+  height: 3px;
+  border: 0;
+  border-radius: 2px;
+  overflow: hidden;
+  appearance: none;
+  background: #38383f;
+}
+
+.island-progress progress::-webkit-progress-bar { background: #38383f; }
+.island-progress progress::-webkit-progress-value { background: var(--island-light); }
+.island-progress progress::-moz-progress-bar { background: var(--island-light); }
+
+.island-actions,
+.island-transport {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.island-transport { gap: 14px; }
+.island-actions button { justify-content: center; width: 34px; height: 34px; }
+.island-actions > button { color: var(--island-secondary); }
+.island-actions button:enabled:hover { background: #ffffff1a; color: white; }
+.island-actions button:disabled { opacity: 0.38; cursor: default; }
+.island-actions .island-toggle {
+  background: var(--island-ink);
+  color: #0c0c10;
+  width: 38px;
+  height: 38px;
+}
+
+.island-actions .island-toggle:enabled:hover { background: var(--island-light); color: #0c0c10; }
+
+@keyframes island-open {
+  from { transform: scale(0.86, 0.72); opacity: 0.85; }
+  to { transform: none; opacity: 1; }
+}
+
+@keyframes island-sound {
+  from { transform: scaleY(0.32); }
+  to { transform: scaleY(1); }
+}
+
+@keyframes island-spin { to { transform: rotate(360deg); } }
+
+.island[data-expanded][data-motion="off"],
+.island[data-motion="off"] * {
+  transition: none;
+  animation: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .island[data-expanded], .island * { transition: none; animation: none; }
+}

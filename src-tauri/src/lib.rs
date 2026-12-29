@@ -25,6 +25,7 @@ pub mod external_open;
 pub mod file_assoc;
 pub mod file_logger;
 pub mod ipc_guard;
+mod island_window;
 /// 库体检（B11）：丢文件 / 零播放 / 超长未分轨三张清单，只读查询 + 忽略清单
 pub mod library_health;
 /// 重复文件检测与只读整理预览
@@ -271,6 +272,9 @@ pub fn run() {
                     // 不退出应用：用户按关闭想的是「退出迷你模式」。
                     api.prevent_close();
                     let _ = crate::mini_window::hide(window.app_handle());
+                } else if window.label() == island_window::ISLAND_WINDOW_LABEL {
+                    api.prevent_close();
+                    island_window::request_change(window.app_handle(), Some(false));
                 }
             }
         })
@@ -512,6 +516,10 @@ pub fn run() {
                     crate::net_config::init_from_db(conn);
                     Ok(())
                 });
+            }
+
+            if let Err(e) = island_window::restore(&handle) {
+                log::warn!("[island] 恢复失败：{e}");
             }
 
             // 托盘注册：失败（Linux GNOME 无托盘扩展、无 StatusNotifier 宿主等）
@@ -946,6 +954,10 @@ pub fn run() {
             cmd_test_net_config,
             // 迷你播放器窗口（第二波 §3.21.7.2）
             cmd_toggle_mini_player,
+            island_window::get_island_enabled,
+            island_window::set_island_enabled,
+            island_window::set_island_expanded,
+            island_window::island_action,
             cmd_get_file_association_state,
             cmd_register_file_associations,
             cmd_unregister_file_associations,

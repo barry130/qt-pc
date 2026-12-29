@@ -18,6 +18,7 @@ try {
   const labels = [
     ['source_window.rs', 'SOURCE_ENGINE_LABEL', 'source-window-label.rs'],
     ['lyric_window.rs', 'LYRIC_WINDOW_LABEL', 'lyric-window-label.rs'],
+    ['island_window.rs', 'ISLAND_WINDOW_LABEL', 'island-window-label.rs'],
   ];
   const env = { ...process.env };
   for (const [source, name, target] of labels) {
@@ -26,7 +27,7 @@ try {
     if (!declaration) throw new Error(`Missing production public window label ${name}`);
     const labelFile = join(output, target);
     writeFileSync(labelFile, `${declaration}\n`);
-    env[name === 'SOURCE_ENGINE_LABEL' ? 'SOURCE_WINDOW_LABEL_FILE' : 'LYRIC_WINDOW_LABEL_FILE'] = labelFile;
+    env[source.replace('.rs', '').toUpperCase() + '_LABEL_FILE'] = labelFile;
   }
   const target = process.env.CARGO_TARGET_DIR || join(nativeRoot, 'target', 'native-check');
   const debug = join(target, 'debug');

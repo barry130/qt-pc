@@ -54,6 +54,17 @@ export const messages = defineFragment({
     // 开机自启
     "settings.general.autostart.title": "开机自启",
     "settings.general.autostart.desc": "开机自动启动，最小化到托盘",
+    "settings.general.island.title": "灵动岛",
+    "settings.general.island.desc": "在主屏幕顶部显示当前播放。悬停或点击可展开控制，收进托盘后也能用。",
+    "island.open": "显示主窗口",
+    "island.disable": "关闭灵动岛",
+    "island.expand": "展开灵动岛",
+    "island.collapse": "收起灵动岛",
+    "island.idle": "未在播放",
+    "island.loading": "正在缓冲",
+    "island.failed": "播放失败",
+    "island.progress": "播放进度",
+    "island.commandFailed": "操作失败，请重试",
 
     // 播放缓存上限
     "settings.general.cacheLimit.title": "播放缓存上限",
@@ -173,6 +184,17 @@ export const messages = defineFragment({
 
     "settings.general.autostart.title": "Launch at startup",
     "settings.general.autostart.desc": "Start automatically at login, minimized to the tray",
+    "settings.general.island.title": "Dynamic Island",
+    "settings.general.island.desc": "Show what's playing at the top of your primary screen. Hover or click for controls, even while minimized to the tray.",
+    "island.open": "Show main window",
+    "island.disable": "Turn off Dynamic Island",
+    "island.expand": "Expand Dynamic Island",
+    "island.collapse": "Collapse Dynamic Island",
+    "island.idle": "Nothing playing",
+    "island.loading": "Buffering",
+    "island.failed": "Playback failed",
+    "island.progress": "Playback progress",
+    "island.commandFailed": "Action failed. Try again.",
 
     "settings.general.cacheLimit.title": "Playback cache limit",
     "settings.general.cacheLimit.descWithStats":

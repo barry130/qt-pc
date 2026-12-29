@@ -6,6 +6,8 @@ import { CACHE_AUDIO_LIMIT_MB_KEY } from "@/lib/storageKeys";
 import { errMsg } from "@/lib/utils";
 import { changeLocale, normalizeLocale, t, useLocaleStore, useT } from "@/lib/i18n";
 import * as ipc from "@/services/ipc";
+import { setIslandEnabled } from "@/services/island";
+import { useIslandEnabled } from "@/hooks/useIslandEnabled";
 import { isAdmin, useAuthStore } from "@/stores/auth";
 import { useDislikesStore } from "@/stores/dislikes";
 import { useFavoritesStore } from "@/stores/favorites";
@@ -208,6 +210,34 @@ export function UriSchemeSetting(): React.JSX.Element | null {
   );
 }
 
+export function IslandSetting(): React.JSX.Element {
+  const tr = useT();
+  const { enabled, setEnabled } = useIslandEnabled();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  const toggle = async (): Promise<void> => {
+    if (busy || enabled === null) return;
+    setBusy(true);
+    setError("");
+    try {
+      setEnabled(await setIslandEnabled(!enabled));
+    } catch (reason) {
+      setError(errMsg(reason));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const title = tr("settings.general.island.title");
+  return (
+    <SettingRow title={title} description={tr("settings.general.island.desc")}>
+      {error && <span role="alert" className="text-xs text-destructive">{error}</span>}
+      <Switch checked={enabled === true} label={title} disabled={busy || enabled === null}
+        onToggle={() => void toggle()} />
+    </SettingRow>
+  );
+}
 
 export function GeneralSection(): React.JSX.Element {
   const tr = useT();
@@ -542,6 +572,7 @@ export function GeneralSection(): React.JSX.Element {
           <Switch checked={autostart} onToggle={() => void toggleAutostart()} />
         )}
       </SettingRow>
+      <IslandSetting />
       <SettingRow
         title={tr("settings.general.cacheLimit.title")}
         controlClassName="max-w-full"

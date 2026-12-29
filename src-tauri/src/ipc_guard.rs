@@ -5,6 +5,7 @@
 use tauri::ipc::Invoke;
 use tauri::Runtime;
 
+use crate::island_window::ISLAND_WINDOW_LABEL;
 use crate::lyric_window::LYRIC_WINDOW_LABEL;
 use crate::source_window::SOURCE_ENGINE_LABEL;
 
@@ -74,6 +75,11 @@ pub(crate) fn is_allowed(label: &str, command: &str) -> bool {
     match label {
         RESTRICTED_WINDOW => ENGINE_ALLOWED_COMMANDS.contains(&command),
         LYRIC_WINDOW_LABEL => LYRICS_ALLOWED_COMMANDS.contains(&command),
+        ISLAND_WINDOW_LABEL => matches!(
+            command,
+            "write_log" | "set_webview_memory_low" | "island_action"
+                | "set_island_expanded" | "set_island_enabled"
+        ),
         _ => true,
     }
 }
@@ -212,6 +218,19 @@ mod tests {
             "core:window|set_size", "core:window|outer_position",
         ] {
             assert!(is_allowed("lyrics", command), "lyrics lost required command {command}");
+        }
+    }
+
+    #[test]
+    fn island_only_controls_its_window_and_transport() {
+        for cmd in ["write_log", "set_webview_memory_low", "island_action",
+                    "set_island_expanded", "set_island_enabled"] {
+            assert!(is_allowed("island", cmd));
+        }
+        assert!(!is_allowed(RESTRICTED_WINDOW, "island_action"));
+        for cmd in ["get_setting", "source_plugin_file", "builtin_request", "get_queue",
+                    "run_update_installer", "delete_local_tracks"] {
+            assert!(!is_allowed("island", cmd));
         }
     }
 

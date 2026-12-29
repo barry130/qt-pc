@@ -9,6 +9,7 @@ import { Sidebar } from "@/components/layout/Sidebar";
 import { KeepAliveOutlet, isKeepAlivePath } from "@/components/layout/KeepAliveOutlet";
 import { ScrollTopLayer } from "@/components/layout/ScrollTopLayer";
 import { PlayerBar } from "@/components/PlayerBar";
+import { IslandBridge } from "@/components/player/IslandBridge";
 import { CommandPalette } from "@/components/common/CommandPalette";
 import { QueuePanel } from "@/components/player/QueuePanel";
 import { useFramelessWindow } from "@/hooks/useFramelessWindow";
@@ -431,6 +432,7 @@ export function AppShell(): React.JSX.Element {
 
       {/* 读屏播报：切歌 / 暂停时把当前曲目说出来（视觉上不可见，只在读屏里响） */}
       <ScreenReaderAnnouncer />
+      <IslandBridge />
 
       {/* 右上角轻提示（3 秒自动消失）：批量收藏这类「做完了」的一次性回执挂这儿，
           不塞进页头把控件左右挤（用户 m09470）。挂在对话框之前，弹窗盖住它 */}

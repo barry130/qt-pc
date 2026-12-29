@@ -17,6 +17,7 @@ const ID_NEXT: &str = "tray-next";
 const ID_DESKTOP_LYRIC: &str = "tray-desktop-lyric";
 const ID_LOCK_LYRIC: &str = "tray-lock-lyric";
 const ID_MINI: &str = "tray-mini";
+const ID_ISLAND: &str = "tray-island";
 const ID_SHOW_MAIN: &str = "tray-show-main";
 const ID_QUIT: &str = "tray-quit";
 
@@ -28,12 +29,13 @@ struct LockLyricItem(CheckMenuItem<Wry>);
 /// 「迷你模式」也是勾选项：迷你窗可能从播放条按钮、快捷键或托盘自己切换，
 /// 勾选态必须在弹出菜单前按真实窗口状态刷新（2026-10-31 用户反馈缺 ✔）。
 struct MiniItem(CheckMenuItem<Wry>);
+struct IslandItem(CheckMenuItem<Wry>);
 
 /// 构建托盘菜单（§14.1 的固定结构 + §10.7 锁定/解锁歌词）。
-/// 返回菜单本身和三个勾选框（要存进 app state 以便随时刷新）。
-/// 菜单本身 + 三个勾选框，取个别名压住 clippy::type_complexity。
+/// 菜单与勾选框一起返回，存入 app state 以便从窗口同步。
 type TrayMenuParts = (
     Menu<Wry>,
+    CheckMenuItem<Wry>,
     CheckMenuItem<Wry>,
     CheckMenuItem<Wry>,
     CheckMenuItem<Wry>,
@@ -62,6 +64,9 @@ fn build_menu(app: &AppHandle) -> tauri::Result<TrayMenuParts> {
         lyric_window::get_state(app).locked,
         None::<&str>,
     )?;
+    let island = CheckMenuItem::with_id(
+        app, ID_ISLAND, "灵动岛", true, crate::island_window::is_active(app), None::<&str>,
+    )?;
     let show_main = MenuItem::with_id(app, ID_SHOW_MAIN, "显示主窗口", true, None::<&str>)?;
     // 迷你模式（§3.21.7.2）：托盘是主窗收起时唯一的总入口，这里必须留着——
     // 用迷你窗期间主窗是隐藏状态，没有托盘菜单就只能在迷你窗里点回主窗。
@@ -77,7 +82,7 @@ fn build_menu(app: &AppHandle) -> tauri::Result<TrayMenuParts> {
     )?;
     let quit = MenuItem::with_id(app, ID_QUIT, "退出", true, None::<&str>)?;
     // MenuItem 与 CheckMenuItem 是不同类型，统一成 trait object 才能放进同一个菜单
-    let items: [&dyn IsMenuItem<Wry>; 8] = [
+    let items: [&dyn IsMenuItem<Wry>; 9] = [
         &play_pause,
         &previous,
         &next,
@@ -85,10 +90,11 @@ fn build_menu(app: &AppHandle) -> tauri::Result<TrayMenuParts> {
         &lock_lyric,
         &show_main,
         &mini,
+        &island,
         &quit,
     ];
     let menu = Menu::with_items(app, &items)?;
-    Ok((menu, desktop_lyric, lock_lyric, mini))
+    Ok((menu, desktop_lyric, lock_lyric, mini, island))
 }
 
 /// 按真实状态刷新「显示桌面歌词」的勾选
@@ -124,8 +130,16 @@ pub fn sync_mini_checked(app: &AppHandle) {
     }
 }
 
-/// 显示并聚焦主窗口（托盘左键单击 / 菜单「显示主窗口」）
-fn show_main_window(app: &AppHandle) {
+pub fn sync_island_checked(app: &AppHandle, enabled: bool) {
+    if let Some(item) = app.try_state::<IslandItem>()
+        && let Err(e) = item.0.set_checked(enabled)
+    {
+        log::warn!("[tray] 刷新灵动岛勾选失败: {e}");
+    }
+}
+
+/// 托盘和灵动岛共用，返回主窗口时一并退出迷你模式。
+pub fn show_main_window(app: &AppHandle) {
     if app.get_webview_window(crate::mini_window::MINI_WINDOW_LABEL).is_some() {
         if let Err(e) = crate::mini_window::hide(app) {
             log::warn!("[tray] 返回主窗口失败: {e}");
@@ -152,7 +166,7 @@ fn show_main_window(app: &AppHandle) {
 /// 关闭语义从「收进托盘」改成「直接退出」——没有托盘时藏窗口等于杀不掉。
 /// Windows/macOS 下托盘始终可用，实际走不到 false 分支。
 pub fn create_tray(app: &AppHandle) -> bool {
-    let (menu, desktop_lyric, lock_lyric, mini) = match build_menu(app) {
+    let (menu, desktop_lyric, lock_lyric, mini, island) = match build_menu(app) {
         Ok(v) => v,
         Err(e) => {
             log::error!("[tray] 菜单构建失败: {e}");
@@ -163,6 +177,7 @@ pub fn create_tray(app: &AppHandle) -> bool {
     app.manage(DesktopLyricItem(desktop_lyric));
     app.manage(LockLyricItem(lock_lyric));
     app.manage(MiniItem(mini));
+    app.manage(IslandItem(island));
 
     let builder = TrayIconBuilder::with_id("quietmusic-tray")
         .tooltip("轻听")
@@ -186,6 +201,7 @@ pub fn create_tray(app: &AppHandle) -> bool {
                     sync_lyric_checked(tray.app_handle());
                     sync_lock_checked(tray.app_handle());
                     sync_mini_checked(tray.app_handle());
+                    sync_island_checked(tray.app_handle(), crate::island_window::is_active(tray.app_handle()));
                 }
                 _ => {}
             }
@@ -217,6 +233,7 @@ pub fn create_tray(app: &AppHandle) -> bool {
                 }
                 sync_mini_checked(app);
             }
+            ID_ISLAND => crate::island_window::request_change(app, None),
             ID_QUIT => {
                 log::info!("[tray] 退出");
                 // 统计：先给前端一个 hide 事件的机会（结算停留时长 + 冲队列，
