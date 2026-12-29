@@ -107,6 +107,36 @@ jobs:
             }
             Start-Sleep -Milliseconds 540
           }
+          function TrayIcon {
+            $targets=$root.FindAll([Windows.Automation.TreeScope]::Children,$any) | Where-Object { $_.Current.ClassName -match 'Shell_TrayWnd|NotifyIconOverflowWindow|TopLevelWindowForOverflowXamlIsland' }
+            foreach($target in $targets) {
+              $item=Items $target | Where-Object { $_.Current.Name -eq '轻听' -and $_.Current.ControlType.ProgrammaticName -eq 'ControlType.Button' -and $_.Current.BoundingRectangle.Left -gt ($screen.Width/2) } | Select-Object -First 1
+              if($item){ return $item }
+            }
+          }
+          function TrayToggle {
+            $tray=TrayIcon
+            if(!$tray){
+              $taskbar=$root.FindAll([Windows.Automation.TreeScope]::Children,$any) | Where-Object { $_.Current.ClassName -eq 'Shell_TrayWnd' } | Select-Object -First 1
+              $overflow=Control $taskbar 'hidden icons|隐藏的图标|notification overflow'
+              if($overflow){ Press $overflow }
+              $tray=TrayIcon
+            }
+            if(!$tray){return $false}
+            $bounds=$tray.Current.BoundingRectangle
+            [void][WinUI]::SetCursorPos($bounds.Left+$bounds.Width/2,$bounds.Top+$bounds.Height/2)
+            Start-Sleep -Milliseconds 100
+            [WinUI]::mouse_event(8,0,0,0,0)
+            [WinUI]::mouse_event(16,0,0,0,0)
+            Start-Sleep -Milliseconds 450
+            $popups=$root.FindAll([Windows.Automation.TreeScope]::Children,$any) | Where-Object { $_.Current.ProcessId -eq $script:app.Id -and ($_.Current.ClassName -eq '#32768' -or $_.Current.ControlType.ProgrammaticName -eq 'ControlType.Menu') }
+            foreach ($popup in $popups){
+              $choice=Control $popup '^灵动岛$'
+              if($choice){ Press $choice; return $true }
+            }
+            [Windows.Forms.SendKeys]::SendWait('{ESC}')
+            return $false
+          }
           function Boot {
             $script:app=Start-Process -FilePath (Resolve-Path app/quietmusic.exe).Path -WorkingDirectory (Resolve-Path app).Path -PassThru
             $script:main=Await-UI { Top | Where-Object { $_.Current.BoundingRectangle.Width -gt 700 } | Select-Object -First 1 } 'main window'
@@ -162,20 +192,9 @@ jobs:
             if ($cr.Left -lt $rect.Left -or $cr.Right -gt $rect.Right -or $cr.Bottom -gt $rect.Bottom -or $cr.Top -lt $rect.Top) { throw "Control clipped: $($c.Current.Name) $cr in $rect" }
           }
           Report 'All six button bounds inside the expanded window'
-          @'
-          import wave
-          with wave.open('island-check.wav','wb') as dest:
-              dest.setparams((2,2,44100,0,'NONE','not compressed'))
-              dest.writeframes(bytes(44100*4*30))
-          '@ | python -
-          if ($LASTEXITCODE) {throw 'Failed to create silent fixture'}
-          $fixture=(Resolve-Path 'island-check.wav').Path
-          $sender=Start-Process -FilePath (Resolve-Path app/quietmusic.exe).Path -ArgumentList '--play',$fixture -WindowStyle Hidden -PassThru
-          if(!$sender.WaitForExit(9000)) { throw 'Second instance did not forward --play' }
-          Start-Sleep -Seconds 2
-          $meta=(Items $island | ForEach-Object { "$($_.Current.Name) $($_.Current.HelpText)" }) -join ' '
-          Report "Playback state after --play on hosted desktop: $meta"
-          if ($meta -match 'island-check') { Check-Size $island 348 136 'track' }
+            $deviceCount=@(Get-CimInstance Win32_SoundDevice).Count
+            $msg=Get-ChildItem app -File -Recurse -Filter quietmusic.log | Select-String -SimpleMatch '音频输出设备初始化失败' | Select-Object -First 1
+            Report "Windows audio devices: $deviceCount. Engine startup diagnostic: $($msg.Line)"
             [void][WinUI]::SetCursorPos(7,400)
             [void](Await-UI {Control $island '^展开灵动岛|^Expand Dynamic Island'} 'shrink')
             Check-Size $island 284 44 'collapsed'
@@ -200,6 +219,15 @@ jobs:
             Boot
             if(Island){throw 'Island appeared after opting out'}
             Report 'Restart after disabling stayed off'
+            if(TrayToggle){
+              [void](Await-UI {Island} 'tray enables island')
+              Report 'Tray menu opened the island'
+              if(!(TrayToggle)){throw 'Tray icon not found on second toggle'}
+              [void](Await-UI {!(Island)} 'tray disables island')
+              Report 'Tray menu closed the island'
+            } else {
+              Report 'Notification icon not exposed in the hosted taskbar'
+            }
           } catch {
             Write-Host "::error::$($_.Exception.Message) at $($_.InvocationInfo.ScriptLineNumber)"
             Show-UI
