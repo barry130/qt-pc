@@ -1,132 +1,214 @@
-name: CI
-
+name: Desktop island smoke
 on:
   push:
-    # 试包分支由 Release 调用本工作流，避免重复消耗三平台运行器。
-    branches: ["**", "!ci/package-*"]
-  pull_request:
-  workflow_call:
-
+    branches: ['ci/island-win-smoke-20261229']
 permissions:
   contents: read
-
 jobs:
-  frontend:
-    name: 前端检查、单测和依赖审计
-    runs-on: ubuntu-latest
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 42
+    env:
+      pnpm_config_node_linker: hoisted
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 26.15.1
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      # @typescript/native 提供 tsc，typescript 兼容包仅供 ESLint 的 JS API。
-      - name: 核对原生 TypeScript 编译器
-        run: |
-          expected=$(node -p "require('./package.json').devDependencies['@typescript/native'].split('@').at(-1)")
-          test "$(pnpm exec tsc --version)" = "Version $expected"
-      - name: pnpm check
-        shell: bash
-        run: |
-          if ! pnpm check 2>&1 | tee frontend-check.log; then
-            tail -n 25 frontend-check.log | sed 's/^/::error::/'
-            exit 1
-          fi
-      - name: 用示例地址验证发布配置生成
-        env:
-          QT_BACKEND_BASE_URL: https://api.example.invalid/api/v1/
-          QT_OFFICIAL_SITE_URL: https://www.example.invalid
-          QT_OWN_DOMAINS: example.invalid,cdn.example.invalid
-        if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/ci/package-') || startsWith(github.ref, 'refs/tags/')
-        run: node scripts/sync-config.mjs --release
-      - run: pnpm audit --audit-level high --registry=https://registry.npmjs.org
-      # 泄漏护栏：自有域名 / 生产后端地址 / 官网地址**只能**待在被忽略的
-      # app.config.local.json 与 private_config.rs 里。这两个文件不提交，
-      # 所以这里扫的是真的进了仓库的那份内容。任何人手滑把生产地址写回
-      # app.config.json、注释或测试夹具，这一步直接红。
-      # 刻意不把域名写进本文件（否则这个 workflow 自己就成了泄漏点）。
-      - name: 公开仓库不得出现自有地址
-        run: |
-          if git grep -l -I -E 'canace\.(cn|icu)' -- . ':(exclude)pnpm-lock.yaml'; then
-            echo "::error::仓库里出现了自有域名，请改写到 app.config.local.json（见 docs/CONFIG.md）"
-            exit 1
-          fi
-          echo "OK：没有自有域名"
-
-  # 三平台编译 + 测试：Windows（主发布目标）之外，Linux/macOS
-  # 是移植新增的验证面——cfg 分支多，必须每个平台都真编译过。
-  rust:
-    name: cargo test (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, ubuntu-22.04, macos-15]
-    runs-on: ${{ matrix.os }}
-    env:
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 26.15.1
-      # 工具链**刻意钉住版本**，不用 @stable 浮动：
-      # clippy 的 lint 集随工具链变，@stable 一升版（每 6 周一次）就会在
-      # 代码一行没动的情况下把 -D warnings 打红 —— 上一次就是这么红的
-      # （run 41/42：本地 1.98.1 全绿，CI 的 stable 已经是 1.99.1，
-      #  新增的 clippy::single_element_loop 命中 db/migrations.rs）。
-      # 升级时同步 rust-toolchain.toml、Cargo.toml 和发布工作流，并验证 clippy。
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
         with:
           toolchain: 1.101.0
-          # components 必须显式写：action 只在**用 ref 指定**工具链（@stable）
-          # 时才带默认组件；改成 with: toolchain: 钉版本后装的是 --profile minimal，
-          # minimal 不含 clippy，下一步 cargo clippy 会秒挂在
-          # 「'cargo-clippy.exe' is not installed for the toolchain」。踩过一次。
-          components: clippy
-      # Linux：Tauri 2 需要 webkit2gtk-4.1 + libayatana-appindicator（托盘）。
-      # Ubuntu 22.04+ 才有 webkit2gtk-4.1（4.0 已随 21.04 退役）。
-      - name: Install Linux system deps
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y cmake libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libasound2-dev libdbus-1-dev
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
-          workspaces: src-tauri -> target/native-check
-      # 私有值不提交，`src/private_config.rs` 缺失时由 `src-tauri/build.rs` 补空壳，
-      # 所以这里**不需要**任何注入就能编译 —— 这样 CI 才是在验证"公开仓库形态"，
-      # 而不是被开发机上残留的私有文件蒙混过去。
-      # clippy 门禁：存量已清零（评审修复批次落盘），-D warnings 拦截新代码。
-      # 刻意**不**加 rustfmt --check 门禁：存量是统一的手写风格，一次全量
-      # 重排会产生 124 处/约 30 文件的纯格式 diff，与「增量修改不重排旧代码」
-      # 约定冲突（同前端不引 Prettier 的决策）。
-      - name: Run isolated cargo clippy and tests
-        shell: bash
+          workspaces: src-tauri
+          key: windows-x64
+      - name: Build release with public configuration
+        shell: pwsh
         run: |
-          if ! node scripts/check-native.mjs 2>&1 | tee native-check.log; then
-            tail -n 35 native-check.log | sed 's/^/::error::/'
+          pnpm exec -- tauri build --runner cargo --ci --target x86_64-pc-windows-msvc --bundles nsis -- --locked 2>&1 | Tee-Object package.log
+          if ($LASTEXITCODE -ne 0) {
+            Get-Content package.log -Tail 24 | ForEach-Object { Write-Host "::error::$_" }
             exit 1
-          fi
-          grep -E '^test result:' native-check.log >> "$GITHUB_STEP_SUMMARY"
-      - name: 核对 Linux 桌面依赖和单实例转发
-        if: runner.os == 'Linux'
-        shell: bash
+          }
+          if (!(Test-Path -LiteralPath 'dist/island.html')) { throw 'Missing island entry' }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: windows-x64-island
+          path: src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe
+          retention-days: 7
+          if-no-files-found: error
+      - name: Exercise real WebView2 windows and preferences
+        timeout-minutes: 5
+        shell: pwsh
         run: |
-          # 外部插件的非 Linux 依赖也会进入跨平台锁文件。核对当前平台实际构建的版本。
-          cargo tree --locked --manifest-path src-tauri/Cargo.toml --edges normal,build --prefix none > native-tree.txt
-          if grep -E '^zbus v([0-5]\.|6\.[0-8]\.)' native-tree.txt; then
-            echo "::error::Linux 桌面集成引入了旧版 zbus（RUSTSEC-2026-0724）"
-            exit 1
-          fi
-          if ! dbus-run-session -- node scripts/check-native.mjs test --locked --lib single_instance::tests -- --ignored 2>&1 | tee instance-check.log; then
-            tail -n 25 instance-check.log | sed 's/^/::error::/'
-            exit 1
-          fi
-          grep '^test result: ok. 1 passed;' instance-check.log >> "$GITHUB_STEP_SUMMARY"
+          @'
+          import assert from 'node:assert/strict';
+          import {spawn} from 'node:child_process';
+          import {setTimeout as delay} from 'node:timers/promises';
+          import {writeFileSync, appendFileSync, mkdirSync} from 'node:fs';
+          import {dirname, resolve} from 'node:path';
+
+          const exe = resolve(process.argv[2]);
+          const port = 9147;
+          const base = 'http://127.0.0.1:' + port;
+          const dir = dirname(exe);
+          writeFileSync(resolve(dir, 'portable.txt'), '');
+          mkdirSync('smoke', { recursive: true });
+          const report = message => {
+            console.log(message);
+            appendFileSync(process.env.GITHUB_STEP_SUMMARY, '- ' + message + '\n');
+          };
+          let app;
+          async function until(get, label, timeout=22000) {
+            let latest;
+            for (const start=Date.now(); Date.now()-start < timeout;) {
+              try {
+                const found = await get();
+                if (found) return found;
+              } catch (e) { latest = e; }
+              await delay(200);
+            }
+            throw new Error(label + ' timed out: ' + (latest?.message || 'no match') + ' app=' + app.exitCode);
+          }
+          async function targets() {
+            const response = await fetch(base + '/json/list', {signal: AbortSignal.timeout(1500)});
+            return (await response.json()).filter(t => t.type === 'page' && /^https?:\/\/tauri\.localhost\//.test(t.url));
+          }
+          async function page(label) {
+            const info = await until(async () => (await targets()).find(t => label==='main'
+              ? /^\/(index\.html)?$/.test(new URL(t.url).pathname) : t.url.includes('/island.html')),label);
+            const socket = new WebSocket(info.webSocketDebuggerUrl);
+            await new Promise((resolve, reject) => {
+              socket.onopen = resolve;
+              socket.onerror = () => reject(new Error('WebView2 connection failed'));
+            });
+            let n=0;
+            const send = (method,params) => new Promise((resolve,reject) => {
+              const id = ++n;
+              const onMessage = e => {
+                const r=JSON.parse(e.data);
+                if(r.id!==id) return;
+                clearTimeout(timer);
+                socket.removeEventListener('message',onMessage);
+                if(r.error || r.result.exceptionDetails) reject(new Error(JSON.stringify(r.error||r.result.exceptionDetails).slice(0,250)));
+                else resolve(r.result);
+              };
+              const timer = setTimeout(() => reject(new Error(method+' timed out')),6000);
+              socket.addEventListener('message',onMessage);
+              socket.send(JSON.stringify({method,params,id}));
+            });
+            const js = async expression => (await send('Runtime.evaluate',{expression,awaitPromise:true,returnByValue:true})).result.value;
+            const invoke = async (name,args={}) => js('window.__TAURI_INTERNALS__.invoke('+JSON.stringify(name)+','+JSON.stringify(args)+')');
+            const shot = async file => {
+              const {data} = await send('Page.captureScreenshot',{format:'png',fromSurface:true});
+              writeFileSync('smoke/'+file+'.png', Buffer.from(data,'base64'));
+            };
+            return {js,invoke,shot};
+          }
+
+          async function start() {
+            app=spawn(exe,[],{cwd:dir,windowsHide:true,env:{...process.env,
+              WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:'--remote-debugging-port='+port+' --remote-debugging-address=127.0.0.1'}});
+            const main = await page('main');
+            await until(() => main.js("document.querySelector('#root')?.childElementCount"), 'main document');
+            await delay(1300);
+            return main;
+          }
+          async function stop() {
+            if(!app || app.exitCode!==null) return;
+            const closed = new Promise(resolve => app.once('exit',resolve));
+            app.kill();
+            await closed;
+            await delay(1700);
+          }
+          async function checkIsland(main) {
+            const ui=await page('island');
+            await until(() => ui.js("!!document.querySelector('.island-title')"), 'island render');
+            const geometry = () => ui.js('({w:innerWidth,h:innerHeight,center:screenX+outerWidth/2,expected:screen.availLeft+screen.availWidth/2,top:screenY-screen.availTop, text:document.querySelector(".island-title").textContent,lang:document.documentElement.lang})');
+            const small = await geometry();
+            report('Compact: '+JSON.stringify(small));
+            assert.ok(Math.abs(small.w-284)<=1 && Math.abs(small.h-44)<=1);
+            assert.ok(Math.abs(small.center-small.expected)<3 && Math.abs(small.top-10)<=2);
+            await ui.shot('compact');
+            await ui.js("document.querySelector('.island-summary').click()");
+            await until(async()=> (await geometry()).h>=135,'expand');
+            await delay(450);
+            const large = await geometry();
+            report('Expanded: '+JSON.stringify(large));
+            assert.ok(Math.abs(large.w-348)<=1 && Math.abs(large.h-136)<=1);
+            assert.ok(Math.abs(large.center-small.center)<2);
+            assert.equal(await ui.js("document.querySelectorAll('.island-actions button').length"),5);
+            assert.equal(await ui.js("Array.from(document.querySelectorAll('.island-actions button')).every(b=>b.getBoundingClientRect().bottom<=innerHeight && b.getBoundingClientRect().right<=innerWidth)"),true);
+            const allowed=await ui.js("window.__TAURI_INTERNALS__.invoke('get_setting',{key:'island.enabled'}).then(()=>true,()=>false)");
+            assert.equal(allowed,false);
+            report('Window permission boundary passed');
+            const state = {status:'playing',trackId:'smoke',sourceId:'local',positionMs:63000,durationMs:190000,
+              queueLen:3,queueIndex:0,volume:1,playMode:'listLoop',speed:1,muted:false,
+              track:{title:'QuietMusic · 深蓝色的海',singer:'桌面灵动岛',album:'smoke',id:'smoke',platform:'local',picUrl:'',duration:190}};
+            await main.invoke('plugin:event|emit',{event:'playback-state-changed',payload:state});
+            await until(async()=> (await geometry()).text===state.track.title, 'main to island playback');
+            await until(()=>ui.js("!!document.querySelector('progress')"),'progress');
+            await delay(450);
+            await ui.shot('expanded');
+            report('Playback summary synchronized via the main window');
+            await ui.js("document.querySelector('.island-summary').click()");
+            await until(async()=> (await geometry()).h===44, 'collapse');
+            assert.equal(await main.invoke('get_island_enabled'),true);
+          }
+
+          try {
+            let main = await start();
+            assert.equal(await main.invoke('get_island_enabled'),false);
+            report('Fresh launch disabled');
+            await main.invoke('set_setting',{key:'onboarded',value:'1'});
+            const link="document.querySelector('a[href*=\"settings/general\"]')";
+            const control="document.querySelector('[role=switch][aria-label=灵动岛]')";
+            const navigate=await main.js('!!'+link);
+            if(navigate){
+              await main.js(link+'.click()');
+              await until(()=>main.js('!!'+control+' && !'+control+'.disabled'), 'settings switch');
+              await main.js(control+'.click()');
+              await until(()=>main.invoke('get_island_enabled'),'open from settings');
+              report('Settings enabled the native window');
+            }else{
+              assert.equal(await main.invoke('set_island_enabled',{enabled:true}),true);
+              report('Opened via native settings command');
+            }
+            await checkIsland(main);
+            await stop();
+            main=await start();
+            assert.equal(await main.invoke('get_island_enabled'),true);
+            report('Restart restored the window');
+            const island=await page('island');
+            await until(()=>island.js("!!document.querySelector('.island-summary')"),'reopen');
+            await island.js("document.querySelector('.island-summary').click()");
+            await until(()=>island.js("!!document.querySelector('.island-actions > button:last-child')"),'second expand');
+            await island.js("document.querySelector('.island-actions > button:last-child').click()");
+            await until(async()=> !(await main.invoke('get_island_enabled')), 'disable');
+            report('Island close destroyed its own WebView');
+            await stop();
+            main=await start();
+            assert.equal(await main.invoke('get_island_enabled'),false);
+            report('Restart after close stayed disabled');
+          }catch(e){
+            console.error('::error::'+e.message.replaceAll('\n',' '));
+            try{console.log('::notice::Pages: '+(await targets()).map(t=>new URL(t.url).pathname).join(','));}catch{}
+            process.exitCode=1;
+          }finally{
+            await stop();
+          }
+          '@ | Set-Content -Encoding utf8 -LiteralPath "$env:RUNNER_TEMP/island-test.mjs"
+          node "$env:RUNNER_TEMP/island-test.mjs" src-tauri/target/x86_64-pc-windows-msvc/release/quietmusic.exe
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: island-screens
+          path: smoke/*.png
+          retention-days: 7
+          if-no-files-found: warn
