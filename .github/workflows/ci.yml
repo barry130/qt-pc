@@ -165,8 +165,10 @@ jobs:
             Boot
             if(Island){throw 'Island appeared before opting in'}
             Report 'Fresh launch disabled'
-            $skip=Control $main '^(跳过|Skip)$'
-            if($skip){Press $skip}
+            $skip=Await-UI {Control $main '^(跳过|Skip)$'} 'onboarding ready'
+            Press $skip
+            [void](Await-UI { !(Control $main '^(跳过|Skip)$') } 'onboarding finished')
+            Start-Sleep -Milliseconds 750
             $settings=Await-UI {Control $main '^(设置|Settings)$'} 'Settings'
             Press $settings
             $switch=Await-UI {Control $main '^(灵动岛|Dynamic Island)$'} 'general switch'
