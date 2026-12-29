@@ -126,7 +126,7 @@ jobs:
               $taskbar=$root.FindAll([Windows.Automation.TreeScope]::Children,$any) | Where-Object { $_.Current.ClassName -eq 'Shell_TrayWnd' } | Select-Object -First 1
               $overflow=Control $taskbar 'hidden icons|隐藏的图标|notification overflow'
               if($overflow){ Press $overflow }
-              $tray=TrayIcon
+              $tray=Await-UI {TrayIcon} 'tray icon'
             }
             if(!$tray){return $false}
             $bounds=$tray.Current.BoundingRectangle
@@ -135,7 +135,7 @@ jobs:
             [WinUI]::mouse_event(8,0,0,0,0)
             [WinUI]::mouse_event(16,0,0,0,0)
             Start-Sleep -Milliseconds 450
-            $popups=$root.FindAll([Windows.Automation.TreeScope]::Children,$any) | Where-Object { $_.Current.ProcessId -eq $script:app.Id -and ($_.Current.ClassName -eq '#32768' -or $_.Current.ControlType.ProgrammaticName -eq 'ControlType.Menu') }
+            $popups=Await-UI {Top | Where-Object { $_.Current.ClassName -eq '#32768' -and $_.Current.BoundingRectangle.Height -gt 100 }} 'open popup'
             Report "Tray icon at $bounds, popup count: $(@($popups).Count)"
             foreach ($popup in $popups){
               $choice=Control $popup '^灵动岛$'
