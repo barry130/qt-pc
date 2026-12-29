@@ -142,7 +142,11 @@ jobs:
             $switch=Await-UI {Control $main '^(灵动岛|Dynamic Island)$'} 'general switch'
             Press $switch
             $island=Await-UI {Island} 'island'
-          Press (Await-UI {Control $main '^(灵动岛|Dynamic Island)
+            Press (Await-UI {Control $main '^(灵动岛|Dynamic Island)$'} 'turn off in settings')
+            [void](Await-UI {!(Island)} 'settings close')
+            Press (Await-UI {Control $main '^(灵动岛|Dynamic Island)$'} 'turn on again')
+            $island=Await-UI {Island} 'recreated island'
+            Report 'Settings switch: off -> on -> off -> on'
             [void](Await-UI {Control $island '^展开灵动岛|^Expand Dynamic Island'} 'compact title')
             Check-Size $island 284 44 'compact'
             $r=$island.Current.BoundingRectangle
@@ -172,7 +176,6 @@ jobs:
           $meta=(Items $island | ForEach-Object { "$($_.Current.Name) $($_.Current.HelpText)" }) -join ' '
           Report "Playback state after --play on hosted desktop: $meta"
           if ($meta -match 'island-check') { Check-Size $island 348 136 'track' }
-          [void][WinUI]::SetCursorPos(7,400)
             [void][WinUI]::SetCursorPos(7,400)
             [void](Await-UI {Control $island '^展开灵动岛|^Expand Dynamic Island'} 'shrink')
             Check-Size $island 284 44 'collapsed'
@@ -185,304 +188,14 @@ jobs:
             Press $close
             [void](Await-UI {!(Island)} 'island close')
             Report 'Restart restored the window, clicking close destroyed it'
-          $nav=Await-UI {Control $main '^(设置|Settings)
-            Close-App
-            Boot
-            if(Island){throw 'Island appeared after opting out'}
-            Report 'Restart after disabling stayed off'
-          } catch {
-            Write-Host "::error::$($_.Exception.Message) at $($_.InvocationInfo.ScriptLineNumber)"
-            Show-UI
-            exit 1
-          } finally {
-            Close-App
-          }
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always()
-        with:
-          name: island-screens
-          path: smoke/*.png
-          retention-days: 7
-          if-no-files-found: warn
-} 'turn off in settings')
-          [void](Await-UI {!(Island)} 'settings close')
-          Press (Await-UI {Control $main '^(灵动岛|Dynamic Island)
-            [void](Await-UI {Control $island '^展开灵动岛|^Expand Dynamic Island'} 'compact title')
-            Check-Size $island 284 44 'compact'
-            $r=$island.Current.BoundingRectangle
-            [void][WinUI]::SetCursorPos($r.Left+$r.Width/2,$r.Top+22)
-            [void](Await-UI {Control $island '^关闭灵动岛|^Turn off Dynamic Island'} 'hover')
-            Check-Size $island 348 136 'expanded'
-            $actions=@(Items $island | Where-Object { $_.Current.ControlType.ProgrammaticName -eq 'ControlType.Button' })
-            Report "Buttons: $($actions.Current.Name -join ', ')"
-            if ($actions.Count -lt 6) {throw 'Missing buttons'}
-            [void][WinUI]::SetCursorPos(7,400)
-            [void](Await-UI {Control $island '^展开灵动岛|^Expand Dynamic Island'} 'shrink')
-            Check-Size $island 284 44 'collapsed'
-            Close-App
-            Boot
-            $island=Await-UI {Island} 'restart with preference'
-            $expand=Await-UI {Control $island '^展开灵动岛|^Expand Dynamic Island'} 'restored summary'
-            Press $expand
-            $close=Await-UI {Control $island '^关闭灵动岛|^Turn off Dynamic Island'} 'click expand'
-            Press $close
-            [void](Await-UI {!(Island)} 'island close')
-            Report 'Restart restored the window, clicking close destroyed it'
-            Close-App
-            Boot
-            if(Island){throw 'Island appeared after opting out'}
-            Report 'Restart after disabling stayed off'
-          } catch {
-            Write-Host "::error::$($_.Exception.Message) at $($_.InvocationInfo.ScriptLineNumber)"
-            Show-UI
-            exit 1
-          } finally {
-            Close-App
-          }
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always()
-        with:
-          name: island-screens
-          path: smoke/*.png
-          retention-days: 7
-          if-no-files-found: warn
-} 'turn on again')
-          $island=Await-UI {Island} 'recreated island'
-          Report 'Settings switch: off -> on -> off -> on'
-            [void](Await-UI {Control $island '^展开灵动岛|^Expand Dynamic Island'} 'compact title')
-            Check-Size $island 284 44 'compact'
-            $r=$island.Current.BoundingRectangle
-            [void][WinUI]::SetCursorPos($r.Left+$r.Width/2,$r.Top+22)
-            [void](Await-UI {Control $island '^关闭灵动岛|^Turn off Dynamic Island'} 'hover')
-            Check-Size $island 348 136 'expanded'
-            $actions=@(Items $island | Where-Object { $_.Current.ControlType.ProgrammaticName -eq 'ControlType.Button' })
-            Report "Buttons: $($actions.Current.Name -join ', ')"
-            if ($actions.Count -lt 6) {throw 'Missing buttons'}
-            [void][WinUI]::SetCursorPos(7,400)
-            [void](Await-UI {Control $island '^展开灵动岛|^Expand Dynamic Island'} 'shrink')
-            Check-Size $island 284 44 'collapsed'
-            Close-App
-            Boot
-            $island=Await-UI {Island} 'restart with preference'
-            $expand=Await-UI {Control $island '^展开灵动岛|^Expand Dynamic Island'} 'restored summary'
-            Press $expand
-            $close=Await-UI {Control $island '^关闭灵动岛|^Turn off Dynamic Island'} 'click expand'
-            Press $close
-            [void](Await-UI {!(Island)} 'island close')
-            Report 'Restart restored the window, clicking close destroyed it'
-            Close-App
-            Boot
-            if(Island){throw 'Island appeared after opting out'}
-            Report 'Restart after disabling stayed off'
-          } catch {
-            Write-Host "::error::$($_.Exception.Message) at $($_.InvocationInfo.ScriptLineNumber)"
-            Show-UI
-            exit 1
-          } finally {
-            Close-App
-          }
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always()
-        with:
-          name: island-screens
-          path: smoke/*.png
-          retention-days: 7
-          if-no-files-found: warn
-} 'second settings visit'
-          Press $nav
-          $setting=Await-UI {Control $main '^(灵动岛|Dynamic Island)
-            Close-App
-            Boot
-            if(Island){throw 'Island appeared after opting out'}
-            Report 'Restart after disabling stayed off'
-          } catch {
-            Write-Host "::error::$($_.Exception.Message) at $($_.InvocationInfo.ScriptLineNumber)"
-            Show-UI
-            exit 1
-          } finally {
-            Close-App
-          }
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always()
-        with:
-          name: island-screens
-          path: smoke/*.png
-          retention-days: 7
-          if-no-files-found: warn
-} 'turn off in settings')
-          [void](Await-UI {!(Island)} 'settings close')
-          Press (Await-UI {Control $main '^(灵动岛|Dynamic Island)
-            [void](Await-UI {Control $island '^展开灵动岛|^Expand Dynamic Island'} 'compact title')
-            Check-Size $island 284 44 'compact'
-            $r=$island.Current.BoundingRectangle
-            [void][WinUI]::SetCursorPos($r.Left+$r.Width/2,$r.Top+22)
-            [void](Await-UI {Control $island '^关闭灵动岛|^Turn off Dynamic Island'} 'hover')
-            Check-Size $island 348 136 'expanded'
-            $actions=@(Items $island | Where-Object { $_.Current.ControlType.ProgrammaticName -eq 'ControlType.Button' })
-            Report "Buttons: $($actions.Current.Name -join ', ')"
-            if ($actions.Count -lt 6) {throw 'Missing buttons'}
-            [void][WinUI]::SetCursorPos(7,400)
-            [void](Await-UI {Control $island '^展开灵动岛|^Expand Dynamic Island'} 'shrink')
-            Check-Size $island 284 44 'collapsed'
-            Close-App
-            Boot
-            $island=Await-UI {Island} 'restart with preference'
-            $expand=Await-UI {Control $island '^展开灵动岛|^Expand Dynamic Island'} 'restored summary'
-            Press $expand
-            $close=Await-UI {Control $island '^关闭灵动岛|^Turn off Dynamic Island'} 'click expand'
-            Press $close
-            [void](Await-UI {!(Island)} 'island close')
-            Report 'Restart restored the window, clicking close destroyed it'
-            Close-App
-            Boot
-            if(Island){throw 'Island appeared after opting out'}
-            Report 'Restart after disabling stayed off'
-          } catch {
-            Write-Host "::error::$($_.Exception.Message) at $($_.InvocationInfo.ScriptLineNumber)"
-            Show-UI
-            exit 1
-          } finally {
-            Close-App
-          }
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always()
-        with:
-          name: island-screens
-          path: smoke/*.png
-          retention-days: 7
-          if-no-files-found: warn
-} 'turn on again')
-          $island=Await-UI {Island} 'recreated island'
-          Report 'Settings switch: off -> on -> off -> on'
-            [void](Await-UI {Control $island '^展开灵动岛|^Expand Dynamic Island'} 'compact title')
-            Check-Size $island 284 44 'compact'
-            $r=$island.Current.BoundingRectangle
-            [void][WinUI]::SetCursorPos($r.Left+$r.Width/2,$r.Top+22)
-            [void](Await-UI {Control $island '^关闭灵动岛|^Turn off Dynamic Island'} 'hover')
-            Check-Size $island 348 136 'expanded'
-            $actions=@(Items $island | Where-Object { $_.Current.ControlType.ProgrammaticName -eq 'ControlType.Button' })
-            Report "Buttons: $($actions.Current.Name -join ', ')"
-            if ($actions.Count -lt 6) {throw 'Missing buttons'}
-            [void][WinUI]::SetCursorPos(7,400)
-            [void](Await-UI {Control $island '^展开灵动岛|^Expand Dynamic Island'} 'shrink')
-            Check-Size $island 284 44 'collapsed'
-            Close-App
-            Boot
-            $island=Await-UI {Island} 'restart with preference'
-            $expand=Await-UI {Control $island '^展开灵动岛|^Expand Dynamic Island'} 'restored summary'
-            Press $expand
-            $close=Await-UI {Control $island '^关闭灵动岛|^Turn off Dynamic Island'} 'click expand'
-            Press $close
-            [void](Await-UI {!(Island)} 'island close')
-            Report 'Restart restored the window, clicking close destroyed it'
-            Close-App
-            Boot
-            if(Island){throw 'Island appeared after opting out'}
-            Report 'Restart after disabling stayed off'
-          } catch {
-            Write-Host "::error::$($_.Exception.Message) at $($_.InvocationInfo.ScriptLineNumber)"
-            Show-UI
-            exit 1
-          } finally {
-            Close-App
-          }
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always()
-        with:
-          name: island-screens
-          path: smoke/*.png
-          retention-days: 7
-          if-no-files-found: warn
-} 'preference after closing'
-          $p=$null
-          if($setting.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern,[ref]$p)){
-            if ($p.Current.ToggleState.ToString() -ne 'Off') {throw 'Settings state stale after closing'}
-            Report 'Settings shows off after island close'
-          }
-            Close-App
-            Boot
-            if(Island){throw 'Island appeared after opting out'}
-            Report 'Restart after disabling stayed off'
-          } catch {
-            Write-Host "::error::$($_.Exception.Message) at $($_.InvocationInfo.ScriptLineNumber)"
-            Show-UI
-            exit 1
-          } finally {
-            Close-App
-          }
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always()
-        with:
-          name: island-screens
-          path: smoke/*.png
-          retention-days: 7
-          if-no-files-found: warn
-} 'turn off in settings')
-          [void](Await-UI {!(Island)} 'settings close')
-          Press (Await-UI {Control $main '^(灵动岛|Dynamic Island)
-            [void](Await-UI {Control $island '^展开灵动岛|^Expand Dynamic Island'} 'compact title')
-            Check-Size $island 284 44 'compact'
-            $r=$island.Current.BoundingRectangle
-            [void][WinUI]::SetCursorPos($r.Left+$r.Width/2,$r.Top+22)
-            [void](Await-UI {Control $island '^关闭灵动岛|^Turn off Dynamic Island'} 'hover')
-            Check-Size $island 348 136 'expanded'
-            $actions=@(Items $island | Where-Object { $_.Current.ControlType.ProgrammaticName -eq 'ControlType.Button' })
-            Report "Buttons: $($actions.Current.Name -join ', ')"
-            if ($actions.Count -lt 6) {throw 'Missing buttons'}
-            [void][WinUI]::SetCursorPos(7,400)
-            [void](Await-UI {Control $island '^展开灵动岛|^Expand Dynamic Island'} 'shrink')
-            Check-Size $island 284 44 'collapsed'
-            Close-App
-            Boot
-            $island=Await-UI {Island} 'restart with preference'
-            $expand=Await-UI {Control $island '^展开灵动岛|^Expand Dynamic Island'} 'restored summary'
-            Press $expand
-            $close=Await-UI {Control $island '^关闭灵动岛|^Turn off Dynamic Island'} 'click expand'
-            Press $close
-            [void](Await-UI {!(Island)} 'island close')
-            Report 'Restart restored the window, clicking close destroyed it'
-            Close-App
-            Boot
-            if(Island){throw 'Island appeared after opting out'}
-            Report 'Restart after disabling stayed off'
-          } catch {
-            Write-Host "::error::$($_.Exception.Message) at $($_.InvocationInfo.ScriptLineNumber)"
-            Show-UI
-            exit 1
-          } finally {
-            Close-App
-          }
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always()
-        with:
-          name: island-screens
-          path: smoke/*.png
-          retention-days: 7
-          if-no-files-found: warn
-} 'turn on again')
-          $island=Await-UI {Island} 'recreated island'
-          Report 'Settings switch: off -> on -> off -> on'
-            [void](Await-UI {Control $island '^展开灵动岛|^Expand Dynamic Island'} 'compact title')
-            Check-Size $island 284 44 'compact'
-            $r=$island.Current.BoundingRectangle
-            [void][WinUI]::SetCursorPos($r.Left+$r.Width/2,$r.Top+22)
-            [void](Await-UI {Control $island '^关闭灵动岛|^Turn off Dynamic Island'} 'hover')
-            Check-Size $island 348 136 'expanded'
-            $actions=@(Items $island | Where-Object { $_.Current.ControlType.ProgrammaticName -eq 'ControlType.Button' })
-            Report "Buttons: $($actions.Current.Name -join ', ')"
-            if ($actions.Count -lt 6) {throw 'Missing buttons'}
-            [void][WinUI]::SetCursorPos(7,400)
-            [void](Await-UI {Control $island '^展开灵动岛|^Expand Dynamic Island'} 'shrink')
-            Check-Size $island 284 44 'collapsed'
-            Close-App
-            Boot
-            $island=Await-UI {Island} 'restart with preference'
-            $expand=Await-UI {Control $island '^展开灵动岛|^Expand Dynamic Island'} 'restored summary'
-            Press $expand
-            $close=Await-UI {Control $island '^关闭灵动岛|^Turn off Dynamic Island'} 'click expand'
-            Press $close
-            [void](Await-UI {!(Island)} 'island close')
-            Report 'Restart restored the window, clicking close destroyed it'
+            $nav=Await-UI {Control $main '^(设置|Settings)$'} 'second settings visit'
+            Press $nav
+            $setting=Await-UI {Control $main '^(灵动岛|Dynamic Island)$'} 'preference after closing'
+            $p=$null
+            if($setting.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern,[ref]$p)){
+              if ($p.Current.ToggleState.ToString() -ne 'Off') {throw 'Settings state stale after closing'}
+              Report 'Settings shows off after island close'
+            }
             Close-App
             Boot
             if(Island){throw 'Island appeared after opting out'}
