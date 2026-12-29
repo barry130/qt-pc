@@ -42,8 +42,8 @@ describe("窗口 label 跨端契约", () => {
     expect(read("src-tauri/src/mini_window.rs")).toContain(
       `pub const MINI_WINDOW_LABEL: &str = "${MINI_WINDOW_LABEL}";`,
     );
-    expect(read("src-tauri/src/island_window.rs")).toContain(
-      `pub const ISLAND_WINDOW_LABEL: &str = "${ISLAND_WINDOW_LABEL}";`,
+    expect(read("src-tauri/src/ipc_guard.rs")).toContain(
+      `pub(crate) const ISLAND_WINDOW_LABEL: &str = "${ISLAND_WINDOW_LABEL}";`,
     );
   });
 
