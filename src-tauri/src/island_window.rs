@@ -1,4 +1,4 @@
-//! 灵动岛独立于主窗口和迷你模式。只记住开关，每次启动都以收起状态定位。
+//! 灵动岛独立于主窗口和迷你模式。偏好只保存在本机，每次启动都以收起状态定位。
 use serde::{Deserialize, Serialize};
 use tauri::{
     AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindow,
@@ -7,61 +7,181 @@ use tauri::{
 
 use crate::db::Database;
 use crate::db::store::{get_setting, set_setting};
+use crate::ipc_guard::ISLAND_WINDOW_LABEL;
 use crate::{AppState, MAIN_WINDOW_LABEL, tray};
 
-pub const ISLAND_WINDOW_LABEL: &str = "island";
 const ENABLED_KEY: &str = "island.enabled";
-const COMPACT: (f64, f64) = (330.0, 48.0);
-const EXPANDED: (f64, f64) = (380.0, 152.0);
-const WITH_LYRICS: (f64, f64) = (380.0, 248.0);
+const OPTIONS_KEY: &str = "native.island.options";
 
-// 窗口操作可能同步等待系统消息循环。只在异步命令和后台任务里取锁。
-static WINDOW_OPS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum Shape {
+    #[default]
+    Capsule,
+    Notch,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct IslandOptions {
+    width: u16,
+    x: u8,
+    y: u8,
+    shape: Shape,
+    lines: u8,
+    expanded_lines: u8,
+    click_through: bool,
+    opacity: u8,
+    idle_clock: bool,
+    font_size: u8,
+    show_cover: bool,
+    show_waveform: bool,
+    show_translation: bool,
+    hover_expand: bool,
+    calendar_on_idle: bool,
+    sunday_first: bool,
+    hour12: bool,
+}
+
+impl Default for IslandOptions {
+    fn default() -> Self {
+        Self {
+            width: 330,
+            x: 50,
+            y: 1,
+            shape: Shape::Capsule,
+            lines: 1,
+            expanded_lines: 3,
+            click_through: false,
+            opacity: 75,
+            idle_clock: true,
+            font_size: 14,
+            show_cover: true,
+            show_waveform: true,
+            show_translation: true,
+            hover_expand: true,
+            calendar_on_idle: false,
+            sunday_first: false,
+            hour12: false,
+        }
+    }
+}
+
+impl IslandOptions {
+    fn normalized(mut self) -> Self {
+        self.width = self.width.clamp(260, 900);
+        self.x = self.x.min(100);
+        self.y = self.y.min(100);
+        self.lines = self.lines.clamp(1, 3);
+        self.expanded_lines = self.expanded_lines.clamp(1, 3);
+        self.opacity = self.opacity.clamp(20, 100);
+        self.font_size = self.font_size.clamp(12, 20);
+        self
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+enum View {
+    #[default]
+    Compact,
+    Music,
+    Lyrics,
+    Calendar,
+}
+
+impl View {
+    fn dimensions(self, options: IslandOptions) -> (f64, f64) {
+        let width = f64::from(options.width);
+        // 收起时每行只占一行。展开时当前句可换行一次，译文另占一行。
+        let extra = f64::from(options.font_size.saturating_sub(14));
+        match self {
+            Self::Compact => {
+                let lines = f64::from(options.lines);
+                (width, 48.0 + 16.0 * (lines - 1.0) + extra * lines)
+            }
+            Self::Music => (width.max(380.0), 152.0),
+            Self::Lyrics => {
+                let lines = f64::from(options.expanded_lines);
+                let translation = if options.show_translation { 19.0 + extra } else { 0.0 };
+                (width.max(380.0), 191.0 + 19.0 * (lines - 1.0) + extra * (lines + 1.0) + translation)
+            }
+            Self::Calendar => (width.max(380.0), 352.0),
+        }
+    }
+
+    fn ignores_mouse(self, options: IslandOptions) -> bool {
+        self == Self::Compact && options.click_through
+    }
+}
+
+// 只在后台任务中等待窗口操作。启动恢复在主线程注册状态，展开与换页无需读库。
+#[derive(Default)]
+struct IslandState {
+    options: IslandOptions,
+    view: View,
+}
+
+type WindowOps = tokio::sync::Mutex<IslandState>;
+
+fn offset(work: u32, size: u32, percent: u8) -> i32 {
+    if percent == 50 {
+        // 奇数宽度与偶数宽度切换时保持相同的物理中心。
+        return (work / 2 - size / 2) as i32;
+    }
+    (f64::from(work - size) * f64::from(percent) / 100.0).round() as i32
+}
 
 fn bounds(
     origin: PhysicalPosition<i32>,
     work: PhysicalSize<u32>,
     scale: f64,
-    dimensions: (f64, f64),
+    options: IslandOptions,
+    view: View,
 ) -> (PhysicalPosition<i32>, PhysicalSize<u32>) {
-    let (width, height) = dimensions;
+    let (width, height) = view.dimensions(options);
     let size = PhysicalSize::new(
         work.width.min((width * scale).round() as u32),
         work.height.min((height * scale).round() as u32),
     );
-    let top = (10.0 * scale).round() as u32;
+    let y = if options.shape == Shape::Notch { 0 } else { options.y };
     let position = PhysicalPosition::new(
-        // 150% 缩放下收起宽度为 495 个物理像素。分别取两个中心，
-        // 避免先对差值取整导致展开时中心向右跳一个像素。
-        origin.x + (work.width / 2 - size.width / 2) as i32,
-        origin.y + top.min(work.height - size.height) as i32,
+        origin.x + offset(work.width, size.width, options.x),
+        origin.y + offset(work.height, size.height, y),
     );
     (position, size)
 }
 
-fn layout(window: &WebviewWindow, dimensions: (f64, f64)) -> tauri::Result<()> {
-    // 工作区排除了顶部任务栏 / 菜单栏，坐标可为负，避免混用逻辑像素和物理像素。
+fn layout(window: &WebviewWindow, options: IslandOptions, view: View) -> tauri::Result<()> {
+    // 先穿透再收起，先展开再接管点击，避免调整尺寸时截获浏览器的点击。
+    let pass = view.ignores_mouse(options);
+    if pass {
+        window.set_ignore_cursor_events(true)?;
+    }
     if let Some(monitor) = window.primary_monitor()? {
         let area = monitor.work_area();
-        let (position, size) = bounds(area.position, area.size, monitor.scale_factor(), dimensions);
+        let (position, size) = bounds(area.position, area.size, monitor.scale_factor(), options, view);
         window.set_size(size)?;
         window.set_position(position)?;
     } else {
-        let (width, height) = dimensions;
+        let (width, height) = view.dimensions(options);
         window.set_size(tauri::LogicalSize::new(width, height))?;
         window.center()?;
+    }
+    if !pass {
+        window.set_ignore_cursor_events(false)?;
     }
     Ok(())
 }
 
-fn create(app: &AppHandle) -> Result<(), String> {
+fn create(app: &AppHandle, options: IslandOptions) -> Result<(), String> {
+    let (width, height) = View::Compact.dimensions(options);
     let window = WebviewWindowBuilder::new(
         app,
         ISLAND_WINDOW_LABEL,
         WebviewUrl::App("island.html".into()),
     )
     .title("轻听灵动岛")
-    .inner_size(COMPACT.0, COMPACT.1)
+    .inner_size(width, height)
     .decorations(false)
     .transparent(true)
     .shadow(false)
@@ -75,7 +195,7 @@ fn create(app: &AppHandle) -> Result<(), String> {
     .additional_browser_args(crate::webview_mem::BROWSER_ARGS)
     .build()
     .map_err(|e| format!("创建灵动岛失败：{e}"))?;
-    if let Err(e) = layout(&window, COMPACT).and_then(|()| window.show()) {
+    if let Err(e) = layout(&window, options, View::Compact).and_then(|()| window.show()) {
         let _ = window.destroy();
         return Err(format!("显示灵动岛失败：{e}"));
     }
@@ -90,11 +210,67 @@ fn save(db: &Database, enabled: bool) -> Result<(), String> {
     db.with(|conn| set_setting(conn, ENABLED_KEY, if enabled { "true" } else { "false" }))
 }
 
+fn load_options(db: &Database) -> Result<IslandOptions, String> {
+    let saved = db.with(|conn| get_setting(conn, OPTIONS_KEY))?;
+    Ok(saved.as_deref()
+        .and_then(|json| serde_json::from_str::<IslandOptions>(json).ok())
+        .unwrap_or_default()
+        .normalized())
+}
+
 pub fn restore(app: &AppHandle) -> Result<(), String> {
-    if let Some(db) = &app.state::<AppState>().db
-        && preference(db)?
-    {
-        create(app)?;
+    let state = app.state::<AppState>();
+    let options = state.db.as_deref()
+        .and_then(|db| load_options(db).map_err(|e| log::warn!("[island] {e}")).ok())
+        .unwrap_or_default();
+    app.manage(WindowOps::new(IslandState { options, view: View::Compact }));
+    if let Some(db) = &state.db && preference(db)? {
+        create(app, options)?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn get_island_options(app: AppHandle) -> IslandOptions {
+    app.state::<WindowOps>().lock().await.options
+}
+
+#[tauri::command]
+pub async fn set_island_options(window: WebviewWindow, options: IslandOptions) -> Result<(), String> {
+    if window.label() != MAIN_WINDOW_LABEL {
+        return Err("请在主窗口设置灵动岛".into());
+    }
+    let app = window.app_handle();
+    let ops = app.state::<WindowOps>();
+    let mut state = ops.lock().await;
+    let options = options.normalized();
+    let app_state = app.state::<AppState>();
+    let db = app_state.db.as_deref().ok_or("无法保存灵动岛设置")?;
+    if options == state.options {
+        return Ok(());
+    }
+    let json = serde_json::to_string(&options).map_err(|e| format!("{e}"))?;
+    let island = app.get_webview_window(ISLAND_WINDOW_LABEL);
+    let previous = state.options;
+    let view = state.view;
+    let needs_layout = view.dimensions(options) != view.dimensions(previous)
+        || view.ignores_mouse(options) != view.ignores_mouse(previous)
+        || (options.x, options.y, options.shape) != (previous.x, previous.y, previous.shape);
+    let save = || -> Result<(), String> {
+        if let Some(win) = &island && needs_layout {
+            layout(win, options, state.view).map_err(|e| format!("调整灵动岛失败：{e}"))?;
+        }
+        db.with(|conn| set_setting(conn, OPTIONS_KEY, &json))
+    };
+    if let Err(e) = save() {
+        if let Some(win) = &island && needs_layout {
+            let _ = layout(win, previous, view);
+        }
+        return Err(e);
+    }
+    state.options = options;
+    if let Some(win) = island {
+        let _ = win.emit_to(ISLAND_WINDOW_LABEL, "island-options", options);
     }
     Ok(())
 }
@@ -105,12 +281,14 @@ pub fn is_active(app: &AppHandle) -> bool {
 
 #[tauri::command]
 pub async fn get_island_enabled(app: AppHandle) -> bool {
-    let _guard = WINDOW_OPS.lock().await;
+    let ops = app.state::<WindowOps>();
+    let _guard = ops.lock().await;
     is_active(&app)
 }
 
 async fn change(app: &AppHandle, requested: Option<bool>) -> Result<bool, String> {
-    let _guard = WINDOW_OPS.lock().await;
+    let ops = app.state::<WindowOps>();
+    let mut runtime = ops.lock().await;
     let existing = app.get_webview_window(ISLAND_WINDOW_LABEL);
     let enabled = requested.unwrap_or(existing.is_none());
     let state = app.state::<AppState>();
@@ -121,12 +299,13 @@ async fn change(app: &AppHandle, requested: Option<bool>) -> Result<bool, String
         save(db, enabled)?;
         let result = match existing {
             Some(window) => window.destroy().map_err(|e| format!("关闭灵动岛失败：{e}")),
-            None => create(app),
+            None => create(app, runtime.options),
         };
         if let Err(e) = result {
             save(db, previous)?;
             return Err(e);
         }
+        runtime.view = View::Compact;
         tray::sync_island_checked(app, enabled);
         let _ = app.emit_to(MAIN_WINDOW_LABEL, "island-window-changed", enabled);
     }
@@ -149,18 +328,42 @@ pub fn request_change(app: &AppHandle, enabled: Option<bool>) {
     });
 }
 
+pub fn toggle_panel(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window(ISLAND_WINDOW_LABEL) {
+        let _ = win.emit_to(ISLAND_WINDOW_LABEL, "island-toggle-panel", ());
+    }
+}
+
 #[tauri::command]
-pub async fn set_island_expanded(window: WebviewWindow, expanded: bool, lyrics: bool) -> Result<(), String> {
+pub async fn set_island_expanded(
+    window: WebviewWindow,
+    expanded: bool,
+    lyrics: bool,
+    calendar: Option<bool>,
+) -> Result<(), String> {
     if window.label() != ISLAND_WINDOW_LABEL {
         return Err("仅灵动岛可调整自身大小".into());
     }
-    let _guard = WINDOW_OPS.lock().await;
-    let dimensions = match (expanded, lyrics) {
-        (false, _) => COMPACT,
-        (true, false) => EXPANDED,
-        (true, true) => WITH_LYRICS,
+    let ops = window.state::<WindowOps>();
+    let mut state = ops.lock().await;
+    let view = if !expanded {
+        View::Compact
+    } else if calendar == Some(true) {
+        View::Calendar
+    } else if lyrics {
+        View::Lyrics
+    } else {
+        View::Music
     };
-    layout(&window, dimensions).map_err(|e| e.to_string())
+    if state.view == view {
+        return Ok(());
+    }
+    if let Err(e) = layout(&window, state.options, view) {
+        let _ = layout(&window, state.options, state.view);
+        return Err(format!("调整灵动岛失败：{e}"));
+    }
+    state.view = view;
+    Ok(())
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -205,13 +408,35 @@ mod tests {
     fn expanding_keeps_center_and_respects_scaled_work_area() {
         let origin = PhysicalPosition::new(-1920, 36);
         let work = PhysicalSize::new(1920, 1044);
-        for (dimensions, height) in [(COMPACT, 72), (EXPANDED, 228), (WITH_LYRICS, 372)] {
-            let (pos, size) = bounds(origin, work, 1.5, dimensions);
+        let options = IslandOptions::default();
+        for (view, height) in [(View::Compact, 72), (View::Music, 228), (View::Lyrics, 372), (View::Calendar, 528)] {
+            let (pos, size) = bounds(origin, work, 1.5, options, view);
             assert_eq!(pos.x + size.width as i32 / 2, -960);
-            assert_eq!(pos.y, 51);
+            assert!((41..=46).contains(&pos.y));
             assert_eq!(size.height, height);
         }
         let tiny = PhysicalSize::new(320, 120);
-        assert_eq!(bounds(origin, tiny, 1.0, WITH_LYRICS), (origin, tiny));
+        assert_eq!(bounds(origin, tiny, 1.0, options, View::Lyrics), (origin, tiny));
+    }
+
+    #[test]
+    fn handles_legacy_and_invalid_settings_and_keeps_notch_at_top() {
+        let db = Database::open_in_memory().unwrap();
+        assert_eq!(load_options(&db).unwrap(), IslandOptions::default());
+        db.with(|c| set_setting(c, OPTIONS_KEY, "bad")).unwrap();
+        assert_eq!(load_options(&db).unwrap(), IslandOptions::default());
+        db.with(|c| set_setting(c, OPTIONS_KEY,
+            r#"{"width":9999,"lines":4,"expandedLines":0,"x":125,"y":100,"clickThrough":true}"#)).unwrap();
+        let mut options = load_options(&db).unwrap();
+        assert_eq!((options.width, options.lines, options.expanded_lines, options.x), (900, 3, 1, 100));
+        assert!(View::Compact.ignores_mouse(options));
+        assert!(!View::Music.ignores_mouse(options));
+        assert!(!View::Calendar.ignores_mouse(options));
+        let origin = PhysicalPosition::new(-1440, -900);
+        let work = PhysicalSize::new(1440, 900);
+        let (pos, size) = bounds(origin, work, 1.25, options, View::Compact);
+        assert_eq!((pos.x, pos.y, size.height), (-1125, -100, 100));
+        options.shape = Shape::Notch;
+        assert_eq!(bounds(origin, work, 1.25, options, View::Calendar).0.y, -900);
     }
 }

@@ -6,6 +6,7 @@ body.island-window {
   --island-ink: #f7f7fb;
   --island-secondary: #b4b3bf;
   --island-light: #c6bdff;
+  --island-lyric-size: 14px;
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
@@ -13,8 +14,9 @@ body.island-window {
   height: 100vh;
   padding: 6px 13px 6px 7px;
   overflow: hidden;
-  border-radius: 24px;
-  background: radial-gradient(ellipse at top left, #272439, transparent 72%), #0d0e16;
+  border-radius: 999px;
+  background: radial-gradient(ellipse at top left, #26243e, transparent 65%),
+    radial-gradient(ellipse at bottom right, #16182b, transparent 60%), #0c0d15;
   box-shadow: inset 0 0 0 1px #ffffff1f;
   color: var(--island-ink);
   font: 500 13px/1.35 var(--app-font-family);
@@ -33,10 +35,18 @@ body.island-window {
   outline-offset: -2px;
 }
 
-.island-summary {
+.island-head {
+  display: flex;
+  align-items: center;
   gap: 10px;
   min-height: 100%;
-  width: 100%;
+}
+
+.island-summary {
+  flex: 1;
+  min-width: 0;
+  gap: 10px;
+  height: 100%;
   text-align: left;
 }
 
@@ -72,14 +82,18 @@ body.island-window {
 }
 
 .island-title { font-weight: 600; }
+.island-summary:has(.island-text:first-child) { padding-left: 5px; }
 .island-artist { font-size: 12px; margin-top: 3px; color: var(--island-secondary); }
 
 .island-signal {
   display: grid;
   place-items: center;
-  width: 24px;
+  flex: none;
+  min-width: 20px;
   color: var(--island-light);
 }
+
+.island-signal:empty { display: none; }
 
 .island-bars {
   display: flex;
@@ -107,9 +121,25 @@ body.island-window {
   padding: 12px 16px 10px;
   animation: island-open var(--motion-base) var(--motion-ease-out-soft);
   transform-origin: top center;
+  overflow-y: auto;
 }
 
-.island[data-expanded="true"] .island-summary { min-height: 44px; border-radius: 11px; }
+.island[data-shape="notch"] {
+  border-radius: 0 0 22px 22px;
+  box-shadow: inset 1px -1px #ffffff14, inset -1px 0 #ffffff14;
+}
+
+.island[data-expanded="true"] .island-head { min-height: 44px; }
+.island[data-expanded="true"] .island-summary { height: 44px; border-radius: 11px; }
+.island-page {
+  flex: none;
+  justify-content: center;
+  color: #d1d4ff;
+  background: #ffffff10;
+  width: 33px;
+  height: 33px;
+}
+.island-page:hover, .island-month button:hover { background: #ffffff20; color: white; }
 .island[data-expanded="true"] .island-title { font-size: 15px; }
 .island[data-expanded="true"] .island-art { width: 44px; height: 44px; border-radius: 11px; }
 
@@ -117,23 +147,43 @@ body.island-window {
   display: flex;
   flex: 1;
   flex-direction: column;
-  justify-content: space-evenly;
+  min-height: 0;
+  justify-content: flex-end;
+  gap: 7px;
 }
 
-.island-now {
-  color: #eeeaff;
-  font-size: 14px;
+.island-compact-lines {
+  display: grid;
+  gap: 1px;
+  grid-template-columns: minmax(0, 1fr);
+  color: #c0bece;
+  font-size: calc(var(--island-lyric-size) - 2px);
+  line-height: calc(var(--island-lyric-size) + 1px);
+}
+
+.island-compact-lines > * {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.island-compact-lines strong {
+  color: #f4f3ff;
+  font-size: var(--island-lyric-size);
+  font-weight: 620;
+  line-height: calc(var(--island-lyric-size) + 5px);
 }
 
 .island-lyrics {
   display: grid;
   align-content: center;
   gap: 3px;
-  height: 104px;
+  flex: 1;
+  min-height: 0;
   text-align: center;
   color: var(--island-secondary);
-  font-size: 12px;
-  line-height: 16px;
+  font-size: calc(var(--island-lyric-size) - 2px);
+  line-height: calc(var(--island-lyric-size) + 2px);
   grid-template-columns: minmax(0, 1fr);
 }
 
@@ -151,20 +201,77 @@ body.island-window {
   overflow: hidden;
   overflow-wrap: anywhere;
   color: #f6f3ff;
-  font-size: 17px;
+  font-size: calc(var(--island-lyric-size) + 3px);
   font-weight: 650;
-  line-height: 22px;
+  line-height: calc(var(--island-lyric-size) + 8px);
 }
 
 .island-translation { color: #c4dfff; }
 
-.island-now, .island-lyrics {
+.island-compact-lines, .island-lyrics {
   animation: island-line 160ms ease-out;
 }
 
 @keyframes island-line {
   from { opacity: 0.65; transform: translateY(2px); }
   to { opacity: 1; transform: none; }
+}
+
+.island-clock {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  color: #d2d2ea;
+  font-variant-numeric: tabular-nums;
+}
+
+.island-clock b {
+  font-size: 17px;
+  color: white;
+  letter-spacing: 0.02em;
+}
+
+.island-clock span {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+
+.island-calendar {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  justify-content: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.island-month {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0 2px 5px 6px;
+}
+
+.island-month strong { font-size: 15px; }
+.island-month time { margin: 0 auto 0 7px; color: #bcdfff; }
+.island-month button { justify-content: center; min-height: 28px; padding: 0 7px; color: #dad7ff; }
+
+.island-days {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  place-items: center;
+  row-gap: 1px;
+}
+
+.island-days b { color: #b5b4c6; font-size: 11px; line-height: 21px; }
+.island-days span { border-radius: 50%; width: 26px; height: 26px; text-align: center; line-height: 26px; }
+.island-days[data-sunday-first="false"] :is(:nth-child(7n), :nth-child(7n - 1)),
+.island-days[data-sunday-first="true"] :is(:nth-child(7n), :nth-child(7n + 1)) { color: #b9caf3; }
+.island-days span[aria-current="date"] {
+  background: linear-gradient(135deg, #c7b8ff, #a7e1ff);
+  font-weight: 700;
+  color: #111125;
 }
 
 .island-progress {
@@ -198,6 +305,7 @@ body.island-window {
   justify-content: space-between;
 }
 
+.island-actions { flex: none; }
 .island-transport { gap: 14px; }
 .island-actions button { justify-content: center; width: 34px; height: 34px; }
 .island-actions > button { color: var(--island-secondary); }

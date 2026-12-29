@@ -1,8 +1,8 @@
-import { useState } from "react";
-import { ArrowDown, ArrowUp, Plus } from "lucide-react";
-import { Button, Checkbox, IconButton, Modal, Select } from "@/components/ui";
+import { useId, useState } from "react";
+import { ArrowDown, ArrowLeft, ArrowUp, AudioLines, Plus } from "lucide-react";
+import { Button, Checkbox, IconButton, Modal, Select, Tabs } from "@/components/ui";
 import { useT } from "@/lib/i18n";
-import { stripErrorUrls } from "@/lib/utils";
+import { cn, stripErrorUrls } from "@/lib/utils";
 import { engineInvoke } from "@/source-engine/client";
 import {
   borrowable, canMatch, lineKey, moved, moveVisibleLine, orderedLines, removeLine, replaceRoutes, routeQualityName, setOrder, supportsData, withExternalLines,
@@ -14,6 +14,8 @@ import {
 import { HttpRouteForm } from "./HttpRouteForm";
 import { PluginRouteSync } from "./PluginRouteSync";
 
+const routeSections = ["own", "fallback", "data"] as const;
+
 const capabilities: DataCapability[] = ["search", "artist", "album", "latest", "hotWords", "playlists", "charts", "lyric", "cover", "account"];
 
 function toggle<T>(list: T[] = [], item: T): T[] {
@@ -23,7 +25,7 @@ function toggle<T>(list: T[] = [], item: T): T[] {
 function Arrows({ index, count, name, onMove }: { index: number; count: number; name: string; onMove: (delta: number) => void }) {
   const t = useT();
   return (
-    <div className="flex shrink-0 items-center gap-0.5">
+    <div className="flex shrink-0 items-center gap-0.5 rounded-lg bg-muted/65 p-0.5">
       <IconButton disabled={index === 0} label={t("plugin.up") + " " + name} onClick={() => onMove(-1)}><ArrowUp /></IconButton>
       <IconButton disabled={index + 1 === count} label={t("plugin.down") + " " + name} onClick={() => onMove(1)}><ArrowDown /></IconButton>
     </div>
@@ -42,14 +44,14 @@ function PriorityList<T>({ choices, selected, identify, onChange }: {
   const active = new Set(selected.map(identify));
   const rows = [...selected, ...choices.map(choice => choice.ref).filter(item => !active.has(identify(item)))];
   return (
-    <div className="divide-y divide-border/50">
+    <div className="divide-y divide-border/60 rounded-xl border border-border/70">
       {rows.map((item, index) => {
         const id = identify(item);
         const name = names.get(id) ?? id + " · " + t("plugin.unavailable");
         const checked = index < selected.length;
         return (
-          <div className="flex min-h-9 items-center justify-between gap-3 py-1" key={id}>
-            <Checkbox label={name} checked={checked} onChange={() =>
+          <div className="flex min-h-11 items-center justify-between gap-3 px-3 py-2" key={id}>
+            <Checkbox label={<span className="min-w-0 break-words">{name}</span>} checked={checked} onChange={() =>
               onChange(checked ? selected.filter(other => identify(other) !== id) : [...selected, item])} />
             {checked && <Arrows index={index} count={selected.length} name={name}
               onMove={delta => onChange(moved(selected, index, delta))} />}
@@ -69,6 +71,9 @@ export function PluginRoutes({ state, manifest, defaults, onClose, onSaved }: {
 }) {
   const t = useT();
   const { platform } = manifest;
+  const id = useId();
+  const tabId = (value: typeof routeSections[number]) => `${id}-${value}`;
+  const panelId = `${id}-panel`;
   const [draft, setDraft] = useState<PlatformRoutes>(state.routes[platform] ?? {});
   const [section, setSection] = useState<"own" | "fallback" | "data">("own");
   const [quality, setQuality] = useState("");
@@ -81,6 +86,8 @@ export function PluginRoutes({ state, manifest, defaults, onClose, onSaved }: {
   const onDevice = (line: LineDescriptor) => !line.systems || line.systems.includes(state.platform);
   const lines = order.filter(onDevice);
   const qualities = Array.from(new Set(["128", "320", "flac", "flac24bit", ...lines.flatMap(line => line.qualities)]));
+  const scopedOrder = purpose && quality ? draft.byPurpose?.[`${purpose}:${quality}`]
+    : quality ? draft.byQuality?.[quality] : purpose ? draft.byPurpose?.[purpose] : draft.order;
   const fallback = draft.fallback ?? defaults;
   const other = borrowable(state, platform);
   const own = orderedLines(manifest, draft, "", "").filter(onDevice).map(line => ({
@@ -121,14 +128,28 @@ export function PluginRoutes({ state, manifest, defaults, onClose, onSaved }: {
   };
 
   return (
-    <Modal open title={manifest.name} size="lg" onClose={onClose} dismissible={!busy}
-      footer={!editor && <>
+    <Modal open title={editor ? t(editor.line ? "plugin.lineEdit" : "plugin.newLine") : manifest.name}
+      description={editor ? manifest.name : undefined}
+      icon={editor ? undefined : <AudioLines className="size-5" aria-hidden="true" />}
+      headerLeft={editor ? <IconButton label={t("common.cancel")} disabled={busy} onClick={() => setEditor(null)}>
+        <ArrowLeft />
+      </IconButton> : undefined}
+      size="lg" viewportFraction={0.88} onClose={editor ? () => setEditor(null) : onClose} dismissible={!busy} closeOnBackdrop={false}
+      bodyClassName="px-4 py-4 sm:px-6"
+      bodyHeader={editor ? undefined : <div className="shrink-0 border-b border-border/60 px-4 py-2.5 sm:px-6">
+        <Tabs value={section} tabs={routeSections.map(value => ({ value, label: t(`plugin.${value}`) }))}
+          onChange={setSection} label={manifest.name} tabId={tabId} panelId={() => panelId} disabled={busy} />
+      </div>}
+      footer={editor ? <>
+        <Button variant="ghost" disabled={busy} onClick={() => setEditor(null)}>{t("plugin.cancel")}</Button>
+        <Button variant="primary" disabled={busy} loading={busy} type="submit" form={`${id}-http`}>{t("plugin.save")}</Button>
+      </> : <>
         <Button variant="ghost" className="mr-auto" title={t("plugin.resetHint")} disabled={busy}
           onClick={() => setDraft({ customLines: draft.customLines, noBorrow: draft.customLines?.map(row => row.id) })}>{t("plugin.reset")}</Button>
         <Button variant="ghost" disabled={busy} onClick={onClose}>{t("plugin.cancel")}</Button>
-        <Button variant="primary" disabled={busy} onClick={() => void save()}>{t("plugin.save")}</Button>
+        <Button variant="primary" disabled={busy} loading={busy} onClick={() => void save()}>{t("plugin.save")}</Button>
       </>}>
-      {editor ? <HttpRouteForm line={editor.line} choices={qualities} onCancel={() => setEditor(null)}
+      {editor ? <HttpRouteForm formId={`${id}-http`} line={editor.line} choices={qualities} busy={busy} onBusy={setBusy}
         onApply={async line => {
           const rows = draft.customLines ?? [];
           const customLines = editor.line ? rows.map(row => row.id === line.id ? line : row) : [...rows, line];
@@ -136,54 +157,64 @@ export function PluginRoutes({ state, manifest, defaults, onClose, onSaved }: {
           await validate({ ...draft, customLines, noBorrow });
           patch({ customLines, noBorrow });
           setEditor(null);
-        }} /> : <fieldset disabled={busy} className="min-w-0 space-y-4 text-xs">
-        <div className="flex flex-wrap gap-1">
-          {(["own", "fallback", "data"] as const).map(tab =>
-            <Button variant="choice" selected={section === tab} key={tab} onClick={() => setSection(tab)}>
-              {t(`plugin.${tab}`)}
-            </Button>)}
-        </div>
+        }} /> : <div id={panelId} role="tabpanel" aria-labelledby={tabId(section)}>
+        <fieldset disabled={busy} className="min-w-0 space-y-4 text-xs">
         {section === "own" && <>
-          <div className="flex flex-wrap gap-2">
-            <Select className="w-36" aria-label={t("plugin.allPurposes")} value={purpose} onChange={e => setPurpose(e.target.value)}>
-              <option value="">{t("plugin.allPurposes")}</option>
-              {(["play", "preload", "download"] as const).map(key => <option key={key} value={key}>{t(`plugin.${key}`)}</option>)}
-            </Select>
-            <Select className="w-36" aria-label={t("plugin.allQualities")} value={quality} onChange={e => setQuality(e.target.value)}>
-              <option value="">{t("plugin.allQualities")}</option>
-              {qualities.map(key => <option key={key} value={key}>{routeQualityName(manifest, key)}</option>)}
-            </Select>
-            <Button variant="ghost" onClick={() => setDraft(setOrder(draft, purpose, quality))}>{t("plugin.inherit")}</Button>
+          <div className="rounded-xl border border-border/60 bg-muted/35 p-3">
+            <div className="grid grid-cols-2 items-end gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]">
+              <label className="grid min-w-0 gap-1.5 font-medium">
+                {t("plugin.purpose")}
+                <Select aria-label={t("plugin.allPurposes")} disabled={busy} value={purpose} onChange={e => setPurpose(e.target.value)}>
+                  <option value="">{t("plugin.allPurposes")}</option>
+                  {(["play", "preload", "download"] as const).map(key => <option key={key} value={key}>{t(`plugin.${key}`)}</option>)}
+                </Select>
+              </label>
+              <label className="grid min-w-0 gap-1.5 font-medium">
+                {t("plugin.qualityScope")}
+                <Select aria-label={t("plugin.allQualities")} disabled={busy} value={quality} onChange={e => setQuality(e.target.value)}>
+                  <option value="">{t("plugin.allQualities")}</option>
+                  {qualities.map(key => <option key={key} value={key}>{routeQualityName(manifest, key)}</option>)}
+                </Select>
+              </label>
+              <Button variant="outline" className="col-span-2 justify-self-start sm:col-span-1" disabled={!scopedOrder}
+                onClick={() => setDraft(setOrder(draft, purpose, quality))}>{t("plugin.inherit")}</Button>
+            </div>
+            <p className="mt-2 leading-relaxed text-muted-foreground">{t("plugin.priority")}</p>
           </div>
-          <p className="text-muted-foreground">{t("plugin.priority")}</p>
-          <div className="divide-y divide-border/60">
+          <div className="grid gap-2">
             {lines.map((line, index) => {
               const customLine = draft.customLines?.find(item => item.id === line.id);
+              const enabled = !draft.disabled?.includes(line.id);
+              const available = line.qualities.map(key => line.requiresLogin ? routeQualityName(manifest, key) : key);
               return (
-                <div key={line.id} className="flex items-center gap-3 py-3">
-                  <div className="min-w-0 flex-1 space-y-2">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <Checkbox label={line.name} checked={!draft.disabled?.includes(line.id)}
+                <div key={line.id} className={cn("rounded-xl border border-border/75 bg-card px-3 py-2.5",
+                  !enabled && "bg-muted/35")}>
+                  <div className="flex items-start justify-between gap-2.5">
+                    <div className="min-w-0 space-y-1">
+                      <Checkbox label={<span className="min-w-0 break-words font-semibold">{line.name}</span>} checked={enabled}
                         onChange={() => patch({ disabled: toggle(draft.disabled, line.id) })} />
-                      {line.requiresLogin && <span className="text-muted-foreground">{t("plugin.login")}</span>}
-                      {customLine && <>
-                        <Button variant="link" onClick={() => setEditor({ line: customLine })}>{t("plugin.edit")}</Button>
-                        <Button variant="link" onClick={() => setDraft(removeLine(draft, platform, customLine))}>{t("plugin.remove")}</Button>
-                      </>}
+                      {line.requiresLogin && <p className="pl-5 text-muted-foreground">{t("plugin.login")}</p>}
                     </div>
-                    <div className="flex flex-wrap items-center gap-3 text-muted-foreground">
-                      <span className="break-all">{line.qualities.map(id => line.requiresLogin ? routeQualityName(manifest, id) : id).join(" · ")}</span>
-                      {line.borrow !== false && platform !== "bili" &&
-                        <Checkbox label={t("plugin.borrow")} checked={!draft.noBorrow?.includes(line.id)}
-                          onChange={() => patch({ noBorrow: toggle(draft.noBorrow, line.id) })} />}
-                      {line.download !== false && <Checkbox label={t("plugin.download")} checked={!draft.noDownload?.includes(line.id)}
-                        onChange={() => patch({ noDownload: toggle(draft.noDownload, line.id) })} />}
-                    </div>
+                    <Arrows name={line.name} index={index} count={lines.length} onMove={delta => {
+                      const ids = moveVisibleLine(order, lines, index, delta);
+                      setDraft(setOrder(draft, purpose, quality, ids));
+                    }} />
                   </div>
-                  <Arrows name={line.name} index={index} count={lines.length} onMove={delta => {
-                    const ids = moveVisibleLine(order, lines, index, delta);
-                    setDraft(setOrder(draft, purpose, quality, ids));
-                  }} />
+                  <p className="mt-1.5 break-words pl-5 leading-relaxed text-muted-foreground">{[...new Set(available)].join(" · ")}</p>
+                  {(customLine || (line.borrow !== false && platform !== "bili") || line.download !== false) &&
+                    <div className="mt-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t border-border/60 pt-2 pl-5">
+                      <div className="flex flex-wrap gap-x-4 gap-y-1">
+                        {line.borrow !== false && platform !== "bili" &&
+                          <Checkbox label={t("plugin.borrow")} checked={!draft.noBorrow?.includes(line.id)}
+                            onChange={() => patch({ noBorrow: toggle(draft.noBorrow, line.id) })} />}
+                        {line.download !== false && <Checkbox label={t("plugin.download")} checked={!draft.noDownload?.includes(line.id)}
+                          onChange={() => patch({ noDownload: toggle(draft.noDownload, line.id) })} />}
+                      </div>
+                      {customLine && <div className="flex gap-2">
+                        <Button variant="link" onClick={() => setEditor({ line: customLine })}>{t("plugin.edit")}</Button>
+                        <Button variant="link" className="text-destructive" onClick={() => setDraft(removeLine(draft, platform, customLine))}>{t("plugin.remove")}</Button>
+                      </div>}
+                    </div>}
                 </div>
               );
             })}
@@ -194,7 +225,7 @@ export function PluginRoutes({ state, manifest, defaults, onClose, onSaved }: {
             <Button variant="ghost" onClick={() => void previewOrder()}>{t("plugin.previewOrder")}</Button>
           </div>
           {preview && preview.purpose === (purpose || "play") && preview.quality === (quality || "320") && (
-            <div role="status">
+            <div role="status" className="space-y-2 rounded-xl border border-border/65 bg-muted/35 p-3">
               <p className="font-medium">{t("plugin.activeOrder", {
                 purpose: t(`plugin.${preview.purpose as "play" | "preload" | "download"}`), quality: routeQualityName(manifest, preview.quality),
               })}</p>
@@ -205,8 +236,8 @@ export function PluginRoutes({ state, manifest, defaults, onClose, onSaved }: {
           )}
         </>}
         {section === "fallback" && <>
-          <label className="flex items-center justify-between gap-2">{t("plugin.strategy")}
-            <Select className="w-48" value={draft.strategy ?? "original"}
+          <label className="grid items-center gap-2 rounded-xl border border-border/60 bg-muted/35 p-3 font-medium sm:grid-cols-[1fr_minmax(0,15rem)]">{t("plugin.strategy")}
+            <Select disabled={busy} value={draft.strategy ?? "original"}
               onChange={e => patch({ strategy: e.target.value as PlatformRoutes["strategy"] })}>
               <option value="original">{t("plugin.original")}</option>
               <option value="quality">{t("plugin.qualityFirst")}</option>
@@ -217,7 +248,7 @@ export function PluginRoutes({ state, manifest, defaults, onClose, onSaved }: {
           {platform === "bili" ? <p>{t("plugin.isolated")}</p> : <>
             <Checkbox label={t("plugin.allowMatch")} checked={draft.allowMatch !== false}
               onChange={() => patch({ allowMatch: draft.allowMatch === false })} />
-            <div className="font-medium">{t("plugin.available")}</div>
+            <h3 className="font-semibold">{t("plugin.available")}</h3>
             <p className="text-muted-foreground">{t("plugin.crossHint")}</p>
             {!other.length && <p>{t("plugin.emptyCross")}</p>}
             <PriorityList choices={other} identify={lineKey} selected={fallback} onChange={next => patch({
@@ -226,7 +257,7 @@ export function PluginRoutes({ state, manifest, defaults, onClose, onSaved }: {
             })} />
           </>}
           {draft.strategy === "custom" && <>
-            <div className="font-medium">{t("plugin.custom")}</div>
+            <h3 className="font-semibold">{t("plugin.custom")}</h3>
             <p className="text-muted-foreground">{t("plugin.customHint")}</p>
             <PriorityList choices={custom} identify={lineKey}
               selected={draft.customOrder ?? [...own.map(item => item.ref), ...fallback]}
@@ -234,7 +265,7 @@ export function PluginRoutes({ state, manifest, defaults, onClose, onSaved }: {
           </>}
         </>}
         {section === "data" && <>
-          <div className="flex flex-wrap gap-4">
+          <div className="grid grid-cols-2 gap-3 rounded-xl border border-border/60 bg-muted/35 p-3 sm:grid-cols-3">
             {capabilities.filter(key => supportsData(manifest, key)).map(key => (
               <Checkbox key={key} label={t(`plugin.${key}`)} checked={!draft.disabledData?.includes(key)}
                 onChange={() => patch({ disabledData: toggle(draft.disabledData, key) })} />
@@ -253,7 +284,7 @@ export function PluginRoutes({ state, manifest, defaults, onClose, onSaved }: {
             const selected = draft.dataOrder?.[kind] ?? [platform, ...(useWyy ? ["wyy"] : [])];
             return (
               <div key={kind}>
-                <div className="mb-2 font-medium">{t("plugin.priorityData", { name: t(`plugin.${kind}`) })}</div>
+                <h3 className="mb-2 font-semibold">{t("plugin.priorityData", { name: t(`plugin.${kind}`) })}</h3>
                 <PriorityList choices={choices} selected={selected} identify={value => value}
                   onChange={next => patch({ dataOrder: { ...draft.dataOrder, [kind]: next } })} />
               </div>
@@ -264,7 +295,8 @@ export function PluginRoutes({ state, manifest, defaults, onClose, onSaved }: {
           <PluginRouteSync platform={platform} name={manifest.name} revision={state.revision}
             draft={draft} onRead={setDraft} busy={busy} onBusy={setBusy} />}
         {error && <p role="alert" className="text-destructive">{error}</p>}
-      </fieldset>}
+        </fieldset>
+      </div>}
     </Modal>
   );
 }

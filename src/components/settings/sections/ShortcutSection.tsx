@@ -15,6 +15,7 @@ const LABEL_KEYS: Record<string, MessageKey> = {
   mute: "player.mute",
   desktop_lyric: "settings.shortcut.desktopLyric",
   lock_lyric: "settings.shortcut.lockLyric",
+  island_panel: "island.togglePanel",
 };
 
 function actionLabel(id: string, tr: ReturnType<typeof useT>): string {
