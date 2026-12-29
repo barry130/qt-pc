@@ -1,6 +1,7 @@
 import { useEffect, useEffectEvent } from "react";
 import { emitTo, listen } from "@tauri-apps/api/event";
 import { useIslandEnabled } from "@/hooks/useIslandEnabled";
+import { useIslandLyric } from "@/hooks/useIslandLyric";
 import { useNowPlayingCover } from "@/hooks/useNowPlayingLocalMedia";
 import { useLocaleStore } from "@/lib/i18n";
 import { log } from "@/lib/logger";
@@ -57,16 +58,26 @@ function IslandPublisher() {
       && (status !== "playing" || playback?.cast?.capabilities.pause !== false);
   const canSkip = !live && !!playback?.queueLen;
 
+  const song = !live && track?.platform !== "podcast" && (status === "playing" || status === "paused")
+    ? track ?? null : null;
+  const lyric = useIslandLyric(song);
+
   // 只转发显示字段。播放地址、完整队列与账号信息留在主窗口。
   const publish = useEffectEvent(() => {
     const { positionMs, durationMs } = usePlayerStore.getState();
     const snapshot: IslandSnapshot = {
-      title: title ?? "", artist: artist ?? "", cover, status, live, canToggle, canSkip,
+      lyric, title: title ?? "", artist: artist ?? "", cover, status, live, canToggle, canSkip,
       positionMs: live ? 0 : positionMs, durationMs: live ? 0 : durationMs, locale, reduceMotion,
     };
     void emitTo(ISLAND_WINDOW_LABEL, "island-playback", snapshot)
       .catch(error => log.warn("island playback", error));
   });
+
+  useEffect(() => {
+    // Cover images can be large data URLs. Line changes must not resend them.
+    void emitTo(ISLAND_WINDOW_LABEL, "island-lyric", lyric)
+      .catch(error => log.warn("island lyric", error));
+  }, [lyric]);
 
   useEffect(() => {
     publish();

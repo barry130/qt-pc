@@ -4,7 +4,7 @@ import { ChevronUp, LoaderCircle, Maximize2, Music2, Pause, Play, Radio, RotateC
 import { useTauriEvent } from "@/hooks/useTauriEvent";
 import { useLocaleStore, useT } from "@/lib/i18n";
 import { formatTime } from "@/lib/lrc";
-import { islandAction, setIslandEnabled, setIslandExpanded, type IslandSnapshot } from "@/services/island";
+import { islandAction, setIslandEnabled, setIslandExpanded, type IslandLyric, type IslandSnapshot } from "@/services/island";
 import type { PositionChanged } from "@/types";
 import "./dynamic-island.css";
 
@@ -38,6 +38,8 @@ function Progress({ snapshot }: { snapshot: IslandSnapshot }) {
 export function DynamicIsland() {
   const tr = useT();
   const [snapshot, setSnapshot] = useState<IslandSnapshot | null>(null);
+  const [lyric, setLyric] = useState<IslandLyric | null>(null);
+  useTauriEvent<IslandLyric | null>("island-lyric", ({ payload }) => setLyric(payload));
   const [expanded, setExpanded] = useState(false);
   const [failed, setFailed] = useState(false);
   const timer = useRef<number | undefined>(undefined);
@@ -51,6 +53,7 @@ export function DynamicIsland() {
       document.documentElement.lang = payload.locale;
       useLocaleStore.getState().setLocale(payload.locale);
       setSnapshot(payload);
+      setLyric(payload.lyric ?? null);
       setFailed(false);
     }).then(stop => {
       if (disposed) return stop();
@@ -69,12 +72,24 @@ export function DynamicIsland() {
     void operation.catch(() => setFailed(true));
   }
 
+  const live = !!snapshot?.live;
+  const line = !live && (snapshot?.status === "playing" || snapshot?.status === "paused") ? lyric : null;
+  const hasLyrics = !!line?.current;
+  const sizedForLyrics = useRef(false);
+  useEffect(() => {
+    if (!expanded || sizedForLyrics.current === hasLyrics) return;
+    sizedForLyrics.current = hasLyrics;
+    void setIslandExpanded(true, hasLyrics).catch(() => setFailed(true));
+  }, [expanded, hasLyrics]);
+
   function resize(next: boolean, delay = 0) {
     window.clearTimeout(timer.current);
     const id = ++request.current;
     const apply = () => {
-      void setIslandExpanded(next).then(() => {
+      const showLyrics = next && hasLyrics;
+      void setIslandExpanded(next, showLyrics).then(() => {
         if (id !== request.current) return;
+        sizedForLyrics.current = showLyrics;
         setExpanded(next);
         if (next) run(islandAction("ready"));
       }).catch(() => {
@@ -86,7 +101,6 @@ export function DynamicIsland() {
   }
 
   const status = snapshot?.status;
-  const live = !!snapshot?.live;
   const playing = status === "playing";
   const loading = status === "buffering" || status === "loading";
   const title = snapshot?.title || (live ? tr("listening.live.title") : tr("island.idle"));
@@ -126,7 +140,9 @@ export function DynamicIsland() {
         onClick={() => resize(!expanded)}>
         <Cover key={snapshot?.cover} src={snapshot?.cover ?? null} live={live} />
         <span className="island-text" aria-live="polite">
-          <span className="island-title">{title}</span>
+          {!expanded && playing && line?.current
+            ? <span className="island-title island-now" key={line.current}>{line.current}</span>
+            : <span className="island-title">{title}</span>}
           {expanded && <span className="island-artist">{subtitle}</span>}
         </span>
         <span className="island-signal" aria-hidden="true">
@@ -140,6 +156,14 @@ export function DynamicIsland() {
       </button>
       {expanded && (
         <div className="island-panel">
+          {line?.current && (
+            <div className="island-lyrics" key={line.current}>
+              <span>{line.previous}</span>
+              <strong title={line.current}>{line.current}</strong>
+              {line.translation && <span className="island-translation" title={line.translation}>{line.translation}</span>}
+              <span>{line.next}</span>
+            </div>
+          )}
           {!live && snapshot?.title && (
             <Progress snapshot={snapshot} />
           )}
