@@ -60,7 +60,7 @@ jobs:
         shell: bash
         run: |
           if ! node scripts/check-native.mjs 2>&1 | tee native-check.log; then
-            { rg -i '(^error|^failed|^failures|^test .*FAILED|(?:panic|error|abort|signal|overflow|segfault|failed|missing|expected|mismatch|code d):|^.*panicked at)' native-check.log | tail -n 12 || true; } | sed 's/^/::error::/'
+            { grep -Ei '(^error|^failed|^failures|^test .*FAILED|(panic|error|abort|signal|overflow|segfault|failed|missing|expected|mismatch|code [0-9]+):|panicked at|^  (left|right):)' native-check.log | tail -n 12 || true; } | sed 's/^/::error::/'
             tail -n 85 native-check.log >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
