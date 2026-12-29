@@ -761,9 +761,22 @@
         reason: preview ? "试听片段" : "音频预检失败" };
     }
 
+    // Official NetEase links can arrive as HTTP. Keep the signed path and
+    // query byte-for-byte identical for the Range check and the player.
+    function neteaseMediaUrl(url) {
+      return url.replace(/^http:\/\/((?:[a-z0-9-]+\.)*music\.126\.net)(?::80)?\//i, "https://$1/");
+    }
+
     const readableError = error => {
       const message = String(error?.message || error);
       if (/试听片段/.test(message)) return "试听片段";
+      if (/证书/.test(message)) return "TLS 证书验证失败";
+      if (/DNS|域名解析/i.test(message)) return "域名解析失败";
+      if (/官方取链：歌曲下架/.test(message)) return "歌曲下架";
+      if (/官方取链：url 为空/.test(message)) return "官方未返回播放地址";
+      const code = /^(?:官方取链 code=|HTTP )(\d{3})$/.exec(message);
+      if (code) return message;
+      if (/^请求失败$|error sending request/i.test(message)) return "网络请求失败";
       if (/登录|会员|VIP/i.test(message)) return "需要登录或会员权限";
       if (/超时|timeout/i.test(message)) return "请求超时";
       if (/匹配|录音/.test(message)) return "未匹配到相同录音";
@@ -818,8 +831,12 @@
         const provider = line.kind === "lx" ? metadata(line.provider) : manifest.format === "musicfree" && !line.custom ? manifest : null;
         const referer = manifest.format === "script" && !line.custom && !provider ? manifest.referer || "" : "";
         const ownBudget = !cross && !manual && (route(source).strategy || "original") === "original";
-        const attemptDeadline = Math.min(deadline - (ownBudget ? reserve : 0),
-          Date.now() + (manual && args.preferred.strict ? 8500 : 4200));
+        const netease = manifest.id === "quietmusic.wyy" && line.kind === "official" && line.id === "official:wyy";
+        // Account lookup and the media Range check use two different hosts.
+        // Share the existing route deadline, including the cross-platform reserve.
+        const budget = manual && args.preferred.strict ? 8500 : netease ? 7000 : 4200;
+        const attemptDeadline = Math.min(deadline - (ownBudget ? reserve : 0), Date.now() + budget);
+        let stage = "取链";
         if (attemptDeadline <= Date.now()) continue;
         let cancelled = false;
         try {
@@ -840,12 +857,25 @@
               value = await httpRequest(resolver, {
                 ...song, platform: id, quality: resolver.qualityMap?.[task.quality] ?? task.quality,
               }, request, line.custom ? undefined : manifest.domains);
-            } else value = await instance.resolve(line.id, song, task.quality);
+            } else {
+              try {
+                value = await instance.resolve(line.id, song, task.quality);
+              } catch (error) {
+                // A stale keep-alive can fail before any response. Only retry
+                // the read-only lookup, never auth, policy, TLS or rights errors.
+                const transient = /^(音源连接失败|error sending request)/i.test(String(error?.message || error));
+                if (!netease || !transient || cancelled || attemptDeadline - Date.now() < 2500) throw error;
+                current(token);
+                value = await instance.resolve(line.id, song, task.quality);
+              }
+            }
             current(token);
-            const url = media(value);
-            check(!cancelled && url && Date.now() < attemptDeadline, "未取得可播放地址");
-            const checker = instance;
-            const probe = checker ? await checker.probe(url, song, task.quality, referer) : await probeHttp(url, song, task.quality);
+            const raw = media(value);
+            check(!cancelled && raw && Date.now() < attemptDeadline, "未取得可播放地址");
+            const url = netease ? neteaseMediaUrl(raw) : raw;
+            stage = "音频预检";
+            const probe = instance ? await instance.probe(url, song, task.quality, referer) : await probeHttp(url, song, task.quality);
+            if (netease && probe.status === 403) throw new Error("HTTP 403");
             check(probe.ok, probe.reason || "预检失败");
             const actualQuality = probe.quality || task.quality;
             const mapped = equivalent(id, actualQuality);
@@ -867,13 +897,14 @@
           if (manual || (result.rank === rank && (result.confirmed || (rank === 0 && !ordinary.includes(task.quality))))) break;
         } catch (error) {
           current(token);
-          const msg = readableError(error);
+          const reason = readableError(error);
+          const msg = netease ? stage + "：" + reason : reason;
           if (line.requiresLogin) officialNote = msg;
           if (errors.length < 12) errors.push((manifest.short || manifest.name) + " / " + line.name + " · " + msg);
         } finally { cancelled = true; }
       }
       if (!best) {
-        const transient = !errors.length || errors.every(text => /超时|网络请求失败/.test(text));
+        const transient = !errors.length || errors.every(text => /超时|网络请求失败|域名解析失败|HTTP (?:408|5\d\d)$/.test(text));
         throw new Error((transient ? "[网络] " : "") + (errors.join("；") || "请求超时"));
       }
       const availability = await evidence(args, best.output.line.platform, best.measure);

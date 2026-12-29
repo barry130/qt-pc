@@ -11,6 +11,12 @@ import { useBroadcastStore } from "@/stores/broadcast";
 import type { IslandSnapshot } from "@/services/island";
 import type { Track } from "@/types";
 
+const lookup = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/localOnline", async importOriginal => ({
+  ...await importOriginal<typeof import("@/lib/localOnline")>(),
+  getPlaybackLyric: lookup,
+}));
+
 const bus = vi.hoisted(() => {
   const listeners = new Map<string, Set<(event: { payload: unknown }) => void>>();
   function send(name: string, payload: unknown) {
@@ -20,7 +26,7 @@ const bus = vi.hoisted(() => {
     listeners, send,
     get: vi.fn(async () => true),
     set: vi.fn(async (enabled: boolean) => enabled),
-    resize: vi.fn(async (_expanded: boolean) => {}),
+    resize: vi.fn(async (_expanded: boolean, _lyrics: boolean) => {}),
     action: vi.fn(async (name: string) => send("island-control", name)),
     emitTo: vi.fn(async (_label: string, name: string, payload: unknown) => send(name, payload)),
   };
@@ -45,6 +51,7 @@ vi.mock("@/services/island", () => ({
 
 beforeEach(() => {
   vi.clearAllMocks();
+  lookup.mockResolvedValue({ lrc: "", translation: "" });
   bus.listeners.clear();
   useLocaleStore.getState().setLocale("zh-CN");
   usePlayerStore.setState(usePlayerStore.getInitialState());
@@ -169,9 +176,48 @@ it("关掉时不转发，悬停展开与离开收起不会被迟到的回执反�
   const delayed = deferred<void>();
   bus.resize.mockReturnValueOnce(delayed.promise);
   fireEvent.mouseEnter(island);
-  await waitFor(() => expect(bus.resize).toHaveBeenCalledWith(true));
+  await waitFor(() => expect(bus.resize).toHaveBeenCalledWith(true, false));
   fireEvent.mouseLeave(island);
-  await waitFor(() => expect(bus.resize).toHaveBeenCalledWith(false));
+  await waitFor(() => expect(bus.resize).toHaveBeenCalledWith(false, false));
   await act(async () => delayed.resolve());
   expect(island.dataset.expanded).toBe("false");
+});
+
+it("按句同步，拖动可回退，悬停显示译文和前后句，切歌丢弃迟到的歌词", async () => {
+  const late = deferred<{ lrc: string; translation: string }>();
+  lookup.mockReturnValueOnce(late.promise).mockResolvedValueOnce({
+    lrc: "[00:01.00]第一行\n[00:04.00]第二行\n[00:08.00]第三行",
+    translation: "[00:04.00]Second line",
+  });
+  const play = (id: string) => usePlayerStore.setState({
+    state: {
+      ...usePlayerStore.getState().state!,
+      track: { id, title: id, platform: "local", singer: "演示" } as Track,
+      status: "playing",
+    },
+    positionMs: 4100, durationMs: 12000,
+  });
+  play("旧曲");
+  render(<><IslandBridge /><DynamicIsland /></>);
+  await waitFor(() => expect(lookup).toHaveBeenCalledTimes(1));
+  act(() => play("新曲"));
+  await screen.findByText("第二行");
+  await act(async () => late.resolve({ lrc: "[00:00.00]旧词", translation: "" }));
+  expect(screen.queryByText("旧词")).toBeNull();
+  bus.emitTo.mockClear();
+  act(() => usePlayerStore.setState({ positionMs: 5500 }));
+  expect(bus.emitTo).not.toHaveBeenCalled();
+  fireEvent.mouseEnter(screen.getByRole("main"));
+  await screen.findByText("Second line");
+  expect(bus.resize).toHaveBeenCalledWith(true, true);
+  expect(screen.getByText("第一行")).toBeTruthy();
+  expect(screen.getByText("第三行")).toBeTruthy();
+  bus.emitTo.mockClear();
+  act(() => usePlayerStore.setState({ positionMs: 1500 }));
+  expect(screen.getByText("第一行").tagName).toBe("STRONG");
+  expect(bus.emitTo.mock.calls.map(call => call[1])).toEqual(["island-lyric"]);
+  expect(bus.resize).toHaveBeenCalledTimes(1);
+  act(() => usePlayerStore.setState({ positionMs: 0 }));
+  await waitFor(() => expect(bus.resize).toHaveBeenLastCalledWith(true, false));
+  expect(screen.getByText("新曲")).toBeTruthy();
 });
