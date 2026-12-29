@@ -147,6 +147,20 @@ export interface PluginPreview extends PluginVersion {
   size: number;
 }
 
+/** A MusicFree feed does not attest to a plugin ID, platform or capabilities. */
+export interface MusicFreeItem {
+  name: string;
+  url: string;
+  versionName: string;
+  sha256: string;
+}
+
+export interface MusicFreeSubscription {
+  pending: "subscription";
+  plugins: MusicFreeItem[];
+  repository: string | null;
+}
+
 export interface CatalogEntry {
   id: string;
   apiVersion: number;
@@ -217,15 +231,22 @@ export function pluginUpdates(state: SourceStateVo, entries: CatalogEntry[]): Ca
 export async function discoverPlugins(state: SourceStateVo, officialOnly = false) {
   const repositories = officialOnly ? [null] : [null, ...state.repositories];
   const results = await Promise.allSettled(repositories.map(url =>
-    invoke<{ plugins: CatalogEntry[]; stateChanged?: boolean; offline?: boolean; invalid?: string[] }>("source_plugin_catalog", { url })));
+    invoke<MusicFreeSubscription | { plugins: CatalogEntry[]; stateChanged?: boolean; offline?: boolean; invalid?: string[] }>(
+      "source_plugin_catalog", { url })));
   const official = results[0];
-  const local = official?.status === "fulfilled" && official.value.stateChanged ? await getSourceState() : state;
+  const local = official?.status === "fulfilled" && !("pending" in official.value) && official.value.stateChanged ? await getSourceState() : state;
   const entries: CatalogEntry[] = [];
+  const subscriptions: MusicFreeSubscription[] = [];
   const errors: string[] = [];
   const seen = new Set<string>();
   results.forEach((result, index) => {
     if (result.status === "rejected") {
       errors.push(stripErrorUrls(String(result.reason)));
+      return;
+    }
+    if ("pending" in result.value) {
+      const repository = repositories[index];
+      if (repository) subscriptions.push({ ...result.value, repository });
       return;
     }
     const offline = index === 0 && result.value.offline === true;
@@ -242,13 +263,13 @@ export async function discoverPlugins(state: SourceStateVo, officialOnly = false
       entries.push(offer);
     }
   });
-  return { local, entries, errors, offers: pluginUpdates(local, entries) };
+  return { local, entries, errors, offers: pluginUpdates(local, entries), ...(subscriptions.length ? { subscriptions } : {}) };
 }
 
 export interface LockedPreview {
   pending: "unlock";
   token: string;
-  entry?: CatalogEntry;
+  entry?: CatalogEntry | MusicFreeItem;
 }
 type NativePreview = PluginPreview | LockedPreview | { pending: "inspect"; token: string };
 
@@ -256,7 +277,7 @@ export async function discardPreview(token: string): Promise<void> {
   await invoke("source_plugin_discard", { token }).catch(() => undefined);
 }
 
-async function identify(file: PluginPreview | { pending: "inspect"; token: string }, entry?: CatalogEntry) {
+async function identify(file: PluginPreview | { pending: "inspect"; token: string }, entry?: CatalogEntry | MusicFreeItem) {
   let preview: PluginPreview;
   if ("pending" in file) {
     try {
@@ -269,6 +290,14 @@ async function identify(file: PluginPreview | { pending: "inspect"; token: strin
     }
   } else preview = file;
   const { manifest } = preview;
+  if (entry && !("id" in entry)) {
+    if (manifest.format !== "musicfree" || (entry.sha256 && entry.sha256 !== preview.sha256) ||
+        (entry.versionName && entry.versionName !== manifest.versionName)) {
+      await discardPreview(preview.token);
+      throw new Error("MusicFree 插件类型、版本或摘要与订阅不一致，请刷新订阅");
+    }
+    return preview;
+  }
   if (entry && (entry.id !== manifest.id || entry.platform !== manifest.platform ||
     entry.format !== manifest.format || entry.versionCode !== manifest.versionCode ||
     entry.versionName !== manifest.versionName || (entry.permissions !== undefined &&
@@ -280,13 +309,23 @@ async function identify(file: PluginPreview | { pending: "inspect"; token: strin
 }
 
 /** Validate the downloaded bytes before displaying permissions, also after unlocking. */
-export async function previewPlugin(source: CatalogEntry | string | null): Promise<PluginPreview | LockedPreview | null> {
+type PreviewSource = CatalogEntry | MusicFreeItem | string | null;
+type PreviewResult = PluginPreview | LockedPreview | null;
+export function previewPlugin(source: CatalogEntry | MusicFreeItem): Promise<PreviewResult>;
+export function previewPlugin(source: PreviewSource): Promise<PreviewResult | MusicFreeSubscription>;
+export async function previewPlugin(source: PreviewSource): Promise<PreviewResult | MusicFreeSubscription> {
   const entry = source && typeof source !== "string" ? source : undefined;
-  const file = source === null ? await invoke<NativePreview | null>("source_plugin_file") :
-    await invoke<NativePreview>("source_plugin_stage", typeof source === "string" ? { url: source.trim() } :
+  const file = source === null ? await invoke<NativePreview | MusicFreeSubscription | null>("source_plugin_file") :
+    await invoke<NativePreview | MusicFreeSubscription>("source_plugin_stage",
+      typeof source === "string" ? { url: source.trim() } :
+      !("id" in source) ? { url: source.url, sha256: source.sha256 || undefined } :
       { url: source.url, size: source.size, sha256: source.sha256,
         ...(source.offline && source.repository === null ? { offlinePlatform: source.platform } : {}) });
   if (!file) return null;
+  if ("pending" in file && file.pending === "subscription") {
+    if (entry) throw new Error("目录条目必须指向插件文件");
+    return { ...file, repository: typeof source === "string" ? source.trim() : null };
+  }
   if ("pending" in file && file.pending === "unlock") return { ...file, entry };
   return identify(file, entry);
 }

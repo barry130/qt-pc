@@ -576,6 +576,50 @@ async fn official_catalog(client: &crate::astral::AstralClient) -> Result<Value,
     check_catalog(client.plugin_catalog().await?)
 }
 
+// MusicFree 目录只提供下载提示。插件身份及权限必须由隔离引擎从所选脚本读取。
+fn musicfree_subscription(data: &Value) -> Result<Option<Value>, String> {
+    if data.get("schema").is_some() || data.get("hostApiVersion").is_some()
+        || data.get("apiVersion").is_some() || data.get("format").is_some()
+    {
+        return Ok(None);
+    }
+    let Some(items) = data["plugins"].as_array() else { return Ok(None); };
+    if items.is_empty() || items.len() > 128 {
+        return Err("MusicFree 订阅需包含 1 至 128 个插件".into());
+    }
+    let mut seen = HashSet::new();
+    let mut plugins = Vec::new();
+    for item in items {
+        let name = item["name"].as_str().unwrap_or_default().trim();
+        let url = item["url"].as_str().unwrap_or_default().trim();
+        let version = item["version"].as_str().unwrap_or_default().trim();
+        if name.is_empty() || name.chars().count() > 120 || version.chars().count() > 64
+            || checked_url(url).is_err() || item.get("version").is_some_and(|v| !v.is_string())
+        {
+            return Err("MusicFree 订阅中的名称、版本或 HTTPS 地址无效".into());
+        }
+        let hash = item["sha256"].as_str().unwrap_or_default();
+        if item.get("sha256").is_some() && (hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit())) {
+            return Err("MusicFree 订阅中的 SHA-256 无效".into());
+        }
+        if seen.insert(url) {
+            plugins.push(json!({ "name":name, "url":url, "versionName":version, "sha256":hash.to_ascii_lowercase() }));
+        }
+    }
+    Ok(Some(json!({ "pending":"subscription", "plugins":plugins })))
+}
+
+fn prepare_import(dir: &Path, contents: String, source: Option<String>) -> Result<Value, String> {
+    let text = contents.trim_start_matches('\u{feff}').trim_start();
+    if text.starts_with('{')
+        && let Ok(data) = serde_json::from_str::<Value>(text)
+        && let Some(subscription) = musicfree_subscription(&data)?
+    {
+        return Ok(subscription);
+    }
+    compat::prepare(dir, contents, source)
+}
+
 fn check_catalog(catalog: Value) -> Result<Value, String> {
     if catalog["schema"] != 4 || catalog["hostApiVersion"] != HOST_API_VERSION ||
         catalog["plugins"].as_array().is_none_or(|items| items.len() > 128) {
@@ -590,7 +634,11 @@ pub async fn cmd_source_plugin_catalog(
 ) -> Result<Value, String> {
     if let Some(address) = url {
         let text = download(&address, MAX_SIZE).await?;
-        let catalog = check_catalog(serde_json::from_str(&text).map_err(|_| "插件目录不是有效的 JSON")?)?;
+        let data = serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|_| "插件目录不是有效的 JSON")?;
+        if let Some(subscription) = musicfree_subscription(&data)? {
+            return Ok(subscription);
+        }
+        let catalog = check_catalog(data)?;
         return Ok(json!({ "schema": 4, "hostApiVersion": HOST_API_VERSION, "plugins": catalog["plugins"] }));
     }
     match official_catalog(&state.astral).await {
@@ -632,7 +680,7 @@ pub async fn cmd_source_plugin_stage(
         || sha256.is_some_and(|hash| !hash.eq_ignore_ascii_case(&digest(contents.as_bytes()))) {
         return Err("文件与插件目录的大小或摘要不符".into());
     }
-    compat::prepare(&root(&app), contents, source)
+    prepare_import(&root(&app), contents, source)
 }
 
 #[tauri::command(rename = "source_plugin_file")]
@@ -643,7 +691,7 @@ pub async fn cmd_source_plugin_file(app: AppHandle) -> Result<Option<Value>, Str
             .add_filter("轻听插件、LX 和 MusicFree 脚本", &["qtplugin", "json", "js"]).blocking_pick_file();
         let Some(file) = path else { return Ok(None); };
         let contents = read_text(&file.into_path().map_err(|_| "文件路径无效")?, MAX_SIZE)?;
-        compat::prepare(&dir, contents, None).map(Some)
+        prepare_import(&dir, contents, None).map(Some)
     }).await.map_err(|e| e.to_string())?
 }
 
@@ -884,6 +932,31 @@ mod tests {
         let version = Version { manifest, sha256: digest(contents.as_bytes()), source_url: None, encrypted: false, key: None };
         Preview { token: "sample".into(), created: Instant::now(), version, contents,
             expected: old.map(|v| v.sha256.clone()), replaces_revoked: None }
+    }
+
+    #[test]
+    fn musicfree_subscriptions_are_not_official_catalogs_or_installable_scripts() {
+        let url = "https://plugins.example.org/a.js";
+        let row = json!({"name":"示例","version":"1.2.3","url":url,"sha256":"AB".repeat(32)});
+        let sub = json!({"desc":"MusicFree","plugins":[row, row]});
+        assert!(check_catalog(sub.clone()).is_err());
+        let preview = prepare_import(Path::new("."), format!("\u{feff}{sub}"), None).unwrap();
+        assert_eq!(preview["pending"], "subscription");
+        assert_eq!(preview["plugins"].as_array().unwrap().len(), 1);
+        assert_eq!(preview["plugins"][0]["sha256"], "ab".repeat(32));
+        assert!(preview.get("token").is_none());
+        for field in ["schema", "hostApiVersion", "apiVersion", "format"] {
+            let mut native = sub.clone();
+            native[field] = json!(0);
+            assert!(musicfree_subscription(&native).unwrap().is_none());
+        }
+        for (field, value) in [("url", "http://plugins.example.org/a.js"), ("url", "https://127.0.0.1/a.js"),
+            ("url","https://a@plugins.example.org/a.js"), ("sha256", "invalid")] {
+            let mut invalid = sub.clone();
+            invalid["plugins"][0][field] = json!(value);
+            assert!(musicfree_subscription(&invalid).is_err());
+        }
+        assert!(musicfree_subscription(&json!({"plugins":vec![row;129]})).is_err());
     }
 
     #[test]

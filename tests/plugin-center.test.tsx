@@ -242,6 +242,22 @@ it.each(["文件选择", "安装预览"])("取消%s后不保留本次补装操�
   expect(navigate).not.toHaveBeenCalled();
 });
 
+it("预览 MusicFree 订阅只列出目录，选择时才加载对应脚本", async () => {
+  const repository = "https://example.org/sub/main.json";
+  const item = { name: "QQ音乐", versionName: "1.9.67", url: "https://example.org/qq.js", sha256: "e".repeat(64) };
+  vi.mocked(source.previewPlugin).mockResolvedValueOnce({ pending: "subscription", repository, plugins: [item] })
+    .mockResolvedValueOnce(null);
+  render(<PluginCenter />);
+  fireEvent.change(screen.getByLabelText("插件直链"), { target: { value: repository } });
+  fireEvent.click(screen.getByText("预览"));
+  const label = await screen.findByText("QQ音乐 · 1.9.67");
+  expect(source.previewPlugin).toHaveBeenCalledTimes(1);
+  expect(source.installPlugin).not.toHaveBeenCalled();
+  fireEvent.click(within(label.parentElement!.parentElement!).getByText("预览"));
+  expect(source.previewPlugin).toHaveBeenLastCalledWith(item);
+  expect(source.installPlugin).not.toHaveBeenCalled();
+});
+
 it("旧选择框的取消结果不会清除新搜索", async () => {
   let finish!: (preview: null) => void;
   vi.mocked(source.previewPlugin).mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));

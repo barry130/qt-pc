@@ -9,7 +9,7 @@ import * as ipc from "@/services/ipc";
 import { engineInvoke } from "@/source-engine/client";
 import {
   changePlugin, decryptPreview, discardPreview, discoverPlugins, getSourceState, installPlugin, isPluginLink,
-  previewPlugin, revokedPlugin, saveRepositories, type CatalogEntry, type LineRef, type PluginAction,
+  type MusicFreeItem, type MusicFreeSubscription, previewPlugin, revokedPlugin, saveRepositories, type CatalogEntry, type LineRef, type PluginAction,
   unlockPlugin, type LockedPreview, type PluginManifest, type PluginPreview, type PluginSlot, type SourceStateVo,
 } from "@/source-scripts/source-update";
 import { migrateLegacyPlugins, stopLegacyMigration } from "@/source-scripts/plugin-migration";
@@ -131,6 +131,8 @@ export function PluginCenter(): React.JSX.Element {
   const [refreshing, setRefreshing] = useState(false);
   const [url, setUrl] = useState("");
   const [repo, setRepo] = useState("");
+  const [openedFeed, setOpenedFeed] = useState<MusicFreeSubscription | null>(null);
+  const [feeds, setFeeds] = useState<MusicFreeSubscription[]>([]);
   const [clipTip, setClipTip] = useState<string | null>(null);
   const [preview, setPreview] = useState<PluginPreview | null>(null);
   const [unlock, setUnlock] = useState<LockedPreview | { id: string; revision: number } | null>(null);
@@ -151,6 +153,8 @@ export function PluginCenter(): React.JSX.Element {
         if (request.current === token) {
           setLocal(result.local);
           setCatalog(result.local.revision, result.entries, result.errors);
+          setFeeds(result.subscriptions ?? []);
+          setOpenedFeed(current => result.subscriptions?.some(feed => feed.repository === current?.repository) ? null : current);
         }
       } finally { if (request.current === token) setRefreshing(false); }
     } catch (reason) { setError(stripErrorUrls(String(reason))); }
@@ -214,10 +218,15 @@ export function PluginCenter(): React.JSX.Element {
     }
     setPreview(item);
   };
-  const stage = (source: CatalogEntry | string | null) => void run(async () => {
+  const stage = (source: CatalogEntry | MusicFreeItem | string | null) => void run(async () => {
     const item = await previewPlugin(source);
     if (!item) {
       if (pending) clearPackageContinuation(pending);
+      return;
+    }
+    if ("pending" in item && item.pending === "subscription") {
+      setOpenedFeed(item);
+      setUrl("");
       return;
     }
     if ("pending" in item) setUnlock(item);
@@ -261,6 +270,43 @@ export function PluginCenter(): React.JSX.Element {
     setRepo("");
     await refresh(true);
   });
+  const subscription = (feed: MusicFreeSubscription, temporary = false) => {
+    const address = feed.repository;
+    return (
+      <section key={address ?? "file"} className="space-y-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <h3 className="mr-auto text-sm font-medium">
+            MusicFree · {address ? new URL(address).hostname : t("plugin.file")} ({feed.plugins.length})
+          </h3>
+          {temporary && local && address && !local.repositories.includes(address) &&
+            <Button disabled={busy} onClick={() => repositories(local, [...local.repositories, address])}>
+              {t("plugin.addRepo")}
+            </Button>}
+          {temporary && <IconButton disabled={busy} label={t("plugin.cancel")} onClick={() => setOpenedFeed(null)}><X /></IconButton>}
+        </div>
+        <div className="grid grid-cols-1 gap-2 lg:grid-cols-2">
+          {feed.plugins.map(item => {
+            const installed = local?.plugins.find(slot => slot.manifest.format === "musicfree" &&
+              (item.sha256 ? slot.sha256 === item.sha256 : slot.sourceUrl === item.url &&
+                !!item.versionName && slot.manifest.versionName === item.versionName));
+            return (
+              <div key={item.url} className="flex items-center gap-2 rounded-xl border border-border/60 p-3">
+                <div className="min-w-0 flex-1">
+                  <h4 className="truncate font-medium">{item.name}{item.versionName && " · " + item.versionName}</h4>
+                  <div className="truncate text-muted-foreground">{new URL(item.url).hostname}</div>
+                </div>
+                <Button variant="outline" disabled={busy || !!installed} onClick={() => stage(item)}>
+                  {t(installed ? "plugin.installed" : "plugin.preview")}
+                </Button>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+    );
+  };
+  const savedFeeds = feeds.filter(feed => feed.repository && local?.repositories.includes(feed.repository)
+    && feed.repository !== openedFeed?.repository);
   const available = entries.filter(entry => !local?.plugins.some(slot => slot.manifest.platform === entry.platform &&
     (slot.manifest.versionCode >= entry.versionCode || slot.pinned || offers.some(offer => offer.sha256 === entry.sha256))));
   const remove = confirm?.action === "uninstall";
@@ -305,6 +351,7 @@ export function PluginCenter(): React.JSX.Element {
         }}>{t("plugin.manual")}</Button>}
       </div>
       <p className="text-muted-foreground">{t("plugin.formats")}</p>
+      {openedFeed && subscription(openedFeed, true)}
       {clipTip && !preview && !unlock && <div className="flex items-center gap-2">
         <span className="flex-1">{t("plugin.clipboard")} · {new URL(clipTip).hostname}</span>
         <Button disabled={busy} onClick={() => { setUrl(clipTip); stage(clipTip); setClipTip(null); }}>{t("plugin.preview")}</Button>
@@ -364,7 +411,8 @@ export function PluginCenter(): React.JSX.Element {
         </div>
         {entries.some(item => item.offline) && <p className="mb-2 text-muted-foreground">{t("plugin.offlineHint")}</p>}
         {!waiting && errors.map((message, index) => <p key={index} className="my-1 text-muted-foreground">{message}</p>)}
-        {!refreshing && !available.length && !errors.length && <p className="text-muted-foreground">{t("plugin.noResults")}</p>}
+        {savedFeeds.map(feed => subscription(feed))}
+        {!refreshing && !available.length && !savedFeeds.length && !errors.length && <p className="text-muted-foreground">{t("plugin.noResults")}</p>}
         <div className="grid grid-cols-1 gap-2 lg:grid-cols-2">
           {available.map(entry => (
             <div key={entry.sha256} className="flex items-center gap-2 rounded-xl border border-border/60 p-3">

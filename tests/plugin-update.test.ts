@@ -92,6 +92,40 @@ describe("plugin catalogs", () => {
   });
 });
 
+describe("MusicFree subscriptions", () => {
+  const url = "https://catalog.example/sub/main.json";
+  const item = { name: "QQ音乐", versionName: "1.9.67", url: "https://example.org/qq.js", sha256: "e".repeat(64) };
+  const feed = { pending: "subscription", plugins: [item] };
+
+  it("opens a direct URL, local JSON and saved repository without inspecting or installing scripts", async () => {
+    invoke.mockResolvedValueOnce(feed).mockResolvedValueOnce(feed);
+    expect(await previewPlugin(url)).toEqual({ ...feed, repository: url });
+    expect(await previewPlugin(null)).toEqual({ ...feed, repository: null });
+    const local = { ...pluginState(), repositories: [url] };
+    invoke.mockResolvedValueOnce({ plugins: [] }).mockResolvedValueOnce(feed);
+    const result = await discoverPlugins(local);
+    expect(result.subscriptions).toEqual([{ ...feed, repository: url }]);
+    expect(result.entries).toEqual([]);
+    expect(result.offers).toEqual([]);
+    expect(invoke).toHaveBeenCalledTimes(4);
+  });
+
+  it("pins the selected bytes, verifies the actual script and refuses nested feeds", async () => {
+    const file = { ...installed(), sha256: item.sha256, token: "p",
+      manifest: { format: "musicfree", name: "qq", versionName: item.versionName } };
+    invoke.mockResolvedValueOnce(file);
+    expect(await previewPlugin(item)).toEqual(file);
+    expect(invoke).toHaveBeenCalledWith("source_plugin_stage", { url: item.url, sha256: item.sha256 });
+    for (const change of [{ format: "lx" }, { versionName: "0.0.1" }]) {
+      invoke.mockResolvedValueOnce({ ...file, manifest: { ...file.manifest, ...change } });
+      await expect(previewPlugin(item)).rejects.toThrow(/MusicFree/);
+      expect(invoke).toHaveBeenLastCalledWith("source_plugin_discard", { token: "p" });
+    }
+    invoke.mockResolvedValueOnce(feed);
+    await expect(previewPlugin(item)).rejects.toThrow(/目录条目/);
+  });
+});
+
 describe("plugin installation boundary", () => {
   it("checks preview identity, version, size and digest, then commits only a token", async () => {
     const offer = entry();
