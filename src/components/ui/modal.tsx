@@ -47,6 +47,7 @@ export function useViewportClamp(
   ref: React.RefObject<HTMLElement | null>,
   active: boolean,
   padding: number = MODAL_VIEWPORT_PADDING,
+  viewportFraction: number = 0.6,
 ): void {
   useLayoutEffect(() => {
     if (!active) return;
@@ -54,7 +55,7 @@ export function useViewportClamp(
     if (panel === null) return;
     const clamp = (): void => {
       const height = Math.min(window.innerHeight, window.visualViewport?.height ?? window.innerHeight);
-      const limit = Math.max(0, Math.floor(Math.min(height * 0.6, height - padding * 2)));
+      const limit = Math.max(0, Math.floor(Math.min(height * viewportFraction, height - padding * 2)));
       panel.style.maxHeight = `${limit}px`;
     };
     clamp();
@@ -64,7 +65,7 @@ export function useViewportClamp(
       window.removeEventListener("resize", clamp);
       window.visualViewport?.removeEventListener("resize", clamp);
     };
-  }, [ref, active, padding]);
+  }, [ref, active, padding, viewportFraction]);
 }
 
 export function Modal(props: {
@@ -75,6 +76,10 @@ export function Modal(props: {
   /** 标题左侧的图标（如 AlertTriangle / ArrowDownCircle） */
   icon?: React.ReactNode;
   children?: React.ReactNode;
+  /** 固定在滚动区上方的控件，例如设置弹窗的标签条。 */
+  bodyHeader?: React.ReactNode;
+  /** 最大高度占可视区的比例，默认 0.6。 */
+  viewportFraction?: number;
   /** 底部操作区（右对齐，建议 1～3 个 Button） */
   footer?: React.ReactNode;
   /**
@@ -115,7 +120,7 @@ export function Modal(props: {
 
   // Esc 与 Tab 循环由陷阱统一处理；不可关闭时传空实现，Esc 就自然失效。
   useFocusTrap(panelRef, props.open, close);
-  useViewportClamp(panelRef, props.open, MODAL_VIEWPORT_PADDING);
+  useViewportClamp(panelRef, props.open, MODAL_VIEWPORT_PADDING, props.viewportFraction);
 
   // 挂到 body 上再画：调用点常在滚动容器 / 带 transform 的祖先里，就地渲染会被裁切
   // （ListenReportDetail、AI 供应商设置原本就各自 createPortal 过一遍）。
@@ -180,6 +185,7 @@ export function Modal(props: {
             )}
           </header>
         )}
+        {props.bodyHeader}
         {hasBody && (
           <div className={cn("min-h-12 flex-1 overflow-y-auto overscroll-contain px-6 py-5", props.bodyClassName)}>
             {props.children}
