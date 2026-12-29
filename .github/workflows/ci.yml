@@ -1,55 +1,52 @@
-name: Desktop island smoke
+name: Windows desktop island runtime
 on:
   push:
     branches: ['ci/island-win-smoke-20261229']
 permissions:
   contents: read
+  actions: read
 jobs:
   windows:
     runs-on: windows-latest
-    timeout-minutes: 42
-    env:
-      pnpm_config_node_linker: hoisted
+    timeout-minutes: 12
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 26.15.1
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
-        with:
-          toolchain: 1.101.0
-          targets: x86_64-pc-windows-msvc
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
-        with:
-          workspaces: src-tauri
-          key: windows-x64
-      - name: Build release with public configuration
-        shell: pwsh
-        run: |
-          pnpm exec -- tauri build --runner cargo --ci --target x86_64-pc-windows-msvc --bundles nsis -- --locked 2>&1 | Tee-Object package.log
-          if ($LASTEXITCODE -ne 0) {
-            Get-Content package.log -Tail 24 | ForEach-Object { Write-Host "::error::$_" }
-            exit 1
-          }
-          if (!(Test-Path -LiteralPath 'dist/island.html')) { throw 'Missing island entry' }
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: windows-x64-island
-          path: src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe
-          retention-days: 7
-          if-no-files-found: error
+          run-id: 52467857635
+          github-token: ${{ github.token }}
+          path: package
+      - name: Extract x64 app and prepare Microsoft WebView2
+        shell: pwsh
+        run: |
+          $setupFile = Get-ChildItem package -Filter '*x64-setup.exe' | Select-Object -First 1
+          if (!$setupFile) { throw 'Missing x64 installer' }
+          7z x $setupFile.FullName -aoa -oapp
+          if (!(Test-Path app/quietmusic.exe)) { throw 'Missing app in NSIS' }
+          $runtimePaths = @("${env:ProgramFiles(x86)}/Microsoft/EdgeWebView/Application/*/msedgewebview2.exe", "$env:LOCALAPPDATA/Microsoft/EdgeWebView/Application/*/msedgewebview2.exe")
+          $wv = Get-Item -Path $runtimePaths -ErrorAction SilentlyContinue
+          if (!$wv) {
+            Write-Host "::notice::WebView2 absent, installing Microsoft runtime on runner"
+            $setup = "$env:RUNNER_TEMP/MicrosoftEdgeWebview2Setup.exe"
+            Invoke-WebRequest -Uri 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile $setup
+            $sig = Get-AuthenticodeSignature -FilePath $setup
+            if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'CN=Microsoft Corporation') { throw 'Bootstrapper publisher mismatch' }
+            $proc = Start-Process -FilePath $setup -ArgumentList '/silent','/install' -WindowStyle Hidden -PassThru -Wait
+            Write-Host "::notice::WebView2 installer exit $($proc.ExitCode)"
+            $wv = Get-Item -Path $runtimePaths -ErrorAction SilentlyContinue
+          }
+          if (!$wv) { throw 'WebView2 missing' }
+          Write-Host "::notice::WebView2 $($wv.VersionInfo.ProductVersion)"
       - name: Exercise real WebView2 windows and preferences
         timeout-minutes: 5
         shell: pwsh
         run: |
           @'
           import assert from 'node:assert/strict';
-          import {spawn} from 'node:child_process';
+          import {spawn,execFileSync} from 'node:child_process';
           import {setTimeout as delay} from 'node:timers/promises';
           import {writeFileSync, appendFileSync, mkdirSync} from 'node:fs';
           import {dirname, resolve} from 'node:path';
@@ -61,6 +58,7 @@ jobs:
           writeFileSync(resolve(dir, 'portable.txt'), '');
           mkdirSync('smoke', { recursive: true });
           const report = message => {
+            console.log('::notice::'+message);
             console.log(message);
             appendFileSync(process.env.GITHUB_STEP_SUMMARY, '- ' + message + '\n');
           };
@@ -74,7 +72,7 @@ jobs:
               } catch (e) { latest = e; }
               await delay(200);
             }
-            throw new Error(label + ' timed out: ' + (latest?.message || 'no match') + ' app=' + app.exitCode);
+            throw new Error(label + ' timed out: ' + (latest?.cause?.message||'') + (latest?.message || 'no match') + ' app=' + app.exitCode);
           }
           async function targets() {
             const response = await fetch(base + '/json/list', {signal: AbortSignal.timeout(1500)});
@@ -113,8 +111,9 @@ jobs:
           }
 
           async function start() {
-            app=spawn(exe,[],{cwd:dir,windowsHide:true,env:{...process.env,
-              WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:'--remote-debugging-port='+port+' --remote-debugging-address=127.0.0.1'}});
+            app=spawn(exe,[],{cwd:dir,windowsHide:false,env:{...process.env,
+              WEBVIEW2_USER_DATA_FOLDER:resolve(dir,'web-data'),WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:'--remote-debugging-port='+port+' --remote-debugging-address=127.0.0.1'}});
+            app.on('error',e=>report('spawn error '+e.message));
             const main = await page('main');
             await until(() => main.js("document.querySelector('#root')?.childElementCount"), 'main document');
             await delay(1300);
@@ -197,14 +196,19 @@ jobs:
             assert.equal(await main.invoke('get_island_enabled'),false);
             report('Restart after close stayed disabled');
           }catch(e){
-            console.error('::error::'+e.message.replaceAll('\n',' '));
+            console.error('::error::'+e.stack.slice(0,580).replaceAll('\n',' '));
+            try{
+              const out=execFileSync('tasklist.exe',['/FI','IMAGENAME eq quietmusic.exe','/FO','csv','/NH'],{encoding:'utf8',windowsHide:true});
+              console.log('::notice::'+out.replaceAll('\r','').replaceAll('\n',' '));
+            }catch{}
+            try{console.log('::notice::View paths '+(await (await fetch(base+'/json/list')).json()).map(t=>new URL(t.url).pathname).join(','))}catch{}
             try{console.log('::notice::Pages: '+(await targets()).map(t=>new URL(t.url).pathname).join(','));}catch{}
             process.exitCode=1;
           }finally{
             await stop();
           }
           '@ | Set-Content -Encoding utf8 -LiteralPath "$env:RUNNER_TEMP/island-test.mjs"
-          node "$env:RUNNER_TEMP/island-test.mjs" src-tauri/target/x86_64-pc-windows-msvc/release/quietmusic.exe
+          node "$env:RUNNER_TEMP/island-test.mjs" app/quietmusic.exe
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
