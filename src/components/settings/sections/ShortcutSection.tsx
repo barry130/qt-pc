@@ -104,10 +104,8 @@ export function ShortcutSection(): React.JSX.Element {
     setSaving(true);
     setError(null);
     try {
-      // 全部恢复默认（key 清空 = 沿用默认，全部启用）
-      const back: Record<string, { key: string; enabled: boolean }> = {};
-      for (const e of entries) back[e.id] = { key: "", enabled: true };
-      const list = await ipc.saveShortcuts(back);
+      // 空快照由原生端恢复每个动作的默认按键和启用状态。
+      const list = await ipc.saveShortcuts({});
       setEntries(list);
       const next: Record<string, { key: string; enabled: boolean }> = {};
       for (const e of list) next[e.id] = { key: e.accelerator, enabled: e.enabled };
@@ -159,6 +157,7 @@ export function ShortcutSection(): React.JSX.Element {
                 }`}
               />
               <Switch
+                label={actionLabel(e.id, tr)}
                 checked={d.enabled}
                 onToggle={() =>
                   setDraft((prev) => {

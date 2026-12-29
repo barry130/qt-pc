@@ -13,7 +13,7 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: windows-x64
-          run-id: 52545105307
+          run-id: 52551739333
           github-token: ${{ github.token }}
           path: package
       - name: Extract x64 app and prepare Microsoft WebView2
@@ -133,7 +133,7 @@ jobs:
               if($item){ return $item }
             }
           }
-          function TrayToggle {
+          function TrayToggle([string]$pattern='^灵动岛$') {
             $tray=TrayIcon
             if(!$tray){
               $taskbar=$root.FindAll([Windows.Automation.TreeScope]::Children,$any) | Where-Object { $_.Current.ClassName -eq 'Shell_TrayWnd' } | Select-Object -First 1
@@ -150,7 +150,7 @@ jobs:
             Start-Sleep -Milliseconds 450
             $popups=$root.FindAll([Windows.Automation.TreeScope]::Children,$any) | Where-Object { $_.Current.ProcessId -eq $script:app.Id -and ($_.Current.ClassName -eq '#32768' -or $_.Current.ControlType.ProgrammaticName -eq 'ControlType.Menu') }
             foreach ($popup in $popups){
-              $choice=Control $popup '^灵动岛$'
+              $choice=Control $popup $pattern
               if($choice){ Press $choice; return $true }
             }
             [Windows.Forms.SendKeys]::SendWait('{ESC}')
@@ -242,18 +242,23 @@ jobs:
               Report 'A real mouse click reached the WinForms button behind the compact island'
             } finally { $form.Dispose() }
             Press (Await-UI {Control $main '^(快捷键|Shortcuts)$'} 'shortcut settings')
-            $shortcut=Await-UI {Control $main '^(展开 / 收起灵动岛 快捷键|Expand / collapse Dynamic Island shortcut)$'} 'island shortcut row'
-            $walker=[Windows.Automation.TreeWalker]::RawViewWalker
-            $parent=$shortcut
-            $switchInRow=$null
-            for ($i=0; $i -lt 5 -and !$switchInRow; $i++) {
-              $parent=$walker.GetParent($parent)
-              if (!$parent) {break}
-              $switchInRow=Items $parent | Where-Object { $_.Current.ControlType.ProgrammaticName -match 'Button|CheckBox' -and -not $_.Current.Name -and $_.Current.IsEnabled } | Select-Object -First 1
+            $name='^(展开 / 收起灵动岛|Expand / collapse Dynamic Island)$'
+            $switchInRow=Await-UI {Control $main $name} 'named shortcut switch'
+            function Check-State($control,[string]$want){
+              $pattern=$null
+              if ($control.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern,[ref]$pattern)){
+                $current=$pattern.Current.ToggleState.ToString()
+                if ($current -ne $want){throw "Unexpected shortcut state $current expected $want"}
+                Report "Shortcut $($control.Current.Name) $current"
+              } else { Report "No toggle pattern, control $($control.Current.Name): $($control.Current.ControlType.ProgrammaticName)" }
             }
-            if (!$switchInRow) { throw 'Could not identify island shortcut switch' }
+            Check-State $switchInRow 'Off'
             Press $switchInRow
+            Check-State (Control $main $name) 'On'
             Press (Await-UI {Control $main '^(保存并生效|Save and apply)$'} 'save shortcut')
+            Start-Sleep -Seconds 1
+            Check-State (Control $main $name) 'On'
+            [void][WinUI]::SetCursorPos(100,400)
             Panel-Shortcut
             [void](Await-UI {Control $island '^关闭灵动岛|^Turn off Dynamic Island'} 'hotkey expands click-through island')
             Check-Size $island 380 152 'expanded-from-pass-through'
@@ -288,6 +293,12 @@ jobs:
             if(TrayToggle){
               [void](Await-UI {Island} 'tray enables island')
               Report 'Tray menu opened the island'
+              $island=Await-UI {Island} 'tray window'
+              [void](Await-UI {Control $island '^展开灵动岛|^Expand Dynamic Island'} 'ready for tray interaction')
+              if(!(TrayToggle '^展开 / 收起灵动岛$')){throw 'Tray panel action unavailable'}
+              [void](Await-UI {Control $island '^关闭灵动岛|^Turn off Dynamic Island'} 'tray restored mouse interaction')
+              Check-Size $island 380 152 'expanded-from-tray'
+              Report 'Tray opened the interactive panel above the click-through compact island'
               if(!(TrayToggle)){throw 'Tray icon not found on second toggle'}
               [void](Await-UI {!(Island)} 'tray disables island')
               Report 'Tray menu closed the island'
@@ -296,6 +307,12 @@ jobs:
             }
           } catch {
             Write-Host "::error::$($_.Exception.Message) at $($_.InvocationInfo.ScriptLineNumber)"
+            $diagnostic=Get-ChildItem app -File -Recurse -Filter quietmusic.log | Select-String -Pattern '\[shortcuts\].*(Ctrl\+Alt\+I|island_panel)|\[island\]' | Select-Object -Last 4
+            foreach($entry in $diagnostic){Write-Host "::error::Diagnostic: $($entry.Line)"}
+            if ($main) {
+              $focus=Items $main | Where-Object { $_.Current.Name -match '灵动岛|冲突|已被占用|shortcut|Island|保存.*失败' }
+              foreach($item in ($focus | Select-Object -Last 4)) { Write-Host "::warning::$($item.Current.Name) $($item.Current.ControlType.ProgrammaticName) enabled=$($item.Current.IsEnabled)" }
+            }
             Show-UI
             exit 1
           } finally {
