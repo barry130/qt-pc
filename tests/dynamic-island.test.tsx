@@ -12,9 +12,14 @@ import type { IslandSnapshot } from "@/services/island";
 import type { Track } from "@/types";
 
 const lookup = vi.hoisted(() => vi.fn());
+const cacheEvents = vi.hoisted(() => new Set<(track: Track, cross: null, lyric: { lrc: string; translation: string }) => void>());
 vi.mock("@/lib/localOnline", async importOriginal => ({
   ...await importOriginal<typeof import("@/lib/localOnline")>(),
   getPlaybackLyric: lookup,
+  onPlaybackLyricCached(listener: Parameters<typeof cacheEvents.add>[0]) {
+    cacheEvents.add(listener);
+    return () => { cacheEvents.delete(listener); };
+  },
 }));
 
 const bus = vi.hoisted(() => {
@@ -220,4 +225,28 @@ it("按句同步，拖动可回退，悬停显示译文和前后句，切歌丢�
   act(() => usePlayerStore.setState({ positionMs: 0 }));
   await waitFor(() => expect(bus.resize).toHaveBeenLastCalledWith(true, false));
   expect(screen.getByText("新曲")).toBeTruthy();
+});
+
+it("手选歌词优先，逐曲偏移同步，暂停回到标题，关闭后退订", async () => {
+  const delayed = deferred<{ lrc: string; translation: string }>();
+  lookup.mockReturnValueOnce(delayed.promise);
+  const track = { platform: "local", id: "offset", title: "偏移测试" } as Track;
+  usePlayerStore.setState({
+    state: { ...usePlayerStore.getState().state!, track, status: "playing" },
+    positionMs: 4200,
+  });
+  render(<><IslandBridge /><DynamicIsland /></>);
+  await waitFor(() => expect(lookup).toHaveBeenCalled());
+  act(() => cacheEvents.forEach(fn => fn(track, null, {
+    lrc: "[00:01.00]手选首行\n[00:04.00]手选次行", translation: "",
+  })));
+  await screen.findByText("手选次行");
+  await act(async () => delayed.resolve({ lrc: "[00:00.00]迟到", translation: "" }));
+  expect(screen.getByText("手选次行")).toBeTruthy();
+  act(() => bus.send("lyric-offset-changed", { trackId: "local:offset", offsetMs: 500 }));
+  await screen.findByText("手选首行");
+  act(() => usePlayerStore.setState({ state: { ...usePlayerStore.getState().state!, status: "paused" } }));
+  await screen.findByText("偏移测试");
+  act(() => bus.send("island-window-changed", false));
+  expect(cacheEvents.size).toBe(0);
 });

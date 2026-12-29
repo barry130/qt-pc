@@ -31,7 +31,9 @@ fn bounds(
     );
     let top = (10.0 * scale).round() as u32;
     let position = PhysicalPosition::new(
-        origin.x + ((work.width - size.width) / 2) as i32,
+        // 150% 缩放下收起宽度为 495 个物理像素。分别取两个中心，
+        // 避免先对差值取整导致展开时中心向右跳一个像素。
+        origin.x + (work.width / 2 - size.width / 2) as i32,
         origin.y + top.min(work.height - size.height) as i32,
     );
     (position, size)
