@@ -45,6 +45,25 @@ jobs:
         shell: pwsh
         run: |
           @'
+          $hostApp = Get-Process quietmusic -ErrorAction SilentlyContinue | Select-Object -First 1
+          Write-Output "window=$($hostApp.MainWindowTitle) handle=$($hostApp.MainWindowHandle) responding=$($hostApp.Responding)"
+          $edgeProcs = @(Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'")
+          Write-Output "WebViews=$($edgeProcs.Count)"
+          $edgeProcs | Where-Object ParentProcessId -eq $hostApp.Id | ForEach-Object {
+            $flags = [regex]::Matches($_.CommandLine,'--(?:remote-debugging-port|user-data-dir|embedded-browser-webview|force-renderer-accessibility|webview-exe-name)\S*')
+            Write-Output "browser=$($_.ProcessId) flags=$($flags.Value -join ' ')"
+          }
+          Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Where-Object { $_.OwningProcess -in $edgeProcs.ProcessId } | ForEach-Object { Write-Output "Listener $($_.LocalAddress) $($_.LocalPort)" }
+          if ($hostApp.MainWindowHandle) {
+            Add-Type -AssemblyName UIAutomationClient
+            Add-Type -AssemblyName UIAutomationTypes
+            $window = [Windows.Automation.AutomationElement]::FromHandle($hostApp.MainWindowHandle)
+            $items = $window.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.Condition]::TrueCondition)
+            $labels = $items | ForEach-Object { $_.Current.Name } | Where-Object { $_ -and $_.Length -lt 45 } | Select-Object -First 34
+            Write-Output "UI $($items.Count) $($labels -join ', ')"
+          }
+          '@ | Set-Content -Encoding utf8 -LiteralPath "$env:RUNNER_TEMP/window.ps1"
+          @'
           import assert from 'node:assert/strict';
           import {spawn,execFileSync} from 'node:child_process';
           import {setTimeout as delay} from 'node:timers/promises';
@@ -63,7 +82,7 @@ jobs:
             appendFileSync(process.env.GITHUB_STEP_SUMMARY, '- ' + message + '\n');
           };
           let app;
-          async function until(get, label, timeout=22000) {
+          async function until(get, label, timeout=12000) {
             let latest;
             for (const start=Date.now(); Date.now()-start < timeout;) {
               try {
@@ -112,7 +131,7 @@ jobs:
 
           async function start() {
             app=spawn(exe,[],{cwd:dir,windowsHide:false,env:{...process.env,
-              WEBVIEW2_USER_DATA_FOLDER:resolve(dir,'web-data'),WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:'--remote-debugging-port='+port+' --remote-debugging-address=127.0.0.1'}});
+              WEBVIEW2_USER_DATA_FOLDER:resolve(process.env.RUNNER_TEMP,'island-web-data'),WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:'--remote-debugging-port='+port+' --force-renderer-accessibility'}});
             app.on('error',e=>report('spawn error '+e.message));
             const main = await page('main');
             await until(() => main.js("document.querySelector('#root')?.childElementCount"), 'main document');
@@ -198,8 +217,8 @@ jobs:
           }catch(e){
             console.error('::error::'+e.stack.slice(0,580).replaceAll('\n',' '));
             try{
-              const out=execFileSync('tasklist.exe',['/FI','IMAGENAME eq quietmusic.exe','/FO','csv','/NH'],{encoding:'utf8',windowsHide:true});
-              console.log('::notice::'+out.replaceAll('\r','').replaceAll('\n',' '));
+              const out=execFileSync('pwsh.exe',['-NoProfile','-File',resolve(process.env.RUNNER_TEMP,'window.ps1')],{encoding:'utf8',windowsHide:true,timeout:18000});
+              console.log('::notice::'+out.slice(0,1350).replaceAll('\r','').replaceAll('\n',' '));
             }catch{}
             try{console.log('::notice::View paths '+(await (await fetch(base+'/json/list')).json()).map(t=>new URL(t.url).pathname).join(','))}catch{}
             try{console.log('::notice::Pages: '+(await targets()).map(t=>new URL(t.url).pathname).join(','));}catch{}
