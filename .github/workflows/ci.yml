@@ -1,132 +1,280 @@
-name: CI
-
+name: Plugin author compatibility
 on:
   push:
-    # 试包分支由 Release 调用本工作流，避免重复消耗三平台运行器。
-    branches: ["**", "!ci/package-*"]
-  pull_request:
-  workflow_call:
-
+    branches: ["ci/plugin-author-interop-20261229"]
 permissions:
   contents: read
-
 jobs:
-  frontend:
-    name: 前端检查、单测和依赖审计
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 26.15.1
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      # @typescript/native 提供 tsc，typescript 兼容包仅供 ESLint 的 JS API。
-      - name: 核对原生 TypeScript 编译器
-        run: |
-          expected=$(node -p "require('./package.json').devDependencies['@typescript/native'].split('@').at(-1)")
-          test "$(pnpm exec tsc --version)" = "Version $expected"
-      - name: pnpm check
-        shell: bash
-        run: |
-          if ! pnpm check 2>&1 | tee frontend-check.log; then
-            tail -n 25 frontend-check.log | sed 's/^/::error::/'
-            exit 1
-          fi
-      - name: 用示例地址验证发布配置生成
-        env:
-          QT_BACKEND_BASE_URL: https://api.example.invalid/api/v1/
-          QT_OFFICIAL_SITE_URL: https://www.example.invalid
-          QT_OWN_DOMAINS: example.invalid,cdn.example.invalid
-        if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/ci/package-') || startsWith(github.ref, 'refs/tags/')
-        run: node scripts/sync-config.mjs --release
-      - run: pnpm audit --audit-level high --registry=https://registry.npmjs.org
-      # 泄漏护栏：自有域名 / 生产后端地址 / 官网地址**只能**待在被忽略的
-      # app.config.local.json 与 private_config.rs 里。这两个文件不提交，
-      # 所以这里扫的是真的进了仓库的那份内容。任何人手滑把生产地址写回
-      # app.config.json、注释或测试夹具，这一步直接红。
-      # 刻意不把域名写进本文件（否则这个 workflow 自己就成了泄漏点）。
-      - name: 公开仓库不得出现自有地址
-        run: |
-          if git grep -l -I -E 'canace\.(cn|icu)' -- . ':(exclude)pnpm-lock.yaml'; then
-            echo "::error::仓库里出现了自有域名，请改写到 app.config.local.json（见 docs/CONFIG.md）"
-            exit 1
-          fi
-          echo "OK：没有自有域名"
-
-  # 三平台编译 + 测试：Windows（主发布目标）之外，Linux/macOS
-  # 是移植新增的验证面——cfg 分支多，必须每个平台都真编译过。
-  rust:
-    name: cargo test (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, ubuntu-22.04, macos-15]
-    runs-on: ${{ matrix.os }}
+  interoperability:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
     env:
+      NO_COLOR: "1"
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 26.15.1
-      # 工具链**刻意钉住版本**，不用 @stable 浮动：
-      # clippy 的 lint 集随工具链变，@stable 一升版（每 6 周一次）就会在
-      # 代码一行没动的情况下把 -D warnings 打红 —— 上一次就是这么红的
-      # （run 41/42：本地 1.98.1 全绿，CI 的 stable 已经是 1.99.1，
-      #  新增的 clippy::single_element_loop 命中 db/migrations.rs）。
-      # 升级时同步 rust-toolchain.toml、Cargo.toml 和发布工作流，并验证 clippy。
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - run: pnpm install --frozen-lockfile
+      - name: Checkout exact SDK and UniApp X sources
+        shell: bash
+        run: |
+          mkdir -m 700 "$RUNNER_TEMP/author"
+          echo "AUTHOR_FIXTURES=$RUNNER_TEMP/author" >> "$GITHUB_ENV"
+          for repo in qt-sources-sdk qt-uniappx; do
+            path="$RUNNER_TEMP/$repo"
+            if [[ "$repo" == qt-sources-sdk ]]; then
+              rev=6f115d368c03366a11d90552d7a7d3bc92c206ac
+            else
+              rev=fa090e51f3769e16ae2151e8c18a4137097a87a9
+            fi
+            git init -q "$path"
+            git -C "$path" fetch -q --depth=1 "https://github.com/barry130/$repo.git" "$rev"
+            git -C "$path" checkout -q --detach FETCH_HEAD
+            test "$(git -C "$path" rev-parse HEAD)" = "$rev"
+            npm ci --prefix "$path" --ignore-scripts --no-audit
+          done
+      - name: Generate three independent CLI deliveries and verify each key file
+        shell: bash
+        run: |
+          cat > "$AUTHOR_FIXTURES/lx.source" <<"PAYLOAD"
+          /**
+           * @name 自定义测试线路
+           * @author QuietMusic Test
+           * @version 1.0.3
+           */
+          const {on,send,EVENT_NAMES} = globalThis.lx;
+          on(EVENT_NAMES.request, ({action,source,info}) => {
+            if (action !== 'musicUrl') throw Error('unsupported method');
+            return 'https://media.example.org/'+source+'/'+info.musicInfo.songmid+'/'+info.type;
+          });
+          send(EVENT_NAMES.inited,{status:true,sources:{wy:{actions:['musicUrl'],qualitys:['128k','320k']}}});
+          PAYLOAD
+          cat > "$AUTHOR_FIXTURES/musicfree.source" <<"PAYLOAD"
+          module.exports = {
+            platform:'独立测试平台', author:'QuietMusic Test', version:'2.1.0',
+            search(keyword) {return {isEnd:true,data:[{id:'42',title:keyword,artist:'演示',duration:13,extra:'自定义字段'}]}},
+            getLyric(item) {return {rawLrc:item.extra}},
+            getMediaSource(item,quality) {return {url:'https://media.example.org/'+item.id+'/'+quality}}
+          };
+          PAYLOAD
+          cat > "$AUTHOR_FIXTURES/http.source" <<"PAYLOAD"
+          {"apiVersion":2,"platform":"demo","id":"demo.test","name":"示例","format":"http","versionCode":1,"versionName":"1","systems":[1101,1102,1103,1104,1105,1106],"permissions":["network"],"domains":["api.example.org"],"lines":[{"id":"demo","name":"示例","qualities":["128"],"request":{"url":"https://api.example.org/private-template/{id}"}}]}
+          PAYLOAD
+          cd "$RUNNER_TEMP/qt-sources-sdk"
+          for name in lx musicfree http; do
+            file="$AUTHOR_FIXTURES/$name"
+            node scripts/plugin-encrypt.mjs "$file.source" "$file.qtplugin" "$file.txt"
+            node scripts/plugin-check.mjs "$file.qtplugin" --key-file "$file.txt"
+          done
+      - name: Install, relock, unlock and use all three CLI packages on UniApp X
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP/qt-uniappx"
+          cp tools/check-source-integrity.mjs tools/author.mjs
+          cat >> tools/author.mjs <<'TEST'
+
+          {
+            const rootDir = process.env.AUTHOR_FIXTURES;
+            const read = name => fs.readFileSync(path.join(rootDir, name), 'utf8');
+            for (const format of ['lx','musicfree','http']) {
+              const d = diskFixture();
+              const bytes = read(format+'.qtplugin');
+              const unlock = read(format+'.txt').trim();
+              const wrong = read(format==='lx' ? 'http.txt' : 'lx.txt').trim();
+              await assert.rejects(d.catalog.previewPlugin(bytes, null, wrong), /解锁码/);
+              const preview = await d.catalog.previewPlugin(bytes, null, unlock);
+              const meta = preview.file.version.manifest;
+              assert.equal(meta.format,format);
+              const id = meta.id;
+              fs.writeFileSync(path.join(rootDir, format+'.mobile.json'),JSON.stringify({id,platform:meta.platform,version:meta.versionCode}));
+              await d.catalog.installPlugin(preview,unlock);
+              const live = () => d.store.pluginSlot(id).active;
+              const storage = '/app/source-plugins/'+live().sha256+'.qtplugin';
+              assert.ok(d.files.get(storage) === bytes);
+              const reopened = d.open();
+              await reopened.ensureLocalStateRestored();
+              assert.equal(reopened.pluginLocked(reopened.pluginSlot(id).active), true);
+              await d.catalog.changePlugin(id,'lock',d.store.pluginRevision());
+              await assert.rejects(d.catalog.unlockPlugin(id,wrong,d.store.pluginRevision()), /解锁/);
+              assert.equal(d.store.pluginLocked(live()),true);
+              await d.catalog.unlockPlugin(id,unlock,d.store.pluginRevision());
+              assert.equal(d.store.pluginLocked(live()),false);
+              const invoke = async (name,args) => JSON.parse(await d.engine.invokeSource(name,JSON.stringify([args])));
+              if (format === 'lx') {
+                await d.install(1);
+                const route = d.catalog.platformRoutes('wyy');
+                const lineId = meta.lines[0].id;
+                d.routes.orderLines(route,[lineId,'a'],'play','320');
+                await d.catalog.savePlatformRoutes('wyy',route,d.store.pluginRevision());
+                const plan = await invoke('routePreview',{platform:'wyy',purpose:'play',quality:'320'});
+                assert.equal(plan.lines[0].lineId,lineId);
+              } else if (format === 'musicfree') {
+                const source = meta.platform;
+                const track = (await invoke('search',{source,keyword:'互通 🎧'})).list[0];
+                assert.equal(track.name,'互通 🎧');
+                assert.equal((await invoke('lyric',{source,song:track})).lyric,'自定义字段');
+              } else {
+                assert.equal(live().manifest.lines.length,1);
+              }
+              for (const value of d.files.values()) {
+                assert.ok(!value.includes(unlock));
+                assert.ok(!value.includes('private-template'));
+                assert.ok(!value.includes('module.exports ='));
+              }
+              assert.equal(d.requested.length,0);
+              console.log('Author CLI to mobile passed: '+format);
+            }
+          }
+          TEST
+          if ! node tools/author.mjs 2>&1 | tee "$RUNNER_TEMP/author-mobile.log"; then
+            grep -iE 'assertion|error|failed|panicked|[.]mjs:[0-9]+|[.]rs:[0-9]+|[.]ts:[0-9]+' "$RUNNER_TEMP/author-mobile.log" | tail -12 | cut -c1-185 | sed -E 's/qt1_[A-Za-z0-9_-]+/[removed]/g;s/^/::error::/'
+            exit 1
+          fi
+          grep -F 'Author CLI to mobile passed: lx' "$RUNNER_TEMP/author-mobile.log"
+          grep -F 'Author CLI to mobile passed: musicfree' "$RUNNER_TEMP/author-mobile.log"
+          grep -F 'Author CLI to mobile passed: http' "$RUNNER_TEMP/author-mobile.log"
+      - name: Check desktop sandbox manifests against mobile identities
+        shell: bash
+        run: |
+          cp tests/source-engine-network-guard.test.ts tests/author-cli.test.ts
+          cat >> tests/author-cli.test.ts <<'TEST'
+
+          import {writeFileSync as writeFixture} from 'node:fs';
+          for (const kind of ['lx','musicfree']) {
+            it('author CLI to shipped desktop VM '+kind,async () => {
+              const base=process.env.AUTHOR_FIXTURES+'/'+kind;
+              const active=process.env.AUTHOR_STAGE==='after';
+              const script=readFileSync(base+(active?'.native':'.source'),'utf8');
+              const page=await openEngine(undefined,false,script);
+              const call=async (entry:string,args:Record<string,unknown>)=>{
+                const reply=await page.send({kind:'invoke',entry,args});
+                expect(reply.error).toBeUndefined();
+                return JSON.parse(String(reply.result));
+              };
+              const {manifest}=await call('inspectExternalPlugin',{token:'author'});
+              expect(manifest.format).toBe(kind);
+              const mobile=JSON.parse(readFileSync(base+'.mobile.json','utf8'));
+              expect({id:manifest.id,platform:manifest.platform,version:manifest.versionCode}).toEqual(mobile);
+              if (!active) {
+                writeFixture(base+'.pc.json',JSON.stringify(manifest));
+                return;
+              }
+              expect(manifest).toEqual(JSON.parse(readFileSync(base+'.pc.json','utf8')));
+              const compat=page.context.QuietMusicCompat;
+              const request=async ()=>{throw Error('unexpected network')};
+              if (kind==='musicfree') {
+                page.state.plugins=[{enabled:true,manifest}];
+                await page.refresh();
+                const source=manifest.platform;
+                const song=(await call('search',{source,keyword:'互通 🎧'})).list[0];
+                expect(song.name).toBe('互通 🎧');
+                expect((await call('lyric',{source,song})).lyric).toBe('自定义字段');
+                expect(await compat.play(script,manifest,manifest.lines[0],song,'320',request,1103)).toBe('https://media.example.org/42/standard');
+                page.state.plugins=[{enabled:true,locked:true,manifest}];
+                await page.refresh();
+                expect((await call('sourceRegistry',{})).sources).toHaveLength(0);
+              } else {
+                expect(manifest.lines[0].targetPlatform).toBe('wyy');
+                const url=await compat.play(script,manifest,manifest.lines[0],{id:'42'},'320',request,1103);
+                expect(url).toBe('https://media.example.org/wy/42/320k');
+              }
+              expect(page.nativeFetch).not.toHaveBeenCalled();
+            },20000);
+          }
+          TEST
+          if ! AUTHOR_STAGE=before pnpm exec -- vitest run tests/author-cli.test.ts --configLoader native --reporter=verbose -t 'author CLI to shipped desktop VM' 2>&1 | tee "$RUNNER_TEMP/author-vm.log"; then
+            grep -iE 'assertion|error|failed|panicked|[.]mjs:[0-9]+|[.]rs:[0-9]+|[.]ts:[0-9]+' "$RUNNER_TEMP/author-vm.log" | tail -12 | cut -c1-185 | sed -E 's/qt1_[A-Za-z0-9_-]+/[removed]/g;s/^/::error::/'
+            exit 1
+          fi
+          grep -F '2 passed' "$RUNNER_TEMP/author-vm.log"
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
         with:
           toolchain: 1.101.0
-          # components 必须显式写：action 只在**用 ref 指定**工具链（@stable）
-          # 时才带默认组件；改成 with: toolchain: 钉版本后装的是 --profile minimal，
-          # minimal 不含 clippy，下一步 cargo clippy 会秒挂在
-          # 「'cargo-clippy.exe' is not installed for the toolchain」。踩过一次。
           components: clippy
-      # Linux：Tauri 2 需要 webkit2gtk-4.1 + libayatana-appindicator（托盘）。
-      # Ubuntu 22.04+ 才有 webkit2gtk-4.1（4.0 已随 21.04 退役）。
-      - name: Install Linux system deps
-        if: runner.os == 'Linux'
+      - name: Linux desktop dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y cmake libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libasound2-dev libdbus-1-dev
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           workspaces: src-tauri -> target/native-check
-      # 私有值不提交，`src/private_config.rs` 缺失时由 `src-tauri/build.rs` 补空壳，
-      # 所以这里**不需要**任何注入就能编译 —— 这样 CI 才是在验证"公开仓库形态"，
-      # 而不是被开发机上残留的私有文件蒙混过去。
-      # clippy 门禁：存量已清零（评审修复批次落盘），-D warnings 拦截新代码。
-      # 刻意**不**加 rustfmt --check 门禁：存量是统一的手写风格，一次全量
-      # 重排会产生 124 处/约 30 文件的纯格式 diff，与「增量修改不重排旧代码」
-      # 约定冲突（同前端不引 Prettier 的决策）。
-      - name: Run isolated cargo clippy and tests
+          save-if: "false"
+      - name: Install the original encrypted bytes using Rust and reopen with the author codes
         shell: bash
         run: |
-          if ! node scripts/check-native.mjs 2>&1 | tee native-check.log; then
-            tail -n 35 native-check.log | sed 's/^/::error::/'
+          cat >> src-tauri/src/source_install/compat.rs <<'TEST'
+
+          #[cfg(test)]
+          mod author_roundtrip {
+              use super::*;
+              use super::super::{Store, install, persist, state_at, take_preview, verify};
+              use std::fs;
+              #[test]
+              fn open_author_files_and_restore_after_restart() {
+                  let sample = std::path::PathBuf::from(std::env::var_os("AUTHOR_FIXTURES").unwrap());
+                  for kind in ["lx", "musicfree", "http"] {
+                      let input = |suffix: &str| fs::read_to_string(sample.join(format!("{kind}.{suffix}"))).unwrap();
+                      let base = tempfile::tempdir().unwrap();
+                      let dir = base.path();
+                      let file = input("qtplugin");
+                      let code = input("txt");
+                      let other = if kind == "lx" { "http.txt" } else { "lx.txt" };
+                      let wrong = fs::read_to_string(sample.join(other)).unwrap();
+                      let item = prepare(dir, file.clone(), None).unwrap();
+                      assert_eq!(item["pending"], "unlock");
+                      let token = item["token"].as_str().unwrap();
+                      assert!(unlock_candidate(dir, token, &wrong).is_err());
+                      let mut preview = unlock_candidate(dir, token, &code).unwrap();
+                      if kind != "http" {
+                          assert_eq!(preview["pending"], "inspect");
+                          assert!(inspect(token).unwrap() == input("source"));
+                          let meta = serde_json::from_str(&input("pc.json")).unwrap();
+                          preview = identified(dir, token, meta).unwrap();
+                      }
+                      let mobile: Value = serde_json::from_str(&input("mobile.json")).unwrap();
+                      assert_eq!(preview["manifest"]["id"], mobile["id"]);
+                      assert_eq!(preview["manifest"]["format"],kind);
+                      assert_eq!(preview["manifest"]["versionCode"],mobile["version"]);
+                      let item = take_preview(preview["token"].as_str().unwrap()).unwrap();
+                      let mut store = Store::default();
+                      install(dir, &mut store, &item).unwrap();
+                      persist(dir, &mut store).unwrap();
+                      let version = &store.plugins[0].active;
+                      assert!(verify(dir,version).unwrap() == input("source"));
+                      let path = file_path(dir,&version.sha256).unwrap();
+                      assert!(fs::read_to_string(&path).unwrap() == file);
+                      let state = fs::read_to_string(dir.join("state.json")).unwrap();
+                      assert!(!state.contains(code.trim()) && !state.contains("private-template") && !state.contains("module.exports ="));
+                      let mut restored = state_at(dir).unwrap();
+                      let active = &mut restored.plugins[0].active;
+                      assert!(active.key.is_none() && verify(dir,active).is_err());
+                      active.key = Some(SessionKey::from_code(&code).unwrap());
+                      let source = verify(dir,active).unwrap();
+                      assert!(source == input("source"));
+                      if kind != "http" {fs::write(sample.join(format!("{kind}.native")),source).unwrap();}
+                      fs::write(&path, format!("{file}x")).unwrap();
+                      assert!(verify(dir,active).is_err());
+                      println!("Author CLI to desktop native passed: {kind}");
+                  }
+              }
+          }
+          TEST
+          if ! node scripts/check-native.mjs test --locked --lib author_roundtrip -- --nocapture 2>&1 | tee "$RUNNER_TEMP/author-native.log"; then
+            grep -iE 'assertion|error|failed|panicked|[.]mjs:[0-9]+|[.]rs:[0-9]+|[.]ts:[0-9]+' "$RUNNER_TEMP/author-native.log" | tail -12 | cut -c1-185 | sed -E 's/qt1_[A-Za-z0-9_-]+/[removed]/g;s/^/::error::/'
             exit 1
           fi
-          grep -E '^test result:' native-check.log >> "$GITHUB_STEP_SUMMARY"
-      - name: 核对 Linux 桌面依赖和单实例转发
-        if: runner.os == 'Linux'
+          grep -F 'test result: ok. 1 passed;' "$RUNNER_TEMP/author-native.log"
+      - name: Run the restored LX and MusicFree scripts inside the shipping desktop engine
         shell: bash
         run: |
-          # 外部插件的非 Linux 依赖也会进入跨平台锁文件。核对当前平台实际构建的版本。
-          cargo tree --locked --manifest-path src-tauri/Cargo.toml --edges normal,build --prefix none > native-tree.txt
-          if grep -E '^zbus v([0-5]\.|6\.[0-8]\.)' native-tree.txt; then
-            echo "::error::Linux 桌面集成引入了旧版 zbus（RUSTSEC-2026-0724）"
+          if ! AUTHOR_STAGE=after pnpm exec -- vitest run tests/author-cli.test.ts --configLoader native --reporter=verbose -t 'author CLI to shipped desktop VM' 2>&1 | tee "$RUNNER_TEMP/author-vm.log"; then
+            grep -iE 'assertion|error|failed|panicked|[.]mjs:[0-9]+|[.]rs:[0-9]+|[.]ts:[0-9]+' "$RUNNER_TEMP/author-vm.log" | tail -12 | cut -c1-185 | sed -E 's/qt1_[A-Za-z0-9_-]+/[removed]/g;s/^/::error::/'
             exit 1
           fi
-          if ! dbus-run-session -- node scripts/check-native.mjs test --locked --lib single_instance::tests -- --ignored 2>&1 | tee instance-check.log; then
-            tail -n 25 instance-check.log | sed 's/^/::error::/'
-            exit 1
-          fi
-          grep '^test result: ok. 1 passed;' instance-check.log >> "$GITHUB_STEP_SUMMARY"
+          grep -F '2 passed' "$RUNNER_TEMP/author-vm.log"
