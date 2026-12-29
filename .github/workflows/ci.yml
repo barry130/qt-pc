@@ -49,6 +49,12 @@ jobs:
           using System;
           using System.Runtime.InteropServices;
           public class WinUI {
+            [StructLayout(LayoutKind.Sequential)] public struct RECT {public int Left, Top, Right, Bottom;}
+            [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr w,int msg,IntPtr wp,IntPtr lp);
+            [DllImport("user32.dll")] public static extern int GetMenuItemCount(IntPtr m);
+            [DllImport("user32.dll")] public static extern bool GetMenuItemRect(IntPtr w,IntPtr m,uint idx,out RECT r);
+            [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern int GetMenuString(IntPtr m,uint idx,System.Text.StringBuilder text,int size,uint flags);
+            [DllImport("user32.dll")] public static extern uint GetMenuState(IntPtr m,uint idx,uint flags);
             [DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y);
             [DllImport("user32.dll")] public static extern void mouse_event(int flags,int x,int y,int data,int extra);
             [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr w, int index);
@@ -137,8 +143,24 @@ jobs:
               if ($popup.Current.ClassName -eq '#32768') {
                 $box=$popup.Current.BoundingRectangle
                 if ($box.Height -lt 120) {throw "Unexpected popup $box"}
-                Report "Tauri tray menu $box, selecting the penultimate item"
-                [System.Windows.Forms.SendKeys]::SendWait('{END}{UP}{ENTER}')
+                $menu=[WinUI]::SendMessage($popup.Current.NativeWindowHandle,0x01E1,0,0)
+                $count=[WinUI]::GetMenuItemCount($menu)
+                if($count -ne 9) {throw "Unexpected menu size: $count"}
+                $str=[Text.StringBuilder]::new(100)
+                [void][WinUI]::GetMenuString($menu,7,$str,100,0x400)
+                if($str.ToString().Trim() -ne '灵动岛'){throw "Expected island, got $str"}
+                $itemBounds=New-Object 'WinUI+RECT'
+                if(![WinUI]::GetMenuItemRect([IntPtr]::Zero,$menu,7,[ref]$itemBounds)){throw 'Missing menu item bounds'}
+                $x=($itemBounds.Left+$itemBounds.Right)/2
+                $y=($itemBounds.Top+$itemBounds.Bottom)/2
+                $checked=([WinUI]::GetMenuState($menu,7,0x400) -band 8) -ne 0
+                Report "$str checked=$checked, target $x,$y"
+                if($checked -ne $script:expected) {throw 'Incorrect tray check state'}
+                [void][WinUI]::SetCursorPos($x,$y)
+                Start-Sleep -Milliseconds 150
+                [WinUI]::mouse_event(2,0,0,0,0)
+                Start-Sleep -Milliseconds 50
+                [WinUI]::mouse_event(4,0,0,0,0)
                 Start-Sleep -Milliseconds 750
                 return $true
               }
@@ -184,9 +206,11 @@ jobs:
             if(!$panel){throw 'Missing desktop notification area'}
             $icons=Items $panel | Where-Object { $_.Current.Name -eq '轻听' -or $_.Current.Name -match 'hidden icons|notification overflow' } | ForEach-Object {"$($_.Current.Name) $($_.Current.ControlType.ProgrammaticName) $($_.Current.BoundingRectangle)"}
             Report "Tray candidates: $($icons -join ', ')"
+            $script:expected=$false
             if(TrayToggle){
               [void](Await-UI {Island} 'tray enables island')
               Report 'Tray menu opened the island'
+              $script:expected=$true
               if(!(TrayToggle)){throw 'Tray icon not found on second toggle'}
               [void](Await-UI {!(Island)} 'tray disables island')
               Report 'Tray menu closed the island'
