@@ -305,13 +305,23 @@ it("有官网配置时提供安装教程", () => {
 
 it("可以独立停用并固定某一个平台，卸载必须经用户确认", async () => {
   render(<PluginCenter />);
-  fireEvent.click(screen.getAllByText("停用")[1]!);
+  const rows = screen.getAllByRole("listitem");
+  const more = within(rows[0]!).getByRole("button", { name: "wyy的更多操作" });
+  fireEvent.click(within(rows[1]!).getByRole("button", { name: "停用" }));
   await waitFor(() => expect(source.changePlugin).toHaveBeenCalledWith("quietmusic.qq", "disable", 12));
-  await waitFor(() => expect(screen.getAllByText("固定版本")[0]?.hasAttribute("disabled")).toBe(false));
-  fireEvent.click(screen.getAllByText("固定版本")[0]!);
+  await waitFor(() => expect(more.hasAttribute("disabled")).toBe(false));
+  fireEvent.click(more);
+  const pin = screen.getByRole("menuitem", { name: "固定版本" });
+  expect(document.activeElement).toBe(pin);
+  fireEvent.keyDown(pin, { key: "Escape" });
+  expect(screen.queryByRole("menu")).toBeNull();
+  expect(document.activeElement).toBe(more);
+  fireEvent.click(more);
+  fireEvent.click(screen.getByRole("menuitem", { name: "固定版本" }));
   await waitFor(() => expect(source.changePlugin).toHaveBeenCalledWith("quietmusic.wyy", "pin", 12));
-  await waitFor(() => expect(screen.getAllByText("卸载")[0]?.hasAttribute("disabled")).toBe(false));
-  fireEvent.click(screen.getAllByText("卸载")[0]!);
+  await waitFor(() => expect(more.hasAttribute("disabled")).toBe(false));
+  fireEvent.click(more);
+  fireEvent.click(screen.getByRole("menuitem", { name: "卸载" }));
   const dialog = await screen.findByRole("dialog");
   expect(source.changePlugin).toHaveBeenCalledTimes(2);
   fireEvent.click(within(dialog).getByText("卸载"));
