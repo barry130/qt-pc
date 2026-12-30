@@ -17,10 +17,20 @@ try {
       }
     };
     window.emit = emit;
+    const songs = Array.from({length:20},(_,i)=>({
+      platform:"wyy",id:"demo"+i,picUrl:"",title:["山间的风","微光","晴空","再见夏天","远方的信","昨日晴空","星河","一程"][i%8]+(i>=8?' '+i:''),singer:"示例歌手",album:"合成",duration:123000,
+    }));
+    const playlists = songs.map((s,i)=>({platform:"wyy",id:s.id,name:["周末轻听","窗外雨声","午后漫步","晚风海岸","星夜","浪漫和弦","片刻宁静","清晨"][i%8]+(i>=8?' '+i:''),picUrl:"",playCount:i%2===1?0:35891}));
+    const charts = songs.slice(0,10).map((s,i)=>({platform:"wyy",id:s.id,name:["流行榜","新歌榜","原创榜","人气榜","飙升榜","音乐榜","民谣榜","摇滚榜","现场榜","经典榜"][i],picUrl:""}));
+    const jobs = Object.create(null);
+    const wait = (key,data)=>()=>new Promise((resolve,reject)=>{ jobs[key] = result => result ? resolve(data) : reject(new Error('offline')); });
+    window.resolveDemo = (key,ok=true)=>jobs[key](ok);
+    window.homeDemo = {getLatestSongs: wait('latest',songs),getRecommendations: wait('lists',playlists),getCharts: wait('charts',charts),getChartDetail:async()=>songs};
+    const label = location.pathname.endsWith('/island.html') ? 'island' : 'main';
     window.ipc = [];
     window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: (_, key) => listeners.delete(key) };
     window.__TAURI_INTERNALS__ = {
-      metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main' } },
+      metadata: { currentWindow: { label }, currentWebview: { label } },
       transformCallback: (callback) => { callbacks.set(++id, callback); return id; },
       unregisterCallback: (key) => callbacks.delete(key),
       invoke: async (command, params) => {
@@ -102,45 +112,167 @@ try {
     if(layout.length) report(name+' layout '+JSON.stringify(layout.slice(0,4)));
     if(errors.length) report(name+' '+errors.splice(0).join(', '));
   };
-  for (const [w,theme] of [[1000,'light'],[390,'dark'],[720,'english']]) {
-    await page.setViewportSize({width:w,height:865});
-    for (const section of ['general','desktop-lyric','island','playback','player-bar','sound','download','network','ai','dislike','source-package','shortcut','about','appearance']) {
-      const name = theme+'-'+section;
+  const snap = name => page.screenshot({ path:'qa-monitor-'+name+'.png', omitBackground:true });
+  const sizes = () => page.locator('section[style*="order"]').evaluateAll(nodes => nodes.map(el => {
+    const r=el.getBoundingClientRect();
+    return [el.querySelector('h2')?.textContent,r.top,r.height,el.scrollWidth-el.clientWidth];
+  }));
+  for(const [w,theme] of [[1000,'light'],[390,'dark'],[1260,'codex'],[745,'english']]) {
+    const name='home-'+theme;
+    try {
       errors.length=0;
-      try {
-        await page.goto(url+section+'&'+theme);
-        await check(name);
-        if(section==='ai') {
-          await page.locator('#ai-tab-subtitle').click();
-          await page.locator('#ai-panel-subtitle').waitFor();
-          await check(theme+'-subtitle');
-        }
-        if(section==='island' && w===1000){
-          const monitor = page.getByRole('switch',{name:'开启系统监控'});
-          await monitor.click();
-          await page.getByRole('checkbox',{name:'GPU'}).check();
-          await page.getByRole('checkbox',{name:'进程排行'}).check();
-          await check('monitor-options');
-          const slider = page.getByRole('slider',{name:'收起宽度',exact:true});
-          await slider.focus();
-          await slider.press('ArrowRight');
-          await page.waitForFunction(()=>window.options.width>330 && window.options.monitor.gpu && window.options.monitor.top);
-          const width = await slider.inputValue();
-          assert.equal(await page.getByRole('button',{name:'保存',exact:true}).count(),0);
-          const field = page.getByRole('searchbox');
-          await field.fill('音频输出设备');
-          await field.press('Enter');
-          await page.locator('[data-setting-title="音频输出设备"][class*="bg-primary/10"]').waitFor();
-          await page.locator('nav').getByText('灵动岛',{exact:true}).click();
-          await page.getByRole('checkbox',{name:'进程排行'}).waitFor();
-          assert.equal(await slider.inputValue(),width);
-          assert.ok(await page.getByRole('checkbox',{name:'GPU'}).isChecked());
-        }
-      } catch(e){
-        report(name+' '+errors.join('|')+' '+e.message);
-        await page.screenshot({path:'qa-monitor-'+name+'-failure.png'}).catch(()=>{});
+      await page.setViewportSize({width:w,height:950});
+      await page.emulateMedia({reducedMotion:theme==='dark'?'reduce':'no-preference'});
+      await page.goto(url+'discover&'+theme);
+      await page.waitForFunction(()=>document.querySelectorAll('section[style*="order"] .sr-only[role="status"]').length===3);
+      await page.evaluate(()=>document.fonts.ready);
+      await page.waitForTimeout(320);
+      const before=await sizes();
+      assert.equal(before.length,3);
+      if(theme==='dark') assert.equal(await page.locator("section[style*='order']").evaluateAll(items=>items.flatMap(el=>el.getAnimations({subtree:true})).length),0);
+      await snap(name+'-loading');
+      await page.evaluate(()=>{window.resolveDemo('charts');window.resolveDemo('latest');});
+      await page.getByText('山间的风',{exact:true}).first().waitFor();
+      if(theme==='light') {
+        await page.evaluate(()=>window.resolveDemo('lists',false));
+        await page.getByText('推荐歌单加载失败').waitFor();
+        await snap(name+'-retry');
+        await page.getByRole('button',{name:'重试',exact:true}).click();
+        await page.getByText('正在加载歌单…').waitFor({state:'attached'});
       }
+      await page.evaluate(()=>window.resolveDemo('lists'));
+      await page.getByText('周末轻听',{exact:true}).first().waitFor();
+      await page.getByRole('button',{name:'查看榜单 流行榜'}).waitFor();
+      await page.waitForTimeout(400);
+      const after=await sizes();
+      await snap(name+'-loaded');
+      console.log('::notice::'+name+' '+JSON.stringify({before,after}));
+      if(after.length!==3||!before.every((item,i)=>after[i][0]===item[0]&&Math.abs(item[1]-after[i][1])<=1&&Math.abs(item[2]-after[i][2])<=1&&after[i][3]<=1)) report(name+' position shift '+JSON.stringify({before,after}));
+      if(theme==='light') {
+        await page.getByRole('button',{name:'刷新榜单'}).click();
+        await page.waitForTimeout(250);
+        assert.equal(await page.getByRole('button',{name:'查看榜单 流行榜'}).count(),1);
+        assert.equal(await page.locator("section[style*='order'] .sr-only[role='status']").count(),0);
+        await page.evaluate(()=>window.resolveDemo('charts'));
+      }
+      assert.deepEqual(errors,[]);
+    } catch(e) {
+      report(name+' '+errors.join('|')+' '+e.message);
+      await snap(name+'-problem').catch(()=>{});
     }
+  }
+  await page.emulateMedia({reducedMotion:'no-preference'});
+  const btn = name=>page.getByRole('button',{name,exact:true});
+  const initIsland = async () => {
+    errors.length=0;
+    await page.setViewportSize({width:260,height:48});
+    await page.goto('http://localhost:1420/island.html');
+    await page.waitForFunction(() => window.ipc.some(([command, params])=>command==='island_action'&&params.action==='ready'));
+    await page.evaluate(()=>{
+      window.opts={...window.options,width:260,expandedWidth:440,hoverExpand:false,monitor:{...window.options.monitor,enabled:true,top:true,gpu:true,count:5}};
+      window.verse={previous:'傍晚的云正越过山丘',current:'沿着漫长的海岸线走向远处的灯塔直到星光慢慢铺满整片大海',next:'风停在你的肩膀',translation:'Under a sky of stars',timeMs:5000,remainingMs:5600};
+      window.playback={title:'星光落在海面',artist:'示例歌手',cover:null,live:false,status:'paused',lyric:window.verse,canToggle:true,canSkip:true,positionMs:6000,durationMs:177000,locale:'zh-CN',reduceMotion:false};
+      window.emit('island-playback', window.playback);
+      window.emit('island-options', window.opts);
+    });
+    await page.locator('.island-title').waitFor();
+    await page.evaluate(()=>document.fonts.ready);
+  };
+  const opts = async patch=>page.evaluate(delta=>{
+    window.opts={...window.opts,...delta};
+    window.emit('island-options',window.opts);
+  },patch);
+  const play = async patch=>page.evaluate(delta=>{
+    window.playback={...window.playback,...delta};
+    window.emit('island-playback',window.playback);
+  },patch);
+  const screenAt = async (width,height,name) => {
+    await page.setViewportSize({width,height});
+    await page.mouse.move(0,0);
+    await page.waitForTimeout(360);
+    await snap('lyrics-'+name);
+    const bad=await page.locator('.island,.island-compact-lines,.island-head,.island-lyrics,.island-verse,.island-actions,.island-progress,.island-actions button,.island-month,.island-days,.island-toggle,.island-rank-list,.island-app-stat,.island-gauge').evaluateAll(items=>items.flatMap(node=>{
+      const {top,bottom,left,right}=node.getBoundingClientRect();
+      return top>=-1 && bottom<=innerHeight+1 && left>=-1 && right<=innerWidth+1 && (node.classList.contains('island-verse')||node.scrollWidth<=node.clientWidth+1) && node.scrollHeight<=node.clientHeight+1 ? [] : [[node.className,top,bottom,left,right,node.scrollWidth,node.clientWidth,node.scrollHeight,node.clientHeight]];
+    }));
+    if(bad.length)report('island layout '+name+JSON.stringify(bad));
+  };
+  try {
+    await initIsland();
+    assert.equal((await page.locator('.island-title').innerText()).trim(),'星光落在海面 - 示例歌手');
+    await play({status:'playing'});
+    const verse = page.locator('.island-verse strong');
+    const overflowing=page.locator('.island-verse[data-scroll=true] strong');
+    await overflowing.waitFor();
+    await screenAt(260,48,'compact1');
+    const movement = await overflowing.evaluate(el=>{
+      const a=el.getAnimations()[0];
+      const bounds=el.parentElement.getBoundingClientRect();
+      if(!a)return {name:getComputedStyle(el).animationName};
+      a.pause(); a.currentTime=0;
+      const first=el.getBoundingClientRect().left-bounds.left;
+      a.finish();
+      const last=bounds.right-el.getBoundingClientRect().right;
+      window.previous=el;
+      return {name:getComputedStyle(el).animationName, length:a.effect.getTiming().duration, first,last,mode:getComputedStyle(el.parentElement).textOverflow};
+    });
+    if(movement.name!=='qt-marquee' || Math.abs(movement.first-8)>1 || Math.abs(movement.last-8)>1 || movement.length>4950 || movement.mode==='ellipsis')report('lyric endpoints '+JSON.stringify(movement));
+    await snap('lyrics-last');
+    await page.evaluate(()=>window.emit('island-lyric',{...window.verse,timeMs:12000}));
+    await page.waitForFunction(()=>document.querySelector('.island-verse strong')!==window.previous);
+    assert.equal(await verse.evaluate(el=>el.getAnimations()[0].playState),'running');
+    await opts({width:330,lines:2});
+    await screenAt(330,64,'compact2');
+    assert.equal(await page.locator('.island-verse').count(),2);
+    await opts({lines:3});
+    await screenAt(330,80,'compact3');
+    await opts({width:900});
+    await screenAt(900,80,'wide');
+    assert.equal(await overflowing.count(),0);
+    await opts({width:260,fontSize:20});
+    await screenAt(260,98,'large');
+    assert.equal(await overflowing.count(),1);
+    await opts({scrollLyrics:false});
+    await page.waitForFunction(()=>document.querySelector('.island-verse strong').getAnimations().length===0);
+    await opts({scrollLyrics:true,fontSize:14});
+    await play({reduceMotion:true});
+    await page.waitForTimeout(150);
+    assert.equal(await verse.evaluate(el=>el.getAnimations().length),0);
+    await page.emulateMedia({reducedMotion:'reduce'});
+    await play({reduceMotion:false});
+    await page.waitForTimeout(150);
+    assert.equal(await verse.evaluate(el=>el.getAnimations().length),0);
+    await page.emulateMedia({reducedMotion:'no-preference'});
+    await btn('展开灵动岛').click();
+    await screenAt(440,229,'expanded3');
+    assert.equal(await page.locator('.island-verse').count(),4);
+    await opts({expandedWidth:260,showTranslation:false,expandedLines:2});
+    await screenAt(260,191,'expanded2');
+    assert.equal(await page.locator('.island-verse').count(),2);
+    await opts({matchCompact:true,showTranslation:true,fontSize:20,shape:'notch'});
+    await screenAt(260,253,'expanded-narrow');
+    assert.equal(await page.locator('.island-verse').count(),4);
+    await page.evaluate(()=>window.emit('island-lyric',{current:'微风',timeMs:16000}));
+    await screenAt(260,253,'single');
+    assert.equal(await overflowing.count(),0);
+    await btn('日历').click();
+    await screenAt(260,352,'calendar');
+    await play({locale:'en-US'});
+    await opts({hour12:true});
+    await screenAt(260,352,'calendar-en');
+    await play({locale:'zh-CN'});
+    await opts({matchCompact:false,expandedWidth:440,shape:'capsule'});
+    await btn('系统监控').click();
+    await page.setViewportSize({width:440,height:439});
+    await page.getByText('msedgewebview2',{exact:true}).first().waitFor();
+    await screenAt(440,439,'top');
+    assert.equal(await page.locator('.island-rank-list li').count(),5);
+    await btn('GPU').click();
+    assert.equal(await page.locator('.island-rank-list li').count(),3);
+    assert.deepEqual(errors,[]);
+  } catch(e) {
+    report('island '+errors.join('|')+' '+e.stack);
+    await snap('island-problem').catch(()=>{});
   }
   assert.deepEqual(problems, []);
 } catch (e) {

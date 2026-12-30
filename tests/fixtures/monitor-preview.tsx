@@ -1,6 +1,8 @@
 import { createRoot } from "react-dom/client";
 import { createRootRoute, createRoute, createRouter, createMemoryHistory, Outlet, RouterProvider } from "@tanstack/react-router";
 import "@/index.css";
+import { DiscoverPage } from "@/components/discovery/DiscoverPage";
+import { useListPreferences } from "@/stores/listPreferences";
 import { SettingsPage } from "@/components/SettingsPage";
 import { AppearancePage } from "@/components/AppearancePage";
 import { useLocaleStore } from "@/lib/i18n";
@@ -57,9 +59,13 @@ const settings = createRoute({
 });
 const appearance = createRoute({getParentRoute: () => root, path: "/appearance", component: AppearancePage});
 const section = query.get("section") ?? "general";
+const discover = createRoute({ getParentRoute: () => root, path: "/discover", component: DiscoverPage });
+if (section === "discover") useListPreferences.setState({
+  order: ["latest", "playlists", "charts", "shortcuts", "mix"], hidden: ["shortcuts", "mix"],
+});
 const router = createRouter({
-  routeTree: root.addChildren([settings, appearance]),
-  history: createMemoryHistory({ initialEntries: [section === "appearance" ? "/appearance" : "/settings/" + section] }),
+  routeTree: root.addChildren([settings, appearance, discover]),
+  history: createMemoryHistory({ initialEntries: [section === "discover" ? "/discover" : section === "appearance" ? "/appearance" : "/settings/" + section] }),
 });
 createRoot(document.getElementById("root")!).render(
   <main className="@container/workspace h-screen w-full bg-background text-foreground">
