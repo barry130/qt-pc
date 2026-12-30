@@ -112,6 +112,65 @@ try {
     if(layout.length) report(name+' layout '+JSON.stringify(layout.slice(0,4)));
     if(errors.length) report(name+' '+errors.splice(0).join(', '));
   };
+  for (const [w,theme] of [[1000,'light'],[390,'dark'],[720,'english']]) {
+    await page.setViewportSize({width:w,height:865});
+    for (const section of ['general','desktop-lyric','island','playback','player-bar','sound','download','network','ai','dislike','source-package','shortcut','about','appearance']) {
+      const name = theme+'-'+section;
+      errors.length=0;
+      try {
+        await page.goto(url+section+'&'+theme);
+        await check(name);
+        if(section==='ai') {
+          await page.locator('#ai-tab-subtitle').click();
+          await page.locator('#ai-panel-subtitle').waitFor();
+          await check(theme+'-subtitle');
+        }
+        if(section==='island' && w===1000){
+          const monitor = page.getByRole('switch',{name:'开启系统监控'});
+          await monitor.click();
+          await page.getByRole('checkbox',{name:'GPU'}).check();
+          await page.getByRole('checkbox',{name:'进程排行'}).check();
+          await page.getByRole('radio',{name:'Top 5'}).click();
+          await page.getByRole('combobox',{name:'收起时显示'}).selectOption('network');
+          await page.waitForFunction(()=>window.options.monitor.compact==='network' && window.options.monitor.count===5);
+          await page.getByRole('heading',{name:'系统监控'}).evaluate(el=>el.scrollIntoView({block:'center'}));
+          await page.mouse.move(0,0);
+          await check('monitor-options');
+          await page.getByRole('radiogroup',{name:'收起时的歌词行数'}).getByRole('radio',{name:'2'}).click();
+          await page.waitForFunction(()=>window.options.lines===2&&window.options.expandedLines===3);
+          const expandedWidth = page.getByRole('slider',{name:'展开宽度',exact:true});
+          const sync = page.getByRole('switch',{name:'展开时沿用收起宽度和行数'});
+          await sync.click();
+          await page.waitForFunction(()=>window.options.matchCompact);
+          assert.equal(await expandedWidth.inputValue(),'330');
+          assert(await expandedWidth.isDisabled());
+          await sync.click();
+          await page.waitForFunction(()=>!window.options.matchCompact);
+          assert.equal(await expandedWidth.inputValue(),'440');
+          assert(await expandedWidth.isEnabled());
+          await page.getByRole('heading',{name:'歌词',exact:true}).evaluate(el=>el.scrollIntoView({block:'start'}));
+          await check('lyrics-options');
+          const slider = page.getByRole('slider',{name:'收起宽度',exact:true});
+          await slider.focus();
+          await slider.press('ArrowRight');
+          await page.waitForFunction(()=>window.options.width>330 && window.options.monitor.gpu && window.options.monitor.top);
+          const width = await slider.inputValue();
+          assert.equal(await page.getByRole('button',{name:'保存',exact:true}).count(),0);
+          const field = page.getByRole('searchbox');
+          await field.fill('音频输出设备');
+          await field.press('Enter');
+          await page.locator('[data-setting-title="音频输出设备"][class*="bg-primary/10"]').waitFor();
+          await page.locator('nav').getByText('灵动岛',{exact:true}).click();
+          await page.getByRole('checkbox',{name:'进程排行'}).waitFor();
+          assert.equal(await slider.inputValue(),width);
+          assert.ok(await page.getByRole('checkbox',{name:'GPU'}).isChecked());
+        }
+      } catch(e){
+        report(name+' '+errors.join('|')+' '+e.message);
+        await page.screenshot({path:'qa-monitor-'+name+'-failure.png'}).catch(()=>{});
+      }
+    }
+  }
   const snap = name => page.screenshot({ path:'qa-monitor-'+name+'.png', omitBackground:true });
   const sizes = () => page.locator('section[style*="order"]').evaluateAll(nodes => nodes.map(el => {
     const r=el.getBoundingClientRect();
@@ -206,6 +265,7 @@ try {
     const overflowing=page.locator('.island-verse[data-scroll=true] strong');
     await overflowing.waitFor();
     await screenAt(260,48,'compact1');
+    assert.equal(await page.evaluate(()=>window.ipc.filter(([cmd])=>cmd==='sample_island_monitor').length),0);
     const movement = await overflowing.evaluate(el=>{
       const a=el.getAnimations()[0];
       const bounds=el.parentElement.getBoundingClientRect();
@@ -274,6 +334,18 @@ try {
     assert.equal(await page.locator('.island-rank-list li').count(),5);
     await btn('GPU').click();
     assert.equal(await page.locator('.island-rank-list li').count(),3);
+    await page.evaluate(()=>window.emit('island-options',{...window.opts,monitor:{...window.opts.monitor,enabled:false}}));
+    await page.locator('.island-monitor').waitFor({state:'detached'});
+    await page.locator('.island-lyrics').waitFor();
+    await screenAt(440,253,'disabled');
+    await btn('收起灵动岛').click();
+    await page.evaluate(()=>{
+      window.emit('island-playback',{...window.playback,status:'paused'});
+      window.emit('island-options',{...window.opts,lines:1,fontSize:14,monitor:{...window.opts.monitor,compact:'network'}});
+    });
+    await page.locator('.island-micro .island-rates').waitFor();
+    await screenAt(260,48,'network');
+    assert.equal(await page.evaluate(()=>window.ipc.filter(([cmd])=>cmd==='sample_island_monitor').length),2);
     assert.deepEqual(errors,[]);
   } catch(e) {
     report('island '+errors.join('|')+' '+e.stack);
