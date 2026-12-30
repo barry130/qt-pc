@@ -190,6 +190,20 @@ jobs:
             }) -join ',')
             return ($readings -ge 6 -and $identifiers.Count -eq 5 -and ($unique -eq 5 -or $pairs -eq 5))
           }
+          function Click-Ranking($tabName) {
+            $button=Await-UI {
+              Items $island | Where-Object { $_.Current.ControlType -eq [Windows.Automation.ControlType]::Button -and $_.Current.Name -match $tabName } |
+                Select-Object -First 1
+            } "rank button $tabName"
+            $buttonRect=$button.Current.BoundingRectangle
+            $before=$island.Current.BoundingRectangle
+            if ($before.Height -lt 410 -or $buttonRect.Width -le 1 -or $buttonRect.Top -lt $before.Top+150) { throw "Bad rank target $before $buttonRect" }
+            $x=[int]($buttonRect.Left+$buttonRect.Width/2)
+            $y=[int]($buttonRect.Top+$buttonRect.Height/2)
+            Click-At $x $y
+            $after=$island.Current.BoundingRectangle
+            if ($after.Height -ne $before.Height) {throw "Window resized on actual pointer click: $tabName x=$x y=$y button=$buttonRect old=$before new=$after"}
+          }
           function Enter-Monitor {
             $mon=Await-UI { Control $island '^(系统监控|System monitor)$' } 'monitor entry'
             Press $mon
@@ -340,16 +354,15 @@ jobs:
             Verify-Counters
             $script:fullCPU=Measure-App 'full'
             Verify-Counters
-            $memoryTab=Await-UI {Control $island '^(内存|Memory)$'} 'memory ranking'
-            Press $memoryTab
+            Click-Ranking '^(内存|Memory)$'
             [void](Await-UI {Read-MemoryRows} 'five distinct process IDs with memory values')
             Report "Validated ranking $script:rowState"
             $ir=$island.Current.BoundingRectangle
             $dpiScale=[WinUI]::GetDpiForWindow($island.Current.NativeWindowHandle)/96.0
             if ([Math]::Abs($ir.Width-440*$dpiScale) -gt 2 -or [Math]::Abs($ir.Height-439*$dpiScale) -gt 2) { throw 'Full monitor size is wrong' }
             Report 'Memory Top 5 PID and byte values, app statistic and monitor size passed'
-            Press (Await-UI {Control $island '^GPU$'} 'GPU ranking')
-            Press (Await-UI {Control $island '^CPU$'} 'CPU ranking')
+            Click-Ranking '^GPU$'
+            Click-Ranking '^CPU$'
             [void](Await-UI { [regex]::Matches(((Text-Runs $island) -join ' '),'PID\s*(\d+)').Count -ge 1 } 'CPU ranked PID')
             Press (Await-UI {Control $island '^(返回音乐|Back to music)$'} 'return to music')
             [void](Await-UI {Control $island '^(系统监控|System monitor)$'} 'music panel')
