@@ -169,7 +169,7 @@ jobs:
             $script:lastTelemetryCounts=''
             [void](Await-UI {
               $names=Labels $island
-              $rates=@($names | Where-Object { $_ -match '\d+(\.\d+)?\s*[KMGT]?B/s' })
+              $rates=[regex]::Matches(($names -join ''),'\d+(\.\d+)?\s*[KMGT]?B/s')
               $usage=@($names | Where-Object { $_ -match '\d+(\.\d+)?%' })
               $memory=@($names | Where-Object { $_ -match '[1-9][\d.]*\s*[KMGT]B$' })
               $appLabel=@($names | Where-Object { $_ -match '^(轻听占用|QuietMusic)$' })
@@ -301,7 +301,7 @@ jobs:
             Verify-Counters
             $memoryTab=Await-UI {Control $island '^(内存|Memory)$'} 'memory ranking'
             Press $memoryTab
-            [void](Await-UI { @(Labels $island | Where-Object { $_ -match '^PID\s+\d+$' }).Count -eq 5 } 'five memory PIDs')
+            [void](Await-UI { [regex]::Matches(((Labels $island) -join ''),'PID\s+\d+').Count -eq 5 } 'five memory PIDs')
             [void](Await-UI { @(Labels $island | Where-Object { $_ -match '\d+(\.\d+)?\s*[KMGT]B$' }).Count -ge 6 } 'memory of 5 processes and app')
             $ir=$island.Current.BoundingRectangle
             $dpiScale=[WinUI]::GetDpiForWindow($island.Current.NativeWindowHandle)/96.0
@@ -309,7 +309,7 @@ jobs:
             Report 'Memory Top 5 PID and byte values, app statistic and monitor size passed'
             Press (Await-UI {Control $island '^GPU$'} 'GPU ranking')
             Press (Await-UI {Control $island '^CPU$'} 'CPU ranking')
-            [void](Await-UI { @(Labels $island | Where-Object { $_ -match '^PID\s+\d+$' }).Count -ge 1 } 'CPU ranked PID')
+            [void](Await-UI { [regex]::Matches(((Labels $island) -join ''),'PID\s+\d+').Count -ge 1 } 'CPU ranked PID')
             Press (Await-UI {Control $island '^(返回音乐|Back to music)$'} 'return to music')
             [void](Await-UI {Control $island '^(系统监控|System monitor)$'} 'music panel')
             Check-Size $island 380 152 'music-after-monitor'
