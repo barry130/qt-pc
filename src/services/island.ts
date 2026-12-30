@@ -2,7 +2,35 @@ import { invoke } from "@tauri-apps/api/core";
 import type { Locale } from "@/lib/i18n";
 import type { PlaybackStatus } from "@/types";
 
+export type MonitorMetric = "cpu" | "memory" | "gpu" | "network";
+export type RankMetric = Exclude<MonitorMetric, "network">;
+
+export interface MonitorOptions {
+  enabled: boolean;
+  cpu: boolean;
+  memory: boolean;
+  gpu: boolean;
+  network: boolean;
+  app: boolean;
+  top: boolean;
+  count: 3 | 5;
+  interval: 2 | 5 | 10;
+  compact: "off" | MonitorMetric;
+  openFirst: boolean;
+}
+
+export interface MonitorSnapshot {
+  warming: boolean;
+  cpu: number | null;
+  memory: { used: number; total: number } | null;
+  gpu: number | null;
+  network: { down: number; up: number } | null;
+  app: { cpu: number | null; memory: number; gpu: number | null } | null;
+  top: Record<RankMetric, { pid: number; name: string; value: number }[]> | null;
+}
+
 export interface IslandOptions {
+  monitor: MonitorOptions;
   width: number;
   x: number;
   y: number;
@@ -27,6 +55,10 @@ export const islandDefaults: IslandOptions = {
   clickThrough: false, opacity: 75, idleClock: true,
   fontSize: 14, showCover: true, showWaveform: true, showTranslation: true,
   hoverExpand: true, calendarOnIdle: false, sundayFirst: false, hour12: false,
+  monitor: {
+    enabled: false, cpu: true, memory: true, gpu: false, network: true,
+    app: true, top: false, count: 3, interval: 5, compact: "off", openFirst: false,
+  },
 };
 
 export function getIslandOptions(): Promise<IslandOptions> {
@@ -69,8 +101,12 @@ export function setIslandEnabled(enabled: boolean): Promise<boolean> {
   return invoke("set_island_enabled", { enabled });
 }
 
-export function setIslandExpanded(expanded: boolean, lyrics = false, calendar = false): Promise<void> {
-  return invoke("set_island_expanded", { expanded, lyrics, calendar });
+export function setIslandExpanded(expanded: boolean, lyrics = false, calendar = false, monitor = false): Promise<void> {
+  return invoke("set_island_expanded", { expanded, lyrics, calendar, monitor });
+}
+
+export function sampleIslandMonitor(): Promise<MonitorSnapshot> {
+  return invoke("sample_island_monitor");
 }
 
 export function islandAction(action: IslandControl | "main"): Promise<void> {

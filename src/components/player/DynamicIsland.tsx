@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { CalendarDays, ChevronUp, LoaderCircle, Maximize2, Music2, Pause, Play, Radio, RotateCw, SkipBack, SkipForward, X } from "lucide-react";
+import { Activity, CalendarDays, ChevronUp, LoaderCircle, Maximize2, Music2, Pause, Play, Radio, RotateCw, SkipBack, SkipForward, X } from "lucide-react";
 import { useTauriEvent } from "@/hooks/useTauriEvent";
 import { useLocaleStore, useT } from "@/lib/i18n";
 import { formatTime } from "@/lib/lrc";
@@ -10,7 +10,10 @@ import {
 } from "@/services/island";
 import type { PositionChanged } from "@/types";
 import { IslandCalendar, IslandClock } from "./IslandCalendar";
+import { IslandMonitor } from "./IslandMonitor";
 import "./dynamic-island.css";
+
+type IslandPage = "music" | "calendar" | "monitor";
 
 function Cover({ src, live }: { src: string | null; live: boolean }) {
   const [failed, setFailed] = useState(false);
@@ -60,7 +63,9 @@ export function DynamicIsland() {
   useTauriEvent<IslandLyric | null>("island-lyric", ({ payload }) => setLyric(payload));
   const [options, setOptions] = useState(islandDefaults);
   const [expanded, setExpanded] = useState(false);
-  const [calendar, setCalendar] = useState(false);
+  const [page, setPage] = useState<IslandPage>("music");
+  const calendar = page === "calendar";
+  const monitoring = page === "monitor" && options.monitor.enabled;
   const [failed, setFailed] = useState(false);
   const timer = useRef<number | undefined>(undefined);
   const request = useRef(0);
@@ -71,7 +76,9 @@ export function DynamicIsland() {
     let off: (() => void) | undefined;
     void listen<typeof islandDefaults>("island-options", ({ payload }) => {
       changed = true;
-      if (active) setOptions(payload);
+      if (!active) return;
+      setOptions(payload);
+      if (!payload.monitor.enabled) setPage(current => current === "monitor" ? "music" : current);
     }).then(async stop => {
       if (!active) return stop();
       off = stop;
@@ -116,23 +123,25 @@ export function DynamicIsland() {
   const hasLyrics = !!line?.current;
   const sizedForLyrics = useRef(false);
   useEffect(() => {
-    if (!expanded || calendar || sizedForLyrics.current === hasLyrics) return;
+    if (!expanded || calendar || monitoring || sizedForLyrics.current === hasLyrics) return;
     sizedForLyrics.current = hasLyrics;
     void setIslandExpanded(true, hasLyrics).catch(() => setFailed(true));
-  }, [expanded, calendar, hasLyrics]);
+  }, [expanded, calendar, monitoring, hasLyrics]);
 
-  function resize(next: boolean, delay = 0, showCalendar = false) {
+  function resize(next: boolean, delay = 0, nextPage: IslandPage = "music") {
     window.clearTimeout(timer.current);
     const id = ++request.current;
     const apply = () => {
-      const showLyrics = next && !showCalendar && hasLyrics;
-      const sizing = showCalendar ? setIslandExpanded(true, false, true) : setIslandExpanded(next, showLyrics);
+      const showLyrics = next && nextPage === "music" && hasLyrics;
+      const sizing = nextPage === "calendar" ? setIslandExpanded(true, false, true)
+        : nextPage === "monitor" ? setIslandExpanded(true, false, false, true)
+        : setIslandExpanded(next, showLyrics);
       void sizing.then(() => {
         if (id !== request.current) return;
         sizedForLyrics.current = showLyrics;
         setExpanded(next);
-        setCalendar(showCalendar);
-        if (next && !showCalendar) run(islandAction("ready"));
+        setPage(nextPage);
+        if (next && nextPage === "music") run(islandAction("ready"));
       }).catch(() => {
         if (id === request.current) setFailed(true);
       });
@@ -158,8 +167,9 @@ export function DynamicIsland() {
   const idle = !snapshot?.title && !live && (!status || status === "stopped");
   const showClock = idle && options.idleClock;
   const hover = options.hoverExpand && !options.clickThrough;
-  const openCalendar = idle && options.calendarOnIdle;
-  const togglePanel = () => resize(!expanded, 0, !expanded && openCalendar);
+  const openPage = options.monitor.enabled && options.monitor.openFirst ? "monitor"
+    : idle && options.calendarOnIdle ? "calendar" : "music";
+  const togglePanel = () => resize(!expanded, 0, expanded ? "music" : openPage);
   const style = {
     "--island-lyric-size": options.fontSize + "px",
     opacity: options.clickThrough && !expanded ? options.opacity / 100 : undefined,
@@ -169,6 +179,7 @@ export function DynamicIsland() {
     if (!hover) window.clearTimeout(timer.current);
   }, [hover]);
   const pageLabel = tr(calendar ? "island.music" : "island.calendar");
+  const monitorLabel = tr(monitoring ? "island.music" : "island.monitor");
 
   return (
     <main
@@ -179,10 +190,11 @@ export function DynamicIsland() {
       style={style}
       data-motion={snapshot?.reduceMotion ? "off" : "on"}
       data-calendar={expanded && calendar}
+      data-monitor={expanded && monitoring}
       onMouseEnter={() => {
         if (!hover) return;
         window.clearTimeout(timer.current);
-        if (!expanded) resize(true, 180, openCalendar);
+        if (!expanded) resize(true, 180, openPage);
       }}
       onMouseLeave={() => { if (hover) resize(false, 320); }}
       onKeyDown={event => {
@@ -210,28 +222,40 @@ export function DynamicIsland() {
                 : <span className="island-title">{expanded ? title : compactTitle}</span>}
             {expanded && <span className="island-artist">{subtitle}</span>}
           </span>
-          <span className="island-signal" aria-hidden="true">
-            {loading ? <LoaderCircle size={16} className="island-spinner" />
-              : playing ? options.showWaveform ? <span className="island-bars"><i /><i /><i /><i /><i /></span> : null
-              : status === "error" ? <RotateCw size={15} />
-              : snapshot?.title ? <Pause size={14} fill="currentColor" />
-              : idle ? null : <Music2 size={15} />}
-          </span>
+          {!expanded && options.monitor.enabled && options.monitor.compact !== "off" ? (
+            <IslandMonitor options={options.monitor} compact />
+          ) : (
+            <span className="island-signal" aria-hidden="true">
+              {loading ? <LoaderCircle size={16} className="island-spinner" />
+                : playing ? options.showWaveform ? <span className="island-bars"><i /><i /><i /><i /><i /></span> : null
+                : status === "error" ? <RotateCw size={15} />
+                : snapshot?.title ? <Pause size={14} fill="currentColor" />
+                : idle ? null : <Music2 size={15} />}
+            </span>
+          )}
           {expanded && <ChevronUp size={16} aria-hidden="true" />}
         </button>
+        {expanded && options.monitor.enabled && (
+          <button type="button" className="island-page" aria-label={monitorLabel} title={monitorLabel}
+            onClick={() => resize(true, 0, monitoring ? "music" : "monitor")}>
+            {monitoring ? <Music2 size={17} /> : <Activity size={17} />}
+          </button>
+        )}
         {expanded && (
           <button type="button" className="island-page" aria-label={pageLabel} title={pageLabel}
-            onClick={() => resize(true, 0, !calendar)}>
+            onClick={() => resize(true, 0, calendar ? "music" : "calendar")}>
             {calendar ? <Music2 size={17} /> : <CalendarDays size={17} />}
           </button>
         )}
       </div>
       {expanded && (
         <div className="island-panel">
-          {calendar ? <IslandCalendar sundayFirst={options.sundayFirst} hour12={options.hour12} /> : line?.current && (
+          {monitoring && <IslandMonitor options={options.monitor} />}
+          {calendar && <IslandCalendar sundayFirst={options.sundayFirst} hour12={options.hour12} />}
+          {!calendar && !monitoring && line?.current && (
             <Lyrics key={line.current} line={line} count={options.expandedLines} translation={options.showTranslation} />
           )}
-          {!calendar && !live && snapshot?.title && (
+          {!calendar && !monitoring && !live && snapshot?.title && (
             <Progress snapshot={snapshot} />
           )}
           <div className="island-actions">

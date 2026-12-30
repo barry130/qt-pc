@@ -8,7 +8,9 @@ import { searchSettings } from "@/lib/settings-search";
 import { useLocaleStore } from "@/lib/i18n";
 import { usePlayerStore } from "@/stores/player";
 import { useBroadcastStore } from "@/stores/broadcast";
-import { islandDefaults, type IslandOptions, type IslandSnapshot } from "@/services/island";
+import {
+  islandDefaults, type IslandOptions, type IslandSnapshot, type MonitorOptions, type MonitorSnapshot,
+} from "@/services/island";
 import type { Track } from "@/types";
 
 const lookup = vi.hoisted(() => vi.fn());
@@ -33,7 +35,8 @@ const bus = vi.hoisted(() => {
     set: vi.fn(async (enabled: boolean) => enabled),
     getOptions: vi.fn(async (): Promise<IslandOptions> => islandDefaults),
     setOptions: vi.fn(async (_options: IslandOptions) => {}),
-    resize: vi.fn(async (_expanded: boolean, _lyrics: boolean, _calendar?: boolean) => {}),
+    sample: vi.fn<() => Promise<MonitorSnapshot>>(),
+    resize: vi.fn(async (_expanded: boolean, _lyrics: boolean, _calendar?: boolean, _monitor?: boolean) => {}),
     action: vi.fn(async (name: string) => send("island-control", name)),
     emitTo: vi.fn(async (_label: string, name: string, payload: unknown) => send(name, payload)),
   };
@@ -101,6 +104,7 @@ vi.mock("@/services/island", async importOriginal => ({
   getIslandEnabled: bus.get,
   setIslandEnabled: bus.set,
   setIslandExpanded: bus.resize,
+  sampleIslandMonitor: bus.sample,
   islandAction: bus.action,
 }));
 
@@ -303,4 +307,122 @@ it("手选歌词优先，逐曲偏移同步，暂停回到标题，关闭后退�
   await screen.findByText("偏移测试");
   act(() => bus.send("island-window-changed", false));
   expect(cacheEvents.size).toBe(0);
+});
+
+const sample: MonitorSnapshot = {
+  warming: false, cpu: 0, memory: { used: 1024, total: 2048 }, gpu: null,
+  network: { down: 1024, up: 0 }, app: { memory: 2048, cpu: 1.3, gpu: null },
+  top: {
+    cpu: [{ name: "worker", pid: 1, value: 32 }],
+    memory: [{ name: "renderer", pid: 2, value: 3072 }],
+    gpu: [],
+  },
+};
+
+it("监控默认关闭，按需选择展示、排行和常驻项，并清理已取消的指标", async () => {
+  expect(searchSettings("GPU")).toContainEqual(expect.objectContaining({ section: "island", focus: "island.monitorEnable" }));
+  render(<IslandPreferences />);
+  const enable = await screen.findByRole("switch", { name: "开启系统监控" });
+  expect(enable.getAttribute("aria-checked")).toBe("false");
+  fireEvent.click(enable);
+  fireEvent.click(enable);
+  expect(button("保存").hasAttribute("disabled")).toBe(true);
+  fireEvent.click(enable);
+  fireEvent.click(screen.getByRole("checkbox", { name: "进程排行" }));
+  fireEvent.click(screen.getByRole("radio", { name: "Top 5" }));
+  fireEvent.click(screen.getByRole("radio", { name: "10 秒" }));
+  const compact = screen.getByRole("combobox", { name: "收起时显示" }) as HTMLSelectElement;
+  fireEvent.change(compact, { target: { value: "network" } });
+  expect(compact.value).toBe("network");
+  fireEvent.click(screen.getByRole("checkbox", { name: "网速" }));
+  expect(compact.value).toBe("off");
+  fireEvent.click(button("保存"));
+  await waitFor(() => expect(bus.setOptions).toHaveBeenCalledWith({
+    ...islandDefaults,
+    monitor: { ...islandDefaults.monitor, enabled: true, network: false, top: true, interval: 10, count: 5 },
+  }));
+  expect(bus.sample).not.toHaveBeenCalled();
+});
+
+it("监控只在选中的页面采样，区分零和缺失，切换排行复用采样", async () => {
+  bus.sample.mockResolvedValue(sample);
+  render(<DynamicIsland />);
+  await waitFor(() => expect(bus.getOptions).toHaveBeenCalled());
+  fireEvent.click(button("展开灵动岛"));
+  await screen.findByRole("button", { name: "日历" });
+  expect(screen.queryByRole("button", { name: "系统监控" })).toBeNull();
+  expect(bus.sample).not.toHaveBeenCalled();
+  act(() => bus.send("island-options", { ...islandDefaults, monitor: {
+    ...islandDefaults.monitor, enabled: true, gpu: true, top: true,
+  } }));
+  fireEvent.click(button("系统监控"));
+  await screen.findByText("worker");
+  expect(bus.resize).toHaveBeenCalledWith(true, false, false, true);
+  expect(screen.getByText("0%")).toBeTruthy();
+  expect(screen.getByText("50%")).toBeTruthy();
+  expect(screen.getByText("0 B/s")).toBeTruthy();
+  fireEvent.click(button("内存"));
+  expect(screen.getByText("renderer")).toBeTruthy();
+  fireEvent.click(button("GPU"));
+  expect(screen.getAllByText("不可用").length).toBeGreaterThan(1);
+  expect(bus.sample).toHaveBeenCalledTimes(1);
+  act(() => bus.send("island-options", islandDefaults));
+  expect(screen.queryByRole("region", { name: "系统监控" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "系统监控" })).toBeNull();
+});
+
+it("慢采样不并发，切到日历后不会采纳晚到的结果或继续刷新", async () => {
+  const late = deferred<MonitorSnapshot>();
+  bus.sample.mockReturnValueOnce(late.promise);
+  bus.getOptions.mockResolvedValueOnce({ ...islandDefaults, monitor: {
+    ...islandDefaults.monitor, enabled: true, openFirst: true, interval: 2,
+  } });
+  render(<DynamicIsland />);
+  await waitFor(() => expect(bus.getOptions).toHaveBeenCalled());
+  fireEvent.click(button("展开灵动岛"));
+  await waitFor(() => expect(bus.sample).toHaveBeenCalledOnce());
+  vi.useFakeTimers();
+  try {
+    await act(() => vi.advanceTimersByTimeAsync(5000));
+    expect(bus.sample).toHaveBeenCalledOnce();
+    await act(async () => { fireEvent.click(button("日历")); });
+    expect(screen.getByRole("region", { name: "日历" })).toBeTruthy();
+    await act(async () => late.resolve(sample));
+    await act(() => vi.advanceTimersByTimeAsync(10000));
+    expect(bus.sample).toHaveBeenCalledOnce();
+    expect(screen.queryByText("50%")).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("收起只显示指定的指标，歌词消息不会重启定时器，隐藏与卸载停止刷新", async () => {
+  const monitor: MonitorOptions = { ...islandDefaults.monitor, enabled: true, compact: "memory", interval: 2 };
+  bus.sample.mockResolvedValue(sample);
+  const view = render(<DynamicIsland />);
+  await waitFor(() => expect(bus.getOptions).toHaveBeenCalled());
+  vi.useFakeTimers();
+  try {
+    act(() => bus.send("island-options", { ...islandDefaults, monitor }));
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(screen.getByText("50%")).toBeTruthy();
+    expect(screen.queryByText("0%")).toBeNull();
+    await act(() => vi.advanceTimersByTimeAsync(1900));
+    act(() => bus.send("island-lyric", { current: "测试" }));
+    await act(() => vi.advanceTimersByTimeAsync(100));
+    expect(bus.sample).toHaveBeenCalledTimes(2);
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+    document.dispatchEvent(new Event("visibilitychange"));
+    await act(() => vi.advanceTimersByTimeAsync(10000));
+    expect(bus.sample).toHaveBeenCalledTimes(2);
+    hidden.mockReturnValue(false);
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+    expect(bus.sample).toHaveBeenCalledTimes(3);
+    view.unmount();
+    await act(() => vi.advanceTimersByTimeAsync(10000));
+    expect(bus.sample).toHaveBeenCalledTimes(3);
+  } finally {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  }
 });

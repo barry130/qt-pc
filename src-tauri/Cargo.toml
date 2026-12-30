@@ -112,6 +112,9 @@ windows = { version = "0.101.0", features = [
     "Win32_Media_Multimedia",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_System_Performance",
     "Win32_System_Registry",
     # GetLocalTime（file_logger 的时间戳）
     "Win32_System_SystemInformation",
