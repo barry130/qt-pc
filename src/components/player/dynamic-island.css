@@ -143,6 +143,17 @@ body.island-window {
 .island[data-expanded="true"] .island-title { font-size: 15px; }
 .island[data-expanded="true"] .island-art { width: 44px; height: 44px; border-radius: 11px; }
 
+/* 收起、展开可独立窄至 260px，为标题和日历保留空间。 */
+@media (max-width: 359px) {
+  .island[data-expanded="true"] { padding-inline: 11px; }
+  .island[data-expanded="true"] :is(.island-summary, .island-head) { gap: 6px; }
+  .island[data-expanded="true"] .island-art { width: 32px; height: 32px; }
+  .island[data-expanded="true"] .island-signal { display: none; }
+  .island-page { width: 29px; height: 29px; }
+  .island-month { gap: 0; padding-inline: 0; }
+  .island-month time { font-size: 11px; }
+}
+
 .island-panel {
   display: flex;
   flex: 1;
@@ -161,10 +172,30 @@ body.island-window {
   line-height: calc(var(--island-lyric-size) + 1px);
 }
 
-.island-compact-lines > * {
-  white-space: nowrap;
+.island-verse {
+  display: block;
+  min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.island-verse > * {
+  display: block;
+  width: max-content;
+  min-width: 100%;
+}
+
+.island-verse[data-scroll="true"] {
+  mask-image: linear-gradient(to right, transparent, black var(--mq-fade),
+    black calc(100% - var(--mq-fade)), transparent);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .island[data-motion="on"] .island-verse[data-scroll="true"] > * {
+    position: relative;
+    left: var(--mq-fade);
+    animation: qt-marquee var(--mq-time) linear forwards;
+  }
 }
 
 .island-compact-lines strong {
@@ -187,19 +218,7 @@ body.island-window {
   grid-template-columns: minmax(0, 1fr);
 }
 
-.island-lyrics span {
-  min-height: 16px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
 .island-lyrics strong {
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-  overflow-wrap: anywhere;
   color: #f6f3ff;
   font-size: calc(var(--island-lyric-size) + 3px);
   font-weight: 650;

@@ -89,6 +89,8 @@ impl MonitorOptions {
             network: metric == Compact::Network,
             app: false,
             top: false,
+            count: 3,
+            open_first: false,
             ..self
         })
     }
@@ -352,5 +354,46 @@ mod tests {
         let time = sampler.cached.as_ref().unwrap().0;
         sampler.sample(plan);
         assert_eq!(sampler.cached.unwrap().0, time);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn windows_counters_live() {
+    let full = MonitorOptions { enabled: true, gpu: true, top: true, count: 5, interval: 2, ..Default::default() };
+    for (label, plan) in [
+        ("full", full),
+        ("default", MonitorOptions { enabled: true, interval: 2, ..Default::default() }),
+        ("compact", MonitorOptions { compact: Compact::Cpu, ..full }.compact_plan().unwrap()),
+    ] {
+        let mut sampler = Sampler::default();
+        for n in 0..4 {
+            if n > 0 {
+                std::thread::sleep(Duration::from_millis(if n == 1 { 1050 } else { 2050 }));
+            }
+            let start = Instant::now();
+            let data = sampler.sample(plan);
+            let us = start.elapsed().as_micros();
+            let bytes = serde_json::to_vec(&data).unwrap().len();
+            let app = data.app.as_ref();
+            let top = data.top.as_ref();
+            println!("MONQA {label} sample {n} time_us {us} size {bytes} gpu {} cpu {} app_mem {} app_cpu {} net {} ranked {}",
+                data.gpu.is_some(), data.cpu.is_some(), app.map(|a| a.memory).unwrap_or_default(),
+                app.is_some_and(|a| a.cpu.is_some()), data.network.is_some(), top.map(|r| r.memory.len()).unwrap_or_default());
+            assert_eq!(data.warming, n == 0);
+            assert_eq!(data.cpu.is_some(), n > 0);
+            assert_eq!(data.memory.is_some(), plan.memory);
+            if plan.app {
+                assert!(app.is_some_and(|v| v.memory > 0));
+                assert_eq!(app.unwrap().cpu.is_some(), n > 0);
+            }
+            assert_eq!(data.network.is_some(), n > 0 && plan.network);
+            if plan.top {
+                assert_eq!(top.unwrap().memory.len(), 5);
+                if n > 0 {
+                    assert!(!top.unwrap().cpu.is_empty());
+                }
+            }
+        }
     }
 }

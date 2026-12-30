@@ -3,6 +3,7 @@ import { Headphones, Play } from "lucide-react";
 import type { Chart, Track } from "@/types";
 import { qtresCoverUrl } from "@/lib/lrc";
 import { SourceTag } from "@/components/common/SourceTag";
+import { SkeletonStatus } from "@/components/ui/skeleton";
 
 /**
  * 「榜单精选」版式的几何常量。
@@ -11,7 +12,7 @@ import { SourceTag } from "@/components/common/SourceTag";
  * 疏密因此天然一致 —— 排行榜页是把首页那块版式铺满整页，不是另做一版长得像的。
  * 只把几何放这里；「取几条、点刷新绕不绕缓存」这类页面策略留在各自页面。
  */
-/** 列数下限 2：改造前首页的固定列数，窗口收到最窄也不至于退成单列 */
+/** 常规窗口至少两列，窄侧栏布局下允许单列，避免前三首被封面挤掉。 */
 export const SPOTLIGHT_MIN_COLS = 2;
 /**
  * 列数上限 5。
@@ -32,6 +33,34 @@ export const SPOTLIGHT_CARD_MIN_W = 360;
 export const SPOTLIGHT_GAP = 16;
 /** 每张卡右侧的曲目条数 */
 export const SPOTLIGHT_TRACKS = 3;
+
+function ChartTrackPlaceholders() {
+  return Array.from({ length: SPOTLIGHT_TRACKS }, (_, i) => (
+    <li key={i} aria-hidden className="flex h-6 items-center gap-2 px-1.5">
+      <span className="size-2.5 shrink-0 rounded bg-foreground/10" />
+      <span className="h-2 rounded-full bg-foreground/[0.075]" style={{ width: ["71%", "84%", "55%"][i] }} />
+    </li>
+  ));
+}
+
+export function ChartPlaceholders({ count, label }: { count: number; label: string }) {
+  return (
+    <>
+      <SkeletonStatus label={label} />
+      {Array.from({ length: count }, (_, i) => (
+        <div key={i} aria-hidden className="min-w-0 rounded-xl border border-border/55 bg-foreground/[0.02] p-4 codex:rounded-none codex:border-0 codex:border-t codex:bg-transparent codex:px-0">
+          <div className="mb-3 flex h-[1lh] items-center text-base">
+            <span className="h-3 w-2/5 rounded-full bg-foreground/10" />
+          </div>
+          <div className="flex items-start gap-3">
+            <div className="size-20 shrink-0 rounded-lg bg-muted" />
+            <ol className="min-w-0 flex-1"><ChartTrackPlaceholders /></ol>
+          </div>
+        </div>
+      ))}
+    </>
+  );
+}
 
 /**
  * 榜单卡网格的列数：按**容器实测宽度**算，不用 Tailwind 的视口断点 —— 主内容区
@@ -60,7 +89,8 @@ export function useSpotlightColumns(mounted: boolean): {
       // 切回来 ResizeObserver 会再报一次真实宽度
       if (w <= 0) return;
       const c = Math.floor((w + SPOTLIGHT_GAP) / (SPOTLIGHT_CARD_MIN_W + SPOTLIGHT_GAP));
-      setCols(Math.max(SPOTLIGHT_MIN_COLS, Math.min(SPOTLIGHT_MAX_COLS, c)));
+      const minCols = w < 520 ? 1 : SPOTLIGHT_MIN_COLS;
+      setCols(Math.max(minCols, Math.min(SPOTLIGHT_MAX_COLS, c)));
     };
     measure();
     const ro = new ResizeObserver(measure);
@@ -167,7 +197,7 @@ export function ChartSpotlightCard(props: {
           </div>
         </div>
 
-        <ol className="min-w-0 flex-1">
+        <ol className={tracks === undefined && !isPrograms ? "min-w-0 flex-1 motion-safe:animate-pulse" : "min-w-0 flex-1"}>
           {isPrograms ? (
             <li className="px-1 py-1 text-xs text-muted-foreground">
               点击查看节目列表
@@ -180,11 +210,7 @@ export function ChartSpotlightCard(props: {
               </button>
             </li>
           ) : tracks === undefined ? (
-            Array.from({ length: 3 }, (_, i) => (
-              <li key={i} className="px-1 py-1.5">
-                <div className="h-3 w-full animate-pulse rounded bg-muted" />
-              </li>
-            ))
+            <ChartTrackPlaceholders />
           ) : (
             tracks.slice(0, SPOTLIGHT_TRACKS).map((t, i) => (
               <li key={`${t.id}-${i}`}>

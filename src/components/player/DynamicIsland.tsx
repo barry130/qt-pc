@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { Activity, CalendarDays, ChevronUp, LoaderCircle, Maximize2, Music2, Pause, Play, Radio, RotateCw, SkipBack, SkipForward, X } from "lucide-react";
 import { useTauriEvent } from "@/hooks/useTauriEvent";
+import { useMarqueeOverflow } from "@/hooks/useMarqueeOverflow";
 import { useLocaleStore, useT } from "@/lib/i18n";
 import { formatTime } from "@/lib/lrc";
 import {
@@ -42,16 +43,39 @@ function Progress({ snapshot }: { snapshot: IslandSnapshot }) {
   );
 }
 
-function Lyrics({ line, count, compact = false, translation = false }: {
-  line: IslandLyric; count: number; compact?: boolean; translation?: boolean;
+function LyricLine({ text, current, scroll, remainingMs, translation }: {
+  text: string; current?: boolean; scroll: boolean; remainingMs?: number; translation?: boolean;
+}) {
+  const { outerRef, textRef, overflow } = useMarqueeOverflow<HTMLSpanElement, HTMLElement>(text, scroll);
+  const Text = current ? "strong" : "span";
+  const fade = 8;
+  const distance = overflow + fade * 2;
+  // 留出句首、句尾的阅读时间。短句不挂动画，末句无时间戳时按字宽决定速度。
+  const duration = Math.min(Math.max(1000, distance / 0.06), remainingMs ? remainingMs * 0.88 : Infinity);
+  const style = overflow > 0 ? {
+    "--mq-d": distance + "px",
+    "--mq-fade": fade + "px",
+    "--mq-time": Math.round(duration) + "ms",
+  } as CSSProperties : undefined;
+  return (
+    <span ref={outerRef} className={translation ? "island-verse island-translation" : "island-verse"}
+      title={text} data-scroll={overflow > 0} style={style}>
+      <Text ref={textRef}>{text}</Text>
+    </span>
+  );
+}
+
+function Lyrics({ line, count, compact = false, translation = false, scroll }: {
+  line: IslandLyric; count: number; compact?: boolean; translation?: boolean; scroll: boolean;
 }) {
   const previous = count === 3 || (count === 2 && !line.next);
+  const motion = { scroll, remainingMs: line.remainingMs };
   return (
     <span className={compact ? "island-compact-lines" : "island-lyrics"}>
-      {previous && line.previous && <span>{line.previous}</span>}
-      <strong title={line.current}>{line.current}</strong>
-      {translation && line.translation && <span className="island-translation" title={line.translation}>{line.translation}</span>}
-      {count > 1 && line.next && <span>{line.next}</span>}
+      {previous && line.previous && <LyricLine text={line.previous} {...motion} />}
+      <LyricLine text={line.current} current {...motion} />
+      {translation && line.translation && <LyricLine text={line.translation} translation {...motion} />}
+      {count > 1 && line.next && <LyricLine text={line.next} {...motion} />}
     </span>
   );
 }
@@ -69,6 +93,7 @@ export function DynamicIsland() {
   const [failed, setFailed] = useState(false);
   const timer = useRef<number | undefined>(undefined);
   const request = useRef(0);
+  const latestOptions = useRef(islandDefaults);
 
   useEffect(() => {
     let active = true;
@@ -77,13 +102,18 @@ export function DynamicIsland() {
     void listen<typeof islandDefaults>("island-options", ({ payload }) => {
       changed = true;
       if (!active) return;
+      latestOptions.current = payload;
+      if (!payload.hoverExpand || payload.clickThrough) window.clearTimeout(timer.current);
       setOptions(payload);
       if (!payload.monitor.enabled) setPage(current => current === "monitor" ? "music" : current);
     }).then(async stop => {
       if (!active) return stop();
       off = stop;
       const saved = await getIslandOptions();
-      if (active && !changed && saved) setOptions(saved);
+      if (active && !changed && saved) {
+        latestOptions.current = saved;
+        setOptions(saved);
+      }
     }).catch(() => { if (active) setFailed(true); });
     return () => {
       active = false;
@@ -121,6 +151,8 @@ export function DynamicIsland() {
   const live = !!snapshot?.live;
   const line = !live && snapshot?.status === "playing" ? lyric : null;
   const hasLyrics = !!line?.current;
+  const scroll = options.scrollLyrics && !snapshot?.reduceMotion;
+  const lyricKey = line?.timeMs ?? line?.current;
   const sizedForLyrics = useRef(false);
   useEffect(() => {
     if (!expanded || calendar || monitoring || sizedForLyrics.current === hasLyrics) return;
@@ -140,8 +172,9 @@ export function DynamicIsland() {
         if (id !== request.current) return;
         sizedForLyrics.current = showLyrics;
         setExpanded(next);
-        setPage(nextPage);
-        if (next && nextPage === "music") run(islandAction("ready"));
+        const target = nextPage === "monitor" && !latestOptions.current.monitor.enabled ? "music" : nextPage;
+        setPage(target);
+        if (next && target === "music") run(islandAction("ready"));
       }).catch(() => {
         if (id === request.current) setFailed(true);
       });
@@ -218,7 +251,7 @@ export function DynamicIsland() {
           <span className="island-text" aria-live="polite">
             {!expanded && showClock ? <IslandClock hour12={options.hour12} />
               : !expanded && line?.current
-                ? <Lyrics key={line.current} line={line} count={options.lines} compact />
+                ? <Lyrics key={lyricKey} line={line} count={options.lines} compact scroll={scroll} />
                 : <span className="island-title">{expanded ? title : compactTitle}</span>}
             {expanded && <span className="island-artist">{subtitle}</span>}
           </span>
@@ -253,7 +286,8 @@ export function DynamicIsland() {
           {monitoring && <IslandMonitor options={options.monitor} />}
           {calendar && <IslandCalendar sundayFirst={options.sundayFirst} hour12={options.hour12} />}
           {!calendar && !monitoring && line?.current && (
-            <Lyrics key={line.current} line={line} count={options.expandedLines} translation={options.showTranslation} />
+            <Lyrics key={lyricKey} line={line} count={options.matchCompact ? options.lines : options.expandedLines}
+              translation={options.showTranslation} scroll={scroll} />
           )}
           {!calendar && !monitoring && !live && snapshot?.title && (
             <Progress snapshot={snapshot} />

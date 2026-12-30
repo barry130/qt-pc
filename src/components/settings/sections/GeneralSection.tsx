@@ -563,6 +563,7 @@ export function GeneralSection(): React.JSX.Element {
           ) : (
             <div className="flex flex-wrap items-center justify-end gap-2">
               <Segmented label={tr("settings.general.cacheLimit.title")}
+                className="@max-[18rem]/settings:flex-wrap"
                 value={customMode ? "custom" : limit}
                 options={cacheLimitOptions(tr)}
                 onChange={(v) => {
@@ -581,6 +582,7 @@ export function GeneralSection(): React.JSX.Element {
                   <input
                     type="number"
                     inputMode="numeric"
+                    aria-label={tr("settings.general.cacheLimit.title")}
                     value={customDraft}
                     placeholder="1024"
                     onChange={(e) => {

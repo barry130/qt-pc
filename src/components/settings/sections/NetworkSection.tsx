@@ -178,6 +178,7 @@ export function NetworkSection(): React.JSX.Element {
           {cfg && timeoutSeconds !== null ? (
             <div className="flex flex-wrap items-center justify-end gap-2">
               <Segmented label={tr("settings.network.timeout.title")}
+                className="@max-[24rem]/settings:grid @max-[24rem]/settings:grid-cols-3 @max-[24rem]/settings:gap-1"
                 value={isPreset && !timeoutCustom ? String(timeoutSeconds) : "custom"}
                 options={[
                   ...SOURCE_TIMEOUT_PRESETS.map((s) => ({
@@ -203,6 +204,7 @@ export function NetworkSection(): React.JSX.Element {
                     inputMode="numeric"
                     min={2}
                     max={60}
+                    aria-label={tr("settings.network.timeout.title")}
                     value={timeoutDraft}
                     placeholder="10"
                     onChange={(e) => {

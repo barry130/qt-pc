@@ -27,6 +27,10 @@ enum Shape {
 #[serde(default, rename_all = "camelCase")]
 pub struct IslandOptions {
     width: u16,
+    #[serde(default)]
+    expanded_width: u16,
+    match_compact: bool,
+    scroll_lyrics: bool,
     x: u8,
     y: u8,
     shape: Shape,
@@ -50,6 +54,9 @@ impl Default for IslandOptions {
     fn default() -> Self {
         Self {
             width: 330,
+            expanded_width: 440,
+            match_compact: false,
+            scroll_lyrics: true,
             x: 50,
             y: 1,
             shape: Shape::Capsule,
@@ -74,6 +81,12 @@ impl Default for IslandOptions {
 impl IslandOptions {
     fn normalized(mut self) -> Self {
         self.width = self.width.clamp(260, 900);
+        // 旧设置只有收起宽度，展开时沿用此前的最小宽度。
+        self.expanded_width = if self.expanded_width == 0 {
+            self.width.max(380)
+        } else {
+            self.expanded_width.clamp(260, 900)
+        };
         self.x = self.x.min(100);
         self.y = self.y.min(100);
         self.lines = self.lines.clamp(1, 3);
@@ -97,21 +110,19 @@ enum View {
 
 impl View {
     fn dimensions(self, options: IslandOptions) -> (f64, f64) {
-        let width = f64::from(options.width);
-        // 收起时每行只占一行。展开时当前句可换行一次，译文另占一行。
+        let compact = self == Self::Compact || options.match_compact;
+        let width = f64::from(if compact { options.width } else { options.expanded_width });
+        // 每句单行滚动，歌词区高度稳定，避免位置随每句长短跳动。
+        let lines = f64::from(if compact { options.lines } else { options.expanded_lines });
         let extra = f64::from(options.font_size.saturating_sub(14));
         match self {
-            Self::Compact => {
-                let lines = f64::from(options.lines);
-                (width, 48.0 + 16.0 * (lines - 1.0) + extra * lines)
-            }
-            Self::Music => (width.max(380.0), 152.0),
+            Self::Compact => (width, 48.0 + 16.0 * (lines - 1.0) + extra * lines),
+            Self::Music => (width, 152.0),
             Self::Lyrics => {
-                let lines = f64::from(options.expanded_lines);
                 let translation = if options.show_translation { 19.0 + extra } else { 0.0 };
-                (width.max(380.0), 191.0 + 19.0 * (lines - 1.0) + extra * (lines + 1.0) + translation)
+                (width, 172.0 + 19.0 * (lines - 1.0) + extra * lines + translation)
             }
-            Self::Calendar => (width.max(380.0), 352.0),
+            Self::Calendar => (width, 352.0),
             Self::Monitor => (width.max(400.0), options.monitor.height()),
         }
     }
@@ -119,7 +130,13 @@ impl View {
     fn monitor_plan(self, options: MonitorOptions) -> Option<MonitorOptions> {
         match self {
             Self::Compact => options.compact_plan(),
-            Self::Monitor if options.enabled => Some(options),
+            // 入口、收起指示器和未显示的排行数量都不应重置计数器。
+            Self::Monitor if options.enabled => Some(MonitorOptions {
+                compact: Default::default(),
+                open_first: false,
+                count: if options.top { options.count } else { 3 },
+                ..options
+            }),
             _ => None,
         }
     }
@@ -481,6 +498,10 @@ mod tests {
         let plan = View::Compact.monitor_plan(options).unwrap();
         assert!(plan.network);
         assert!(!(plan.app || plan.top || plan.cpu || plan.gpu || plan.memory));
+        let other_panel = MonitorOptions { count: 5, open_first: true, gpu: false, ..options };
+        assert_eq!(View::Compact.monitor_plan(other_panel), Some(plan));
+        let other_entry = MonitorOptions { compact: Compact::Off, open_first: true, ..options };
+        assert_eq!(View::Monitor.monitor_plan(other_entry), View::Monitor.monitor_plan(options));
         for view in [View::Calendar, View::Music, View::Lyrics] {
             assert!(view.monitor_plan(options).is_none());
         }
@@ -493,7 +514,7 @@ mod tests {
         let origin = PhysicalPosition::new(-1920, 36);
         let work = PhysicalSize::new(1920, 1044);
         let options = IslandOptions::default();
-        for (view, height) in [(View::Compact, 72), (View::Music, 228), (View::Lyrics, 372), (View::Calendar, 528)] {
+        for (view, height) in [(View::Compact, 72), (View::Music, 228), (View::Lyrics, 344), (View::Calendar, 528)] {
             let (pos, size) = bounds(origin, work, 1.5, options, view);
             assert_eq!(pos.x + size.width as i32 / 2, -960);
             assert!((41..=46).contains(&pos.y));
@@ -501,6 +522,22 @@ mod tests {
         }
         let tiny = PhysicalSize::new(320, 120);
         assert_eq!(bounds(origin, tiny, 1.0, options, View::Lyrics), (origin, tiny));
+    }
+
+    #[test]
+    fn compact_and_panel_can_use_separate_or_linked_sizes() {
+        let mut options = IslandOptions {
+            width: 280, expanded_width: 540, lines: 2, expanded_lines: 3,
+            show_translation: false, ..Default::default()
+        };
+        assert_eq!(View::Compact.dimensions(options), (280.0, 64.0));
+        assert_eq!(View::Lyrics.dimensions(options), (540.0, 210.0));
+        options.match_compact = true;
+        assert_eq!(View::Music.dimensions(options), (280.0, 152.0));
+        assert_eq!(View::Lyrics.dimensions(options), (280.0, 191.0));
+        assert_eq!(View::Monitor.dimensions(options).0, 400.0);
+        options.match_compact = false;
+        assert_eq!(View::Calendar.dimensions(options).0, 540.0);
     }
 
     #[test]
@@ -513,6 +550,9 @@ mod tests {
             r#"{"width":9999,"lines":4,"expandedLines":0,"x":125,"y":100,"clickThrough":true}"#)).unwrap();
         let mut options = load_options(&db).unwrap();
         assert_eq!((options.width, options.lines, options.expanded_lines, options.x), (900, 3, 1, 100));
+        assert_eq!(options.expanded_width, 900);
+        assert!(options.scroll_lyrics);
+        assert!(!options.match_compact);
         assert!(View::Compact.ignores_mouse(options));
         assert!(!View::Music.ignores_mouse(options));
         assert!(!View::Calendar.ignores_mouse(options));

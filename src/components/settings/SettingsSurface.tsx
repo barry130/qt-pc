@@ -19,7 +19,7 @@ export function SettingsGroup({ title, icon: Icon, action, children, className }
       aria-labelledby={title ? heading : undefined}
       className={cn(
         "@container/settings min-w-0 rounded-2xl border border-border/65 bg-card px-4 sm:px-5",
-        "[&_[data-setting-row]]:py-3.5 [&_[data-setting-row]]:transition-colors",
+        "[&_[data-setting-row]]:py-3.5 [&_[data-setting-copy]]:flex-col [&_[data-setting-copy]]:items-start [&_[data-setting-copy]]:gap-y-1",
         className,
       )}
     >

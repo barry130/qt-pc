@@ -5,7 +5,7 @@ import { cn } from "@/lib/utils";
  *
  * 这是全仓出现最多的布局（71 处，原先叫 `SettingRow`，只活在 `settings/controls.tsx`
  * 里，于是账号页、下载页又把同样的三行结构抄了一遍）。统一后：
- * - 标题和短说明同行；说明放不下时自然换行，不截断；
+ * - 设置卡片内标题和说明分行。其他场景同行，说明放不下时自然换行；
  * - 右列封顶 60% 宽（否则「方案单选列表」这类宽控件会把左列压成一字一行）；
  * - 上下 `py-3` 与 `divide-y` 的分节容器配合，不用每处再写间距。
  *
@@ -33,7 +33,7 @@ export function FormRow(props: {
         props.className,
       )}
     >
-      <div className="flex min-w-[min(100%,8rem)] flex-1 flex-wrap items-baseline gap-x-2 gap-y-0.5 @min-[0px]/settings:flex-col @min-[0px]/settings:items-start @min-[0px]/settings:gap-y-1">
+      <div data-setting-copy className="flex min-w-[min(100%,8rem)] flex-1 flex-wrap items-baseline gap-x-2 gap-y-0.5">
         <p className="max-w-full text-sm codex:font-medium">{props.title}</p>
         {props.description !== undefined && (
           <p className="min-w-0 max-w-full text-xs leading-relaxed wrap-anywhere text-muted-foreground">{props.description}</p>

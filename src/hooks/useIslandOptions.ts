@@ -13,6 +13,7 @@ export function useIslandOptions() {
   const [loadAttempt, setLoadAttempt] = useState(0);
   const active = useRef(false);
   const latest = useRef<IslandOptions | null>(null);
+  const revision = useRef(0);
   const previewTimer = useRef<number | undefined>(undefined);
   const saveTimer = useRef<number | undefined>(undefined);
 
@@ -24,16 +25,18 @@ export function useIslandOptions() {
     const options = latest.current;
     if (!options) return;
     latest.current = null;
+    const saving = revision.current;
     writes = writes.then(async () => {
       try {
         await setIslandOptions(options);
         failed = null;
         if (active.current) setError("");
       } catch (reason) {
+        if (saving !== revision.current) return;
         const message = errMsg(reason);
         failed = { options, message };
         if (!active.current) toastError(message);
-        else if (!latest.current) setError(message);
+        else setError(message);
       }
     });
   }, []);
@@ -62,6 +65,7 @@ export function useIslandOptions() {
   function change(options: IslandOptions, sliding = false) {
     setDraft(options);
     setError("");
+    revision.current++;
     latest.current = options;
     if (!sliding) {
       flush();

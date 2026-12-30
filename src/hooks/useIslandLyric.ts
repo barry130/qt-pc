@@ -3,12 +3,11 @@ import { useLyricOffset } from "@/hooks/useLyricOffset";
 import { useNowPlayingCrossSource } from "@/hooks/useNowPlayingCrossSource";
 import { getPlaybackLyric, onPlaybackLyricCached, playbackLyricKey } from "@/lib/localOnline";
 import { findActiveIndex, mergeTranslation, parseLrc, parseWordByWordLrc } from "@/lib/lrc";
-import type { IslandLyric } from "@/services/island";
 import { usePlayerStore } from "@/stores/player";
 import type { Lyric, Track } from "@/types";
 
 /** Only the main window owns lyrics and timing. The island receives at most three lines. */
-export function useIslandLyric(track: Track | null): IslandLyric | null {
+export function useIslandLyric(track: Track | null) {
   const cross = useNowPlayingCrossSource();
   const key = track ? playbackLyricKey(track, cross) : "";
   const { offsetMs } = useLyricOffset(track);
@@ -46,11 +45,14 @@ export function useIslandLyric(track: Track | null): IslandLyric | null {
   return useMemo(() => {
     const current = lines[index];
     if (!current?.text.trim()) return null;
+    const next = lines[index + 1];
     return {
+      timeMs: current.timeMs,
+      endMs: next && next.timeMs + offsetMs,
       previous: lines[index - 1]?.text ?? "",
       current: current.text,
-      next: lines[index + 1]?.text ?? "",
+      next: next?.text ?? "",
       translation: current.translation === current.text ? "" : current.translation ?? "",
     };
-  }, [lines, index]);
+  }, [lines, index, offsetMs]);
 }

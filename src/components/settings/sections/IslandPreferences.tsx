@@ -13,18 +13,22 @@ import {
   islandDefaults, setIslandEnabled, type IslandOptions, type MonitorOptions,
 } from "@/services/island";
 
-type RangeKey = "width" | "x" | "y" | "opacity" | "fontSize";
-type ToggleKey = "showCover" | "showWaveform" | "showTranslation" | "clickThrough" | "hoverExpand" | "idleClock" | "calendarOnIdle" | "sundayFirst";
+type RangeKey = "width" | "expandedWidth" | "x" | "y" | "opacity" | "fontSize";
+type ToggleKey = "matchCompact" | "scrollLyrics" | "showCover" | "showWaveform" | "showTranslation" | "clickThrough" | "hoverExpand" | "idleClock" | "calendarOnIdle" | "sundayFirst";
 
 const ranges: Record<RangeKey, { min: number; max: number; unit: string }> = {
   width: { min: 260, max: 900, unit: " px" },
+  expandedWidth: { min: 260, max: 900, unit: " px" },
   x: { min: 0, max: 100, unit: "%" },
   y: { min: 0, max: 100, unit: "%" },
   opacity: { min: 20, max: 100, unit: "%" },
   fontSize: { min: 12, max: 20, unit: " px" },
 };
 
-function Preview({ options }: { options: IslandOptions }) {
+function Preview({ options, expanded }: { options: IslandOptions; expanded: boolean }) {
+  const match = !expanded || options.matchCompact;
+  const width = match ? options.width : options.expandedWidth;
+  const lines = match ? options.lines : options.expandedLines;
   const notch = options.shape === "notch";
   const y = notch ? 0 : options.y;
   return (
@@ -38,25 +42,37 @@ function Preview({ options }: { options: IslandOptions }) {
           <div className="h-1.5 w-3/5 rounded-full bg-muted-foreground/10" />
         </div>
       </div>
-      <div className="absolute flex min-w-20 items-center gap-2 bg-[#111221] px-3 py-2 text-white shadow-lg ring-1 ring-white/15"
+      <div className="absolute flex min-w-24 flex-col gap-2 bg-[#111221] px-3 py-2 text-white shadow-lg ring-1 ring-white/15"
         style={{
-          width: options.width / 12 + "%",
+          width: width / 10 + "%",
           left: options.x + "%", top: y + "%",
           transform: "translate(-" + options.x + "%, -" + y + "%)",
-          borderRadius: notch ? "0 0 14px 14px" : "999px",
-          opacity: options.clickThrough ? options.opacity / 100 : 1,
+          borderRadius: notch ? "0 0 14px 14px" : expanded ? "14px" : "999px",
+          opacity: options.clickThrough && !expanded ? options.opacity / 100 : 1,
         }}>
-        {options.showCover && <span className="grid size-6 shrink-0 place-items-center rounded-full bg-indigo-400/25 text-indigo-100"><Music2 size={12} /></span>}
-        <div className="flex min-w-0 flex-1 flex-col gap-1">
-          {Array.from({ length: options.lines }, (_, i) => (
-            <span key={i} className={i === (options.lines === 3 ? 1 : 0) ? "w-4/5 rounded-full bg-white/90" : "w-3/5 rounded-full bg-indigo-100/35"}
-              style={{ height: (options.fontSize - 8) / 2 }} />
-          ))}
+        <div className="flex items-center gap-2">
+          {options.showCover && <span className="grid size-6 shrink-0 place-items-center rounded-full bg-indigo-400/25 text-indigo-100"><Music2 size={12} /></span>}
+          {expanded ? <div className="h-1 w-1/3 rounded-full bg-white/80" /> : <PreviewLines count={lines} size={options.fontSize} />}
+          {!expanded && options.monitor.enabled && options.monitor.compact !== "off"
+            ? <Activity size={15} className="shrink-0 text-emerald-200" />
+            : options.showWaveform && <AudioLines size={15} className="ml-auto shrink-0 text-indigo-200" />}
         </div>
-        {options.monitor.enabled && options.monitor.compact !== "off"
-          ? <Activity size={15} className="shrink-0 text-emerald-200" />
-          : options.showWaveform && <AudioLines size={15} className="shrink-0 text-indigo-200" />}
+        {expanded && <>
+          <PreviewLines count={lines} size={options.fontSize} centered />
+          <div className="mx-auto h-0.5 w-full rounded-full bg-gradient-to-r from-indigo-300 via-sky-200 to-white/25" />
+        </>}
       </div>
+    </div>
+  );
+}
+
+function PreviewLines({ count, size, centered }: { count: number; size: number; centered?: boolean }) {
+  return (
+    <div className={centered ? "flex flex-col items-center gap-1" : "flex min-w-0 flex-1 flex-col gap-1"}>
+      {Array.from({ length: count }, (_, i) => (
+        <span key={i} className={i === (count === 3 ? 1 : 0) ? "w-4/5 rounded-full bg-white/90" : "w-3/5 rounded-full bg-indigo-100/35"}
+          style={{ height: (size - 8) / 2 }} />
+      ))}
     </div>
   );
 }
@@ -86,14 +102,14 @@ function MonitorPreferences({ value, onChange }: {
 
   return (
     <SettingsGroup title={tr("island.monitor")} icon={Activity}>
-      <FormRow title={tr("island.monitorEnable")}>
+      <FormRow title={tr("island.monitorEnable")} description={value.enabled ? tr("island.monitorWidth") : undefined}>
         <Switch checked={value.enabled} label={tr("island.monitorEnable")}
           onToggle={() => change({ enabled: !value.enabled })} />
       </FormRow>
       {value.enabled && <>
         <div className="py-3" role="group" aria-label={tr("island.monitorMetrics")}>
           <div className="mb-2 text-sm">{tr("island.monitorMetrics")}</div>
-          <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,9.5rem),1fr))] gap-2">
+          <div className="grid grid-cols-1 gap-2 @min-[20rem]/settings:grid-cols-2 @min-[31rem]/settings:grid-cols-3">
             {monitorItems.map(([key, label, Icon]) => (
               <label key={key} className="flex cursor-pointer items-center gap-2 rounded-lg border border-border/70 px-3 py-2.5 text-sm hover:bg-muted/60 has-checked:border-primary/35 has-checked:bg-primary/5 has-disabled:cursor-default">
                 <Icon aria-hidden size={15} className={value[key] ? "text-primary" : "text-muted-foreground"} />
@@ -140,7 +156,7 @@ export function IslandPreferences() {
   const { draft, change, error, retry, flush } = useIslandOptions();
   const [toggleError, setToggleError] = useState("");
   const [toggling, setToggling] = useState(false);
-
+  const [preview, setPreview] = useState<"compact" | "expanded">("compact");
 
   async function changeEnabled() {
     if (enabled === null || toggling) return;
@@ -156,6 +172,8 @@ export function IslandPreferences() {
   }
 
   function update<K extends keyof IslandOptions>(key: K, value: IslandOptions[K], sliding = false) {
+    if (key === "width" || key === "lines") setPreview("compact");
+    if (key === "expandedWidth" || key === "expandedLines" || key === "matchCompact") setPreview("expanded");
     if (draft) change({ ...draft, [key]: value }, sliding);
   }
 
@@ -163,12 +181,13 @@ export function IslandPreferences() {
     if (!draft) return null;
     const label = tr(`island.${key}`);
     const { min, max, unit } = ranges[key];
-    const value = draft[key] + unit;
+    const number = key === "expandedWidth" && draft.matchCompact ? draft.width : draft[key];
+    const value = number + unit;
     return (
       <FormRow title={label} controlClassName="w-52">
         <label className="flex min-w-0 items-center gap-3 text-xs tabular-nums text-muted-foreground">
           <input type="range" className="min-w-0 flex-1 accent-primary disabled:opacity-40" aria-label={label}
-            min={min} max={max} value={draft[key]} aria-valuetext={value} disabled={disabled}
+            min={min} max={max} value={number} aria-valuetext={value} disabled={disabled}
             onChange={event => update(key, event.target.valueAsNumber, true)}
             onBlur={flush} onPointerUp={flush} onKeyUp={flush} />
           <span className="w-12 shrink-0 text-right">{value}</span>
@@ -198,14 +217,20 @@ export function IslandPreferences() {
       </SettingsGroup>
       {draft && (
         <>
-          <SettingsGroup title={tr("island.layout")} icon={PanelTop}>
-            <div className="py-3"><Preview options={draft} /></div>
+          <SettingsGroup title={tr("island.layout")} icon={PanelTop} action={
+            <Segmented value={preview} label={tr("island.preview")}
+              options={[{ value: "compact", label: tr("island.previewCompact") }, { value: "expanded", label: tr("island.previewExpanded") }]}
+              onChange={setPreview} />
+          }>
+            <div className="py-3"><Preview options={draft} expanded={preview === "expanded"} /></div>
             <FormRow title={tr("island.shape")}>
               <Segmented value={draft.shape} label={tr("island.shape")}
                 options={[{ value: "capsule", label: tr("island.capsule") }, { value: "notch", label: tr("island.notch") }]}
                 onChange={value => update("shape", value)} />
             </FormRow>
+            {toggle("matchCompact")}
             {range("width")}
+            {range("expandedWidth", draft.matchCompact)}
             {range("x")}
             {range("y", draft.shape === "notch")}
             {toggle("showCover")}
@@ -214,13 +239,16 @@ export function IslandPreferences() {
           <SettingsGroup title={tr("island.lyrics")} icon={Type}>
             {(["lines", "expandedLines"] as const).map(key => (
               <FormRow key={key} title={tr(`island.${key}`)}>
-                <Segmented<IslandOptions["lines"]> value={draft[key]} label={tr(`island.${key}`)}
+                <Segmented<IslandOptions["lines"]> label={tr(`island.${key}`)}
+                  disabled={key === "expandedLines" && draft.matchCompact}
+                  value={draft.matchCompact ? draft.lines : draft[key]}
                   options={[{ value: 1, label: "1" }, { value: 2, label: "2" }, { value: 3, label: "3" }]}
                   onChange={value => update(key, value)} />
               </FormRow>
             ))}
             {range("fontSize")}
             {toggle("showTranslation")}
+            {toggle("scrollLyrics", tr("island.scrollLyricsHint"))}
           </SettingsGroup>
           <SettingsGroup title={tr("island.interaction")} icon={MousePointer2}>
             {toggle("clickThrough", tr("island.passHelp"))}

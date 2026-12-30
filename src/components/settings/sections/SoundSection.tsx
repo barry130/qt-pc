@@ -109,9 +109,9 @@ export function SoundSection(): React.JSX.Element {
 
   const eq = fx.eq;
   const scenes = [
-    { name: "夜间轻听", loudnorm: true, replayGain: "off", fade: true },
-    { name: "整张专辑", loudnorm: false, replayGain: "album", fade: false },
-    { name: "原始动态", loudnorm: false, replayGain: "off", fade: false },
+    { name: tr("settings.sound.scene.night"), loudnorm: true, replayGain: "off", fade: true },
+    { name: tr("settings.sound.scene.album"), loudnorm: false, replayGain: "album", fade: false },
+    { name: tr("settings.sound.scene.original"), loudnorm: false, replayGain: "off", fade: false },
   ] as const;
   const applyScene = async (scene: typeof scenes[number]) => {
     const fade = { ...fx.fade, enabled: scene.fade };
@@ -126,7 +126,7 @@ export function SoundSection(): React.JSX.Element {
         throw failure.reason;
       }
       setFx((current) => current && { ...current, loudnorm: scene.loudnorm, replayGain: scene.replayGain, fade });
-      setSceneHint(`已应用${scene.name}，均衡器和音量保留原设置`);
+      setSceneHint(tr("settings.sound.scene.applied", { scene: scene.name }));
     } catch (err) { setError(errMsg(err)); }
     finally { setApplying(false); }
   };
@@ -190,8 +190,15 @@ export function SoundSection(): React.JSX.Element {
   return (
     <div className="max-w-4xl space-y-4">
       <SettingsGroup title={tr("settings.group.volume")} icon={Volume2}>
-        <SettingRow title={tr("settings.sound.scene.title")} description={sceneHint || "夜间启用响度均衡和淡入淡出，整张专辑使用专辑回放增益，原始动态关闭这三项。"}>
-          <div className="flex flex-wrap justify-end gap-1.5">{scenes.map((scene) => <Button key={scene.name} size="xs" variant="outline" disabled={applying || casting} onClick={() => void applyScene(scene)}>{scene.name}</Button>)}</div>
+        <SettingRow title={tr("settings.sound.scene.title")} description={sceneHint || tr("settings.sound.scene.help")}>
+          <div className="flex flex-wrap justify-end gap-1.5">
+            {scenes.map((scene) => (
+              <Button key={scene.name} size="xs" variant="outline" disabled={applying || casting}
+                onClick={() => void applyScene(scene)}>
+                {scene.name}
+              </Button>
+            ))}
+          </div>
         </SettingRow>
         <SettingRow
           title={tr("settings.sound.loudnorm.title")}

@@ -63,7 +63,7 @@ try {
         return null;
       },
     };
-    window.options = { width: 330, x: 50, y: 1, shape: 'capsule', lines: 1, expandedLines: 3,
+    window.options = { width: 330, expandedWidth: 440, matchCompact: false, scrollLyrics: true, x: 50, y: 1, shape: 'capsule', lines: 1, expandedLines: 3,
       clickThrough: false, opacity: 75, idleClock: true, fontSize: 14, showCover: true,
       showWaveform: true, showTranslation: true, hoverExpand: true, calendarOnIdle: false,
       sundayFirst: false, hour12: false,
@@ -121,7 +121,7 @@ try {
           await page.getByRole('checkbox',{name:'GPU'}).check();
           await page.getByRole('checkbox',{name:'进程排行'}).check();
           await check('monitor-options');
-          const slider = page.getByRole('slider',{name:'宽度',exact:true});
+          const slider = page.getByRole('slider',{name:'收起宽度',exact:true});
           await slider.focus();
           await slider.press('ArrowRight');
           await page.waitForFunction(()=>window.options.width>330 && window.options.monitor.gpu && window.options.monitor.top);
