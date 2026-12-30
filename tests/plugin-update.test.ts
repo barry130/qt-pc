@@ -36,6 +36,19 @@ describe("plugin catalogs", () => {
     expect(result.errors[0]).not.toContain("example.org");
   });
 
+  it("requests native grants only for sealed entries from the official online directory", async () => {
+    const offer = { ...entry("wyy", 2), seal: "QTENC1" as const };
+    const args = { url: offer.url, sha256: offer.sha256, size: offer.size };
+    invoke.mockResolvedValue(installed("wyy", 2));
+    await previewPlugin(offer);
+    expect(invoke).toHaveBeenLastCalledWith("source_plugin_stage",
+      { ...args, official: { id: offer.id, versionCode: 2 } });
+    await previewPlugin({ ...offer, repository: "https://other.example/plugins.json" });
+    expect(invoke).toHaveBeenLastCalledWith("source_plugin_stage", args);
+    await previewPlugin({ ...offer, url: "", offline: true });
+    expect(invoke).toHaveBeenLastCalledWith("source_plugin_stage", { ...args, url: "", offlinePlatform: "wyy" });
+  });
+
   it("only grants local file access to verified native catalog entries", async () => {
     const local = pluginState();
     local.repositories = ["https://other.example/third.json"];

@@ -1,4 +1,4 @@
-//! Native-only Astral credentials. SQLite holds a reference/expiry, never a token.
+//! Native-only Astral credentials and signed official plugin grants.
 //! Platform adapters are injected; regression tests use only fake stores and synthetic DBs.
 
 use std::path::Path;
@@ -47,6 +47,13 @@ pub(crate) struct NativeCredentialAdapter<'a> {
 const MAX_CREDENTIAL_BYTES: usize = 2560;
 
 fn validate_credential_target(target: &str) -> Result<(), CredentialError> {
+    if let Some(hash) = target.strip_prefix("qt-music:plugin:") {
+        return if hash.len() == 64 && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+            Ok(())
+        } else {
+            Err(CredentialError::Failed)
+        };
+    }
     let Some((scope, id)) = target.strip_prefix("qt-music:astral:").and_then(|target| target.split_once(':')) else { return Err(CredentialError::Failed); };
     if scope.len() != 64 || id.len() != 32 || !scope.bytes().chain(id.bytes()).all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')) {
         return Err(CredentialError::Failed);

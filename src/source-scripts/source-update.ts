@@ -114,6 +114,7 @@ export type PluginManifest = HttpPlugin | OfficialPlugin | ExternalPlugin;
 interface PluginVersion {
   manifest: PluginManifest;
   encrypted?: boolean;
+  managed?: boolean;
   sha256: string;
   sourceUrl: string | null;
 }
@@ -174,6 +175,7 @@ export interface CatalogEntry {
   sha256: string;
   size: number;
   notes?: string[];
+  seal?: "QTENC1" | null;
   repository: string | null;
   offline?: boolean;
   permissions?: string[];
@@ -320,7 +322,9 @@ export async function previewPlugin(source: PreviewSource): Promise<PreviewResul
       typeof source === "string" ? { url: source.trim() } :
       !("id" in source) ? { url: source.url, sha256: source.sha256 || undefined } :
       { url: source.url, size: source.size, sha256: source.sha256,
-        ...(source.offline && source.repository === null ? { offlinePlatform: source.platform } : {}) });
+        ...(source.offline && source.repository === null ? { offlinePlatform: source.platform } : {}),
+        ...(!source.offline && source.repository === null && source.format === "script" && source.seal === "QTENC1"
+          ? { official: { id: source.id, versionCode: source.versionCode } } : {}) });
   if (!file) return null;
   if ("pending" in file && file.pending === "subscription") {
     if (entry) throw new Error("目录条目必须指向插件文件");

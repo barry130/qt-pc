@@ -1,6 +1,7 @@
 //! Platform plugin store. Only the state pointer is mutable. A complete artifact is
 //! verified before staging, before commit and again before the engine evaluates it.
 mod compat;
+mod grant;
 mod legacy;
 mod offline;
 
@@ -18,6 +19,7 @@ use tauri_plugin_dialog::DialogExt;
 
 use crate::app_config::{HOST_API_VERSION, PLATFORM_CODE};
 use crate::commands::{read_source_body, source_builtin_manual_client, source_request_error};
+use crate::credential_store::PlatformCredentialStore;
 use crate::{AppState, net_guard};
 
 const MAX_SIZE: usize = 4 * 1024 * 1024;
@@ -38,6 +40,12 @@ struct Version {
     encrypted: bool,
     #[serde(skip)]
     key: Option<compat::SessionKey>,
+    #[serde(default)]
+    managed: bool,
+    #[serde(default)]
+    paused: bool,
+    #[serde(skip)]
+    pending_grant: Option<grant::Grant>,
 }
 
 impl Version {
@@ -120,12 +128,19 @@ fn catalog_revocations(catalog: &Value) -> Result<Revocations, String> {
     Ok(revoked)
 }
 
-fn record_revocations(app: &AppHandle, revoked: Revocations) -> Result<bool, String> {
+async fn record_revocations(app: &AppHandle, revoked: Revocations) -> Result<bool, String> {
     if revoked.is_empty() { return Ok(false); }
+    let handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || revoke(&handle, revoked))
+        .await.map_err(|_| "更新插件撤销状态失败")?
+}
+
+fn revoke(app: &AppHandle, revoked: Revocations) -> Result<bool, String> {
     let dir = root(app);
     let revision = {
         let _lock = WRITE_LOCK.lock().map_err(|_| "插件存储忙")?;
         let mut store = state_at(&dir)?;
+        let kept = grant::retained(&store);
         let mut changed = false;
         for (id, codes) in revoked {
             let local = store.revoked_versions.entry(id).or_default();
@@ -135,6 +150,8 @@ fn record_revocations(app: &AppHandle, revoked: Revocations) -> Result<bool, Str
         }
         if !changed { return Ok(false); }
         persist(&dir, &mut store)?;
+        grant::commit(kept, &mut store, &PlatformCredentialStore);
+        compat::commit(&store.plugins);
         store.revision
     };
     publish(app, revision);
@@ -343,15 +360,25 @@ fn publish(app: &AppHandle, revision: u64) {
     let _ = app.emit("source-plugins-changed", revision);
 }
 
-fn update(app: &AppHandle, change: impl FnOnce(&mut Store, &Path) -> Result<(), String>) -> Result<u64, String> {
+async fn update(
+    app: AppHandle,
+    change: impl FnOnce(&mut Store, &Path) -> Result<(), String> + Send + 'static,
+) -> Result<u64, String> {
+    tauri::async_runtime::spawn_blocking(move || write_change(&app, change))
+        .await.map_err(|_| "更新插件存储失败")?
+}
+
+fn write_change(app: &AppHandle, change: impl FnOnce(&mut Store, &Path) -> Result<(), String>) -> Result<u64, String> {
     let dir = root(app);
     let revision = {
         let _lock = WRITE_LOCK.lock().map_err(|_| "插件存储忙")?;
         let mut store = state_at(&dir)?;
         let old_files: HashSet<_> = store.plugins.iter().flat_map(|s| std::iter::once(&s.active)
             .chain(&s.previous)).map(|v| v.sha256.clone()).collect();
+        let kept = grant::retained(&store);
         change(&mut store, &dir)?;
         persist(&dir, &mut store)?;
+        grant::commit(kept, &mut store, &PlatformCredentialStore);
         compat::commit(&store.plugins);
         for hash in old_files {
             if !store.plugins.iter().any(|s| s.active.sha256 == hash ||
@@ -401,6 +428,9 @@ fn install(dir: &Path, store: &mut Store, preview: &Preview) -> Result<(), Strin
         } else {
             slot.active.source_url.clone_from(&version.source_url);
             slot.active.key.clone_from(&version.key);
+            slot.active.pending_grant.clone_from(&version.pending_grant);
+            slot.active.managed = version.managed;
+            slot.active.paused = version.paused;
         }
         slot.error = None;
     } else {
@@ -465,9 +495,16 @@ async fn download(raw: &str, limit: usize) -> Result<String, String> {
 
 #[tauri::command(rename = "source_state")]
 pub async fn cmd_source_state(app: AppHandle) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || read_state(app))
+        .await.map_err(|_| "读取插件状态失败")?
+}
+
+fn read_state(app: AppHandle) -> Result<Value, String> {
     let dir = root(&app);
     let _lock = WRITE_LOCK.lock().map_err(|_| "插件存储忙")?;
     let mut store = state_at(&dir)?;
+    grant::restore(&dir, &mut store, &PlatformCredentialStore);
+    compat::commit(&store.plugins);
     let legacy = legacy::detect(&crate::app_paths::data_root(&app).join("source-bundle"), &store);
     let pending = legacy.as_ref().map(|old| old.pending(&store)).unwrap_or_default();
     let custom = legacy.is_some_and(|old| old.custom);
@@ -556,17 +593,80 @@ pub async fn cmd_source_plugin_discard(token: String) -> Result<(), String> {
 
 #[tauri::command(rename = "source_plugin_unlock")]
 pub async fn cmd_source_plugin_unlock(app: AppHandle, id: String, revision: u64, code: String) -> Result<u64, String> {
-    update(&app, |store, dir| {
+    let renewed = if code.is_empty() {
+        let current = {
+            let _lock = WRITE_LOCK.lock().map_err(|_| "插件存储忙")?;
+            let store = state_at(&root(&app))?;
+            if store.revision != revision { return Err("插件状态已变化，请刷新".into()); }
+            store.plugins.into_iter().map(|s| s.active)
+                .find(|v| v.id() == id && v.official() && !is_revoked(&store.revoked_versions, v))
+                .ok_or("此版本不可授权")?
+        };
+        let client = app.state::<AppState>().astral.clone();
+        Some(current.renew(&client).await?)
+    } else {
+        None
+    };
+    update(app, move |store, dir| {
         if store.revision != revision { return Err("插件状态已变化，请刷新".into()); }
         let slot = store.plugins.iter_mut().find(|s| s.active.id() == id && s.active.encrypted)
             .ok_or("找不到此加密插件")?;
         if is_revoked(&store.revoked_versions, &slot.active) { return Err("该版本已撤销".into()); }
-        slot.active.key = Some(compat::SessionKey::from_code(&code)?);
-        verify(dir, &slot.active)?;
+        if let Some(grant) = renewed {
+            slot.active.accept(dir, grant)?;
+        } else {
+            slot.active.key = Some(compat::SessionKey::from_code(&code)?);
+            verify(dir, &slot.active)?;
+        }
         slot.enabled = true;
         slot.error = None;
         Ok(())
-    })
+    }).await
+}
+
+// A missing OS credential can be repaired by a fresh first-party catalog. Never
+// undo an explicit lock, re-enable a disabled slot, or restore a superseded file.
+async fn recover_grants(
+    app: &AppHandle,
+    client: &crate::astral::AstralClient,
+    catalog: &Value,
+) -> Result<bool, String> {
+    let Some(offers) = catalog["plugins"].as_array() else { return Ok(false); };
+    let (revision, pending) = {
+        let _lock = WRITE_LOCK.lock().map_err(|_| "插件存储忙")?;
+        let store = state_at(&root(app))?;
+        let pending = store.plugins.into_iter().filter(|slot| {
+            let v = &slot.active;
+            slot.enabled && v.official() && !v.paused && v.key.is_none()
+                && !is_revoked(&store.revoked_versions, v)
+                && offers.iter().any(|row| row["id"] == v.id() && row["versionCode"] == v.code()
+                    && row["sha256"] == v.sha256 && row["seal"] == "QTENC1")
+        }).map(|s| s.active).collect::<Vec<_>>();
+        (store.revision, pending)
+    };
+    let mut recovered = BTreeMap::new();
+    for version in pending {
+        if let Ok(grant) = version.renew(client).await {
+            recovered.insert(version.sha256, grant);
+        }
+    }
+    if recovered.is_empty() { return Ok(false); }
+    let changed = update(app.clone(), move |store, dir| {
+        if store.revision != revision { return Err("自动授权结果已失效".into()); }
+        let mut changed = false;
+        for slot in &mut store.plugins {
+            if let Some(grant) = recovered.remove(&slot.active.sha256) {
+                if slot.active.accept(dir, grant).is_ok() {
+                    changed = true;
+                } else {
+                    slot.active.key = None;
+                }
+            }
+        }
+        if !changed { return Err("插件完整性校验失败".into()); }
+        Ok(())
+    }).await;
+    Ok(changed.is_ok())
 }
 
 async fn official_catalog(client: &crate::astral::AstralClient) -> Result<Value, String> {
@@ -643,7 +743,8 @@ pub async fn cmd_source_plugin_catalog(
     }
     match official_catalog(&state.astral).await {
         Ok(catalog) => {
-            let changed = record_revocations(&app, catalog_revocations(&catalog)?)?;
+            let mut changed = record_revocations(&app, catalog_revocations(&catalog)?).await?;
+            changed |= recover_grants(&app, &state.astral, &catalog).await?;
             // The local-file capability is granted only by the native sidecar reader.
             Ok(json!({ "schema": 4, "hostApiVersion": HOST_API_VERSION,
                 "plugins": catalog["plugins"], "stateChanged": changed }))
@@ -666,7 +767,11 @@ fn offline_folder(app: &AppHandle) -> Option<PathBuf> {
 #[tauri::command(rename = "source_plugin_stage")]
 pub async fn cmd_source_plugin_stage(
     app: AppHandle, url: String, sha256: Option<String>, size: Option<u64>, offline_platform: Option<String>,
+    official: Option<grant::Offer>,
 ) -> Result<Value, String> {
+    if official.is_some() && (offline_platform.is_some() || sha256.is_none() || size.is_none()) {
+        return Err("官方插件授权参数无效".into());
+    }
     let (contents, source) = if let Some(platform) = offline_platform {
         if !url.is_empty() || sha256.is_none() || size.is_none() { return Err("离线插件预览参数无效".into()); }
         let folder = offline_folder(&app).ok_or("找不到离线插件目录，请重新解压配套文件")?;
@@ -679,6 +784,11 @@ pub async fn cmd_source_plugin_stage(
     if size.is_some_and(|n| n != contents.len() as u64)
         || sha256.is_some_and(|hash| !hash.eq_ignore_ascii_case(&digest(contents.as_bytes()))) {
         return Err("文件与插件目录的大小或摘要不符".into());
+    }
+    if let Some(offer) = official {
+        let client = app.state::<AppState>().astral.clone();
+        let version = grant::stage(&client, offer, source.ok_or("缺少官方插件地址")?, &contents).await?;
+        return stage_version(&root(&app), contents, version);
     }
     prepare_import(&root(&app), contents, source)
 }
@@ -711,14 +821,14 @@ pub async fn cmd_source_plugin_migrate(
     }
     let batch = tokens.iter().map(|token| take_preview(token)).collect::<Result<Vec<_>, _>>()?;
     let old = crate::app_paths::data_root(&app).join("source-bundle");
-    update(&app, |store, dir| {
+    update(app, move |store, dir| {
         if store.revision != revision { return Err("插件配置已变化，请刷新".into()); }
         if skip {
             store.migrated = true;
             return Ok(());
         }
         legacy::apply(dir, &old, store, &batch)
-    })
+    }).await
 }
 
 #[tauri::command(rename = "source_plugin_install")]
@@ -727,18 +837,18 @@ pub async fn cmd_source_plugin_install(app: AppHandle, token: String) -> Result<
     if preview.replaces_revoked.is_some() {
         let client = app.state::<AppState>().astral.clone();
         let catalog = official_catalog(&client).await?;
-        record_revocations(&app, catalog_revocations(&catalog)?)?;
+        record_revocations(&app, catalog_revocations(&catalog)?).await?;
         verify_recovery(&catalog, &preview)?;
     }
     let old = crate::app_paths::data_root(&app).join("source-bundle");
-    update(&app, |store, dir| legacy::install_selected(dir, &old, store, &preview))
+    update(app, move |store, dir| legacy::install_selected(dir, &old, store, &preview)).await
 }
 
 #[tauri::command(rename = "source_plugin_change")]
 pub async fn cmd_source_plugin_change(
     app: AppHandle, id: String, action: String, revision: u64,
 ) -> Result<u64, String> {
-    update(&app, |store, dir| {
+    update(app, move |store, dir| {
         if store.revision != revision { return Err("插件状态已变化，请刷新".into()); }
         let index = store.plugins.iter().position(|s| s.active.id() == id).ok_or("插件不存在")?;
         let slot = &mut store.plugins[index];
@@ -750,7 +860,10 @@ pub async fn cmd_source_plugin_change(
                 slot.error = None;
             }
             "disable" => slot.enabled = false,
-            "lock" if slot.active.encrypted => slot.active.key = None,
+            "lock" if slot.active.encrypted => {
+                slot.active.key = None;
+                slot.active.paused = slot.active.managed;
+            }
             "pin" => slot.pinned = true,
             "unpin" => slot.pinned = false,
             "rollback" => rollback(dir, slot, &store.revoked_versions)?,
@@ -763,7 +876,7 @@ pub async fn cmd_source_plugin_change(
             _ => return Err("未知的插件操作".into()),
         }
         Ok(())
-    })
+    }).await
 }
 
 #[tauri::command(rename = "source_plugin_routes")]
@@ -785,11 +898,11 @@ pub async fn cmd_source_plugin_routes(
             }
         }
     }
-    update(&app, |store, _| {
+    update(app, move |store, _| {
         if store.revision != revision { return Err("插件配置已变化，请刷新".into()); }
         store.routes = routes;
         Ok(())
-    })
+    }).await
 }
 
 // The shared host exports only built-in IDs. Reject local-only values again before
@@ -852,16 +965,16 @@ pub async fn cmd_source_plugin_repositories(
 ) -> Result<u64, String> {
     if repositories.len() > 16 { return Err("最多添加 16 个插件目录".into()); }
     for url in &repositories { checked_url(url)?; }
-    update(&app, |store, _| {
+    update(app, move |store, _| {
         if store.revision != revision { return Err("插件配置已变化，请刷新".into()); }
         store.repositories = repositories;
         Ok(())
-    })
+    }).await
 }
 
 #[tauri::command(rename = "source_plugin_failed")]
 pub async fn cmd_source_plugin_failed(app: AppHandle, id: String, revision: u64) -> Result<u64, String> {
-    update(&app, |store, dir| {
+    update(app, move |store, dir| {
         if store.revision != revision { return Err("旧版插件结果已失效".into()); }
         let slot = store.plugins.iter_mut().find(|s| s.active.id() == id && s.enabled).ok_or("插件已停用")?;
         if slot.previous.as_ref().is_some_and(|old| old.code() < slot.active.code()) && rollback(dir, slot, &store.revoked_versions).is_ok() {
@@ -871,7 +984,7 @@ pub async fn cmd_source_plugin_failed(app: AppHandle, id: String, revision: u64)
             slot.error = Some("插件载入失败，已停用".into());
         }
         Ok(())
-    })
+    }).await
 }
 
 #[tauri::command(rename = "source_plugin_report")]
@@ -929,7 +1042,8 @@ mod tests {
     fn preview(code: u64, old: Option<&Version>) -> Preview {
         let manifest = descriptor(code);
         let contents = manifest.to_string();
-        let version = Version { manifest, sha256: digest(contents.as_bytes()), source_url: None, encrypted: false, key: None };
+        let version = Version { manifest, sha256: digest(contents.as_bytes()), source_url: None,
+            encrypted: false, key: None, managed: false, paused: false, pending_grant: None };
         Preview { token: "sample".into(), created: Instant::now(), version, contents,
             expected: old.map(|v| v.sha256.clone()), replaces_revoked: None }
     }

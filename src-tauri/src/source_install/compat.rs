@@ -38,12 +38,17 @@ impl SessionKey {
             .filter(|s| s.len() == 43)
             .ok_or(BAD_KEY)?;
         let mut bytes = URL_SAFE_NO_PAD.decode(token).map_err(|_| BAD_KEY)?;
-        let key = UnboundKey::new(&AES_256_GCM, &bytes);
+        let key = Self::from_bytes(&bytes);
         bytes.fill(0);
-        Ok(Self(Arc::new(LessSafeKey::new(key.map_err(|_| BAD_KEY)?))))
+        key
     }
 
-    fn open(&self, file: &str) -> Result<String, String> {
+    pub(super) fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
+        let key = UnboundKey::new(&AES_256_GCM, bytes).map_err(|_| BAD_KEY)?;
+        Ok(Self(Arc::new(LessSafeKey::new(key))))
+    }
+
+    pub(super) fn open(&self, file: &str) -> Result<String, String> {
         let mut envelope = file
             .strip_prefix(PREFIX)
             .filter(|_| file.len() <= MAX_SIZE)
@@ -244,6 +249,9 @@ impl Candidate {
             source_url: self.url,
             encrypted,
             key: self.key,
+            pending_grant: None,
+            managed: false,
+            paused: false,
         };
         let mut preview = stage_version(dir, self.bytes, version)?;
         preview["manifest"] = meta;
