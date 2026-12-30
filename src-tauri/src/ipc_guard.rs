@@ -79,6 +79,7 @@ pub(crate) fn is_allowed(label: &str, command: &str) -> bool {
             command,
             "write_log" | "set_webview_memory_low" | "island_action"
                 | "set_island_expanded" | "set_island_enabled" | "get_island_options"
+                | "sample_island_monitor"
         ),
         _ => true,
     }
@@ -224,11 +225,13 @@ mod tests {
     #[test]
     fn island_only_controls_its_window_and_transport() {
         for cmd in ["write_log", "set_webview_memory_low", "island_action",
-                    "set_island_expanded", "set_island_enabled", "get_island_options"] {
+                    "set_island_expanded", "set_island_enabled", "get_island_options",
+                    "sample_island_monitor"] {
             assert!(is_allowed("island", cmd));
         }
         assert!(!is_allowed("island", "set_island_options"));
         assert!(!is_allowed(RESTRICTED_WINDOW, "island_action"));
+        assert!(!is_allowed(RESTRICTED_WINDOW, "sample_island_monitor"));
         for cmd in ["get_setting", "source_plugin_file", "builtin_request", "get_queue",
                     "run_update_installer", "delete_local_tracks"] {
             assert!(!is_allowed("island", cmd));
