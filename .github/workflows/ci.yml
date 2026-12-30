@@ -91,4 +91,4 @@ jobs:
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git add -- preview/qa-monitor-*.png
           git commit -m 'test: capture synthetic settings layout previews for review'
-          git push origin HEAD:refs/heads/ci/screens-settings-20261230-c
+          git push origin HEAD:refs/heads/ci/screens-settings-20261230-d

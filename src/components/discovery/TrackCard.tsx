@@ -75,7 +75,7 @@ export function TrackCard(props: {
         <SourceTag platform={track.platform} size="xs" />
       </div>
       <div className="mt-0.5 truncate text-2xs text-muted-foreground">
-        {track.singer}
+        {track.singer || "\u00a0"}
       </div>
     </button>
   );

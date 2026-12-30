@@ -60,7 +60,7 @@ function LyricLine({ text, current, scroll, remainingMs, translation }: {
   return (
     <span ref={outerRef} className={translation ? "island-verse island-translation" : "island-verse"}
       title={text} data-scroll={overflow > 0} style={style}>
-      <Text ref={textRef}>{text}</Text>
+      <Text key={text} ref={textRef}>{text}</Text>
     </span>
   );
 }
@@ -152,7 +152,7 @@ export function DynamicIsland() {
   const line = !live && snapshot?.status === "playing" ? lyric : null;
   const hasLyrics = !!line?.current;
   const scroll = options.scrollLyrics && !snapshot?.reduceMotion;
-  const lyricKey = line?.timeMs ?? line?.current;
+  const lyricKey = line && `${line.timeMs ?? ""}:${line.current}`;
   const sizedForLyrics = useRef(false);
   useEffect(() => {
     if (!expanded || calendar || monitoring || sizedForLyrics.current === hasLyrics) return;

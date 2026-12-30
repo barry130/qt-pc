@@ -218,7 +218,7 @@ export function ChartSpotlightCard(props: {
                   type="button"
                   onClick={() => onPlayTrack(t)}
                   title={`${t.title} - ${t.singer}`}
-                  className="flex w-full items-center gap-2 rounded-md px-1.5 py-1 text-left transition-colors duration-fast hover:bg-secondary/65 hover:text-foreground"
+                  className="flex h-6 w-full items-center gap-2 rounded-md px-1.5 text-left transition-colors duration-fast hover:bg-secondary/65 hover:text-foreground"
                 >
                   <span className="w-3 shrink-0 text-xs tabular-nums text-muted-foreground">
                     {i + 1}

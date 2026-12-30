@@ -22,16 +22,19 @@ export function useMarqueeOverflow<Outer extends HTMLElement, Inner extends HTML
   }, []);
 
   useLayoutEffect(() => {
+    if (enabled) measure();
+  }, [enabled, measure, text, textStyle]);
+
+  // 只有挂载的新文本节点需要重新观察，父组件重建样式对象时复用已有监听。
+  useLayoutEffect(() => {
     const outer = outerRef.current;
     const content = textRef.current;
-    if (!enabled || !outer || !content) return;
-    measure();
-    if (typeof ResizeObserver === "undefined") return;
+    if (!enabled || !outer || !content || typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(measure);
     observer.observe(outer);
     observer.observe(content);
     return () => observer.disconnect();
-  }, [enabled, measure, text, textStyle]);
+  }, [enabled, measure, text]);
 
   return { outerRef, textRef, overflow: enabled ? overflow : 0 };
 }

@@ -150,8 +150,6 @@ body.island-window {
   .island[data-expanded="true"] .island-art { width: 32px; height: 32px; }
   .island[data-expanded="true"] .island-signal { display: none; }
   .island-page { width: 29px; height: 29px; }
-  .island-month { gap: 0; padding-inline: 0; }
-  .island-month time { font-size: 11px; }
 }
 
 .island-panel {
@@ -175,7 +173,7 @@ body.island-window {
 .island-verse {
   display: block;
   min-width: 0;
-  overflow: hidden;
+  overflow: clip;
   white-space: nowrap;
 }
 
@@ -185,12 +183,19 @@ body.island-window {
   min-width: 100%;
 }
 
-.island-verse[data-scroll="true"] {
-  mask-image: linear-gradient(to right, transparent, black var(--mq-fade),
-    black calc(100% - var(--mq-fade)), transparent);
+/* 关闭自动滚动或减弱动效时仍能用触摸板横向查看整句。 */
+.island-verse[data-scroll="false"] { overflow-x: auto; scrollbar-width: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  .island-verse { overflow-x: auto; scrollbar-width: none; }
 }
 
 @media (prefers-reduced-motion: no-preference) {
+  .island-verse[data-scroll="true"] {
+    mask-image: linear-gradient(to right, transparent, black var(--mq-fade),
+      black calc(100% - var(--mq-fade)), transparent);
+  }
+
   .island[data-motion="on"] .island-verse[data-scroll="true"] > * {
     position: relative;
     left: var(--mq-fade);
@@ -275,6 +280,19 @@ body.island-window {
 .island-month strong { font-size: 15px; }
 .island-month time { margin: 0 auto 0 7px; color: #bcdfff; }
 .island-month button { justify-content: center; min-height: 28px; padding: 0 7px; color: #dad7ff; }
+
+@media (max-width: 359px) {
+  .island-month {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto auto;
+    gap: 0;
+    padding-inline: 3px 0;
+    white-space: nowrap;
+  }
+  .island-month strong { font-size: 14px; }
+  .island-month time { grid-area: 2 / 1; margin: 0; font-size: 11px; }
+  .island-month button { grid-row: 1 / 3; padding-inline: 6px; }
+}
 
 .island-days {
   display: grid;

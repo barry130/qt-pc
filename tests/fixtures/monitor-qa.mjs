@@ -122,6 +122,7 @@ try {
     try {
       errors.length=0;
       await page.setViewportSize({width:w,height:950});
+      await page.mouse.move(0,0);
       await page.emulateMedia({reducedMotion:theme==='dark'?'reduce':'no-preference'});
       await page.goto(url+'discover&'+theme);
       await page.waitForFunction(()=>document.querySelectorAll('section[style*="order"] .sr-only[role="status"]').length===3);
@@ -147,7 +148,7 @@ try {
       const after=await sizes();
       await snap(name+'-loaded');
       console.log('::notice::'+name+' '+JSON.stringify({before,after}));
-      if(after.length!==3||!before.every((item,i)=>after[i][0]===item[0]&&Math.abs(item[1]-after[i][1])<=1&&Math.abs(item[2]-after[i][2])<=1&&after[i][3]<=1)) report(name+' position shift '+JSON.stringify({before,after}));
+      if(after.length!==3||!before.every((item,i)=>after[i][0]===item[0]&&Math.abs(item[1]-after[i][1])<=0.1&&Math.abs(item[2]-after[i][2])<=0.1&&after[i][3]<=1)) report(name+' position shift '+JSON.stringify({before,after}));
       if(theme==='light') {
         await page.getByRole('button',{name:'刷新榜单'}).click();
         await page.waitForTimeout(250);
@@ -234,6 +235,8 @@ try {
     assert.equal(await overflowing.count(),1);
     await opts({scrollLyrics:false});
     await page.waitForFunction(()=>document.querySelector('.island-verse strong').getAnimations().length===0);
+    const userScroll=await verse.evaluate(el=>{ const node=el.parentElement;node.scrollLeft=5000;return node.scrollLeft; });
+    assert(userScroll>20);
     await opts({scrollLyrics:true,fontSize:14});
     await play({reduceMotion:true});
     await page.waitForTimeout(150);
@@ -260,6 +263,8 @@ try {
     await play({locale:'en-US'});
     await opts({hour12:true});
     await screenAt(260,352,'calendar-en');
+    const wraps=await page.locator('.island-month > *').evaluateAll(nodes=>nodes.filter(el=>el.scrollWidth>el.clientWidth+1 || el.getBoundingClientRect().height>31).map(x=>x.innerText));
+    assert.deepEqual(wraps,[]);
     await play({locale:'zh-CN'});
     await opts({matchCompact:false,expandedWidth:440,shape:'capsule'});
     await btn('系统监控').click();
