@@ -25,6 +25,7 @@ export function FormRow(props: {
 }): React.JSX.Element {
   return (
     <div
+      data-setting-row
       data-setting-title={typeof props.title === "string" ? props.title : undefined}
       className={cn(
         "flex flex-wrap justify-between gap-x-4 gap-y-2 py-3 codex:py-4",
@@ -32,14 +33,14 @@ export function FormRow(props: {
         props.className,
       )}
     >
-      <div className="flex min-w-[min(100%,8rem)] flex-1 flex-wrap items-baseline gap-x-2 gap-y-0.5">
+      <div className="flex min-w-[min(100%,8rem)] flex-1 flex-wrap items-baseline gap-x-2 gap-y-0.5 @min-[0px]/settings:flex-col @min-[0px]/settings:items-start @min-[0px]/settings:gap-y-1">
         <p className="max-w-full text-sm codex:font-medium">{props.title}</p>
         {props.description !== undefined && (
           <p className="min-w-0 max-w-full text-xs leading-relaxed wrap-anywhere text-muted-foreground">{props.description}</p>
         )}
       </div>
       {/* 右侧封顶 60%：否则长内容（如方案单选列表）会把左列压到一字一行 */}
-      <div className={cn("ml-auto min-w-0 max-w-[60%] shrink-0", props.controlClassName)}>
+      <div className={cn("ml-auto min-w-0 max-w-[60%] shrink-0 @max-[27rem]/settings:max-w-full", props.controlClassName)}>
         {props.children}
       </div>
     </div>
