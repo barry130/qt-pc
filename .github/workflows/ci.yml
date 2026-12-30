@@ -54,6 +54,9 @@ jobs:
             [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr w, int index);
             [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr w);
             [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr w);
+            [StructLayout(LayoutKind.Sequential)] public struct ScreenPoint { public int x; public int y; }
+            [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(ScreenPoint point);
+            public static IntPtr Hit(int x,int y) { return WindowFromPoint(new ScreenPoint { x=x, y=y }); }
             [DllImport("user32.dll")] public static extern void keybd_event(byte key, byte scan, int flags, UIntPtr extra);
           }
           '@
@@ -381,6 +384,10 @@ jobs:
             if(Control $main '^(保存|Save)$'){throw 'stale save button'}
             Start-Sleep -Milliseconds 450
             $r=$island.Current.BoundingRectangle
+            $islandHandle=[IntPtr]$island.Current.NativeWindowHandle
+            $style=[WinUI]::GetWindowLong($islandHandle,-20)
+            if (($style -band 8) -eq 0) { throw 'Island lost topmost' }
+            Report "Compact island extended styles $style"
             $form=[Windows.Forms.Form]::new()
             try {
               $form.StartPosition=[Windows.Forms.FormStartPosition]::Manual
@@ -393,9 +400,21 @@ jobs:
               $behind.add_Click({ $script:clickCount++ })
               $form.Controls.Add($behind)
               $form.Show()
+              $form.BringToFront()
+              $form.Activate()
+              [void][WinUI]::SetForegroundWindow($form.Handle)
               [Windows.Forms.Application]::DoEvents()
-              Click-At ($r.Left+$r.Width/2) ($r.Top+$r.Height/2)
-              if ($script:clickCount -ne 1) {throw 'Underlying window did not receive the click'}
+              $cx=[int]($r.Left+$r.Width/2)
+              $cy=[int]($r.Top+$r.Height/2)
+              $by=[int]($r.Top+165)
+              $normal=[WinUI]::Hit($cx,$by)
+              if ($normal -ne $behind.Handle) {throw "Baseline target covered bounds=$($form.Bounds) button=$($behind.Handle) hit=$normal"}
+              Click-At $cx $by
+              if ($script:clickCount -ne 1) {throw "Baseline click failed: $script:clickCount"}
+              $covered=[WinUI]::Hit($cx,$cy)
+              $script:clickCount=0
+              Click-At $cx $cy
+              if ($script:clickCount -ne 1) {throw "Covered click failed: $script:clickCount style=$style expected=$($behind.Handle) hit=$covered island=$islandHandle"}
               if (!(Control $island '^展开灵动岛|^Expand Dynamic Island')) {throw 'Pass-through compact island intercepted the click'}
               Report 'A real mouse click reached the WinForms button behind the compact island'
             } finally { $form.Dispose() }
