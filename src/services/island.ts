@@ -32,6 +32,9 @@ export interface MonitorSnapshot {
 export interface IslandOptions {
   monitor: MonitorOptions;
   width: number;
+  expandedWidth: number;
+  matchCompact: boolean;
+  scrollLyrics: boolean;
   x: number;
   y: number;
   shape: "capsule" | "notch";
@@ -51,7 +54,8 @@ export interface IslandOptions {
 }
 
 export const islandDefaults: IslandOptions = {
-  width: 330, x: 50, y: 1, shape: "capsule", lines: 1, expandedLines: 3,
+  width: 330, expandedWidth: 440, matchCompact: false, scrollLyrics: true,
+  x: 50, y: 1, shape: "capsule", lines: 1, expandedLines: 3,
   clickThrough: false, opacity: 75, idleClock: true,
   fontSize: 14, showCover: true, showWaveform: true, showTranslation: true,
   hoverExpand: true, calendarOnIdle: false, sundayFirst: false, hour12: false,
@@ -65,11 +69,17 @@ export function getIslandOptions(): Promise<IslandOptions> {
   return invoke("get_island_options");
 }
 
+export function previewIslandOptions(options: IslandOptions): Promise<void> {
+  return invoke("preview_island_options", { options });
+}
+
 export function setIslandOptions(options: IslandOptions): Promise<void> {
   return invoke("set_island_options", { options });
 }
 
 export interface IslandLyric {
+  timeMs?: number;
+  remainingMs?: number;
   previous: string;
   current: string;
   next: string;

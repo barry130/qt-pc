@@ -8,7 +8,7 @@ import { supportsIsland } from "@/lib/island-support";
 import { log } from "@/lib/logger";
 import { qtresImageSrc } from "@/lib/lrc";
 import { ISLAND_WINDOW_LABEL } from "@/lib/window-labels";
-import type { IslandControl, IslandSnapshot } from "@/services/island";
+import type { IslandControl, IslandLyric, IslandSnapshot } from "@/services/island";
 import { useAppearanceStore } from "@/stores/appearance";
 import { useBroadcastStore } from "@/stores/broadcast";
 import { usePlayerStore } from "@/stores/player";
@@ -44,6 +44,16 @@ async function control(action: IslandControl) {
   }
 }
 
+// 只在换句或小窗请求快照时计算可用滚动时间，收起时不订阅进度。
+function timedLyric(lyric: ReturnType<typeof useIslandLyric>): IslandLyric | null {
+  if (!lyric) return null;
+  const { endMs, ...line } = lyric;
+  const { positionMs, durationMs, state } = usePlayerStore.getState();
+  const remaining = (endMs ?? durationMs) - positionMs;
+  if (remaining <= 0) return line;
+  return { ...line, remainingMs: remaining / (state?.speed || 1) };
+}
+
 function IslandPublisher() {
   const locale = useLocaleStore(s => s.locale);
   const reduceMotion = useAppearanceStore(s => s.preference.reduceMotion);
@@ -71,7 +81,7 @@ function IslandPublisher() {
   const publish = useEffectEvent(() => {
     const { positionMs, durationMs } = usePlayerStore.getState();
     const snapshot: IslandSnapshot = {
-      lyric, title: title ?? "", artist: artist ?? "", cover, status, live, canToggle, canSkip,
+      lyric: timedLyric(lyric), title: title ?? "", artist: artist ?? "", cover, status, live, canToggle, canSkip,
       positionMs: live ? 0 : positionMs, durationMs: live ? 0 : durationMs, locale, reduceMotion,
     };
     void emitTo(ISLAND_WINDOW_LABEL, "island-playback", snapshot)
@@ -80,9 +90,9 @@ function IslandPublisher() {
 
   useEffect(() => {
     // Cover images can be large data URLs. Line changes must not resend them.
-    void emitTo(ISLAND_WINDOW_LABEL, "island-lyric", lyric)
+    void emitTo(ISLAND_WINDOW_LABEL, "island-lyric", timedLyric(lyric))
       .catch(error => log.warn("island lyric", error));
-  }, [lyric]);
+  }, [lyric, playback?.speed]);
 
   useEffect(() => {
     publish();

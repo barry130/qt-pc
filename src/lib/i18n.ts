@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import * as ipc from "@/services/ipc";
+import { messages as groupMessages } from "@/lib/i18n-fragments/settings-groups";
 import { messages as generalMessages } from "@/lib/i18n-fragments/settings-general";
 import { messages as playbackMessages } from "@/lib/i18n-fragments/settings-playback";
 import { messages as playerBarMessages } from "@/lib/i18n-fragments/settings-player-bar";
@@ -146,6 +147,7 @@ const zhCN = {
   "appearance.mode.system": "跟随系统",
   "appearance.mode": "亮暗模式",
   "appearance.modeHint": "深色、浅色或跟随系统",
+  "appearance.title": "外观",
   "appearance.theme": "主题",
   "appearance.themeHint": "切换整体布局与控件外观",
   "appearance.theme.default": "默认",
@@ -244,6 +246,7 @@ export type BaseMessageKey = keyof typeof zhCN;
  * 分片见 `lib/i18n-fragments/settings-*.ts`，这里只做类型串联与运行时合并。
  */
 type FragmentMessageKey =
+  | keyof (typeof groupMessages)["zh"]
   | keyof (typeof generalMessages)["zh"]
   | keyof (typeof playbackMessages)["zh"]
   | keyof (typeof playerBarMessages)["zh"]
@@ -375,6 +378,7 @@ const enUS: Record<BaseMessageKey, string> = {
   "appearance.mode.system": "Follow system",
   "appearance.mode": "Appearance",
   "appearance.modeHint": "Dark, light, or follow the system",
+  "appearance.title": "Appearance",
   "appearance.theme": "Theme",
   "appearance.themeHint": "Change the layout and appearance of controls",
   "appearance.theme.default": "Default",
@@ -463,6 +467,7 @@ const enUS: Record<BaseMessageKey, string> = {
 };
 
 const FRAGMENTS = [
+  groupMessages,
   generalMessages,
   playbackMessages,
   playerBarMessages,

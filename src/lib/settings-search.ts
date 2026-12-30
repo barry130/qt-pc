@@ -35,7 +35,10 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
     rows: [
       ["island.enable", "开启 开关 启用 enable"],
       ["island.shape", "外观 顶部 胶囊 触顶 刘海 notch pill capsule"],
-      ["island.width", "长度 宽度 尺寸 width size"],
+      ["island.width", "长度 宽度 尺寸 收起 compact width size"],
+      ["island.expandedWidth", "展开长度 宽度 尺寸 expanded width size"],
+      ["island.matchCompact", "同步 收起 展开 宽度 行数 一样 相同 match sync"],
+      ["island.scrollLyrics", "长歌词 滚动 跑马灯 省略号 scrolling lyrics marquee"],
       ["island.x", "横向 水平位置 移动 定位 position horizontal"],
       ["island.y", "纵向 垂直位置 vertical"],
       ["island.showCover", "封面 专辑 cover"],

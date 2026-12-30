@@ -1,3 +1,4 @@
+import { useT } from "@/lib/i18n";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { AppearanceSection } from "@/components/settings/sections/AppearanceSection";
 
@@ -13,8 +14,9 @@ import { AppearanceSection } from "@/components/settings/sections/AppearanceSect
  * 两处控件与默认值各自漂移（外观偏好是跨端契约，见 tests/appearance-contract）。
  */
 export function AppearancePage(): React.JSX.Element {
+  const tr = useT();
   return (
-    <PageContainer title="外观">
+    <PageContainer title={tr("appearance.title")}>
       <AppearanceSection />
     </PageContainer>
   );

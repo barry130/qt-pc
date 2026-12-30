@@ -4,6 +4,8 @@ import { errMsg } from "@/lib/utils";
 import * as ipc from "@/services/ipc";
 import { SettingRow, Switch } from "../controls";
 import { Button } from "@/components/ui";
+import { Keyboard } from "lucide-react";
+import { SettingsGroup } from "../SettingsSurface";
 
 /** 快捷键动作 id → 词条键（模块级常量：原先定义在组件体内，每次渲染都重建一遍） */
 const LABEL_KEYS: Record<string, MessageKey> = {
@@ -118,7 +120,7 @@ export function ShortcutSection(): React.JSX.Element {
   };
 
   return (
-    <div className="max-w-4xl divide-y divide-border">
+    <SettingsGroup title={tr("settings.group.hotkeys")} icon={Keyboard} className="max-w-4xl">
       {entries.length === 0 && !error && (
         <p className="py-4 text-sm text-muted-foreground">{tr("common.loading")}</p>
       )}
@@ -136,7 +138,7 @@ export function ShortcutSection(): React.JSX.Element {
                 : undefined}
             controlClassName="max-w-full"
           >
-            <div className="flex shrink-0 items-center gap-2">
+            <div className="flex max-w-full flex-wrap items-center justify-end gap-2">
               <input
                 readOnly
                 value={
@@ -150,7 +152,7 @@ export function ShortcutSection(): React.JSX.Element {
                 aria-label={tr("settings.shortcut.ariaLabel", {
                   name: actionLabel(e.id, tr),
                 })}
-                className={`w-36 rounded-md border px-2 py-1.5 text-center text-xs outline-none transition-colors ${
+                className={`w-36 min-w-0 max-w-full rounded-lg border px-2 py-1.5 font-mono text-center text-xs outline-none transition-colors ${
                   listening === e.id
                     ? "border-[var(--primary)] ring-2 ring-ring"
                     : "border-input bg-background"
@@ -188,7 +190,7 @@ export function ShortcutSection(): React.JSX.Element {
 
       {error && <p className="py-2 text-xs text-destructive">{error}</p>}
 
-      <div className="flex items-center justify-end gap-2 py-3">
+      <div className="flex flex-wrap items-center justify-end gap-2 py-3">
         <Button
           variant="outline"
           onClick={() => void reset()}
@@ -207,6 +209,6 @@ export function ShortcutSection(): React.JSX.Element {
           {saving ? tr("settings.shortcut.saving") : tr("settings.shortcut.save")}
         </Button>
       </div>
-    </div>
+    </SettingsGroup>
   );
 }

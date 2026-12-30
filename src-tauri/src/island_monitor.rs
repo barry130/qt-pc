@@ -89,6 +89,8 @@ impl MonitorOptions {
             network: metric == Compact::Network,
             app: false,
             top: false,
+            count: 3,
+            open_first: false,
             ..self
         })
     }

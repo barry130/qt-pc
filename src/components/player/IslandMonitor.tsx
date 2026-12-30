@@ -170,5 +170,9 @@ function MonitorContent({ options, compact }: MonitorProps) {
 // Remount on a collection plan change so data from the previous view cannot flash
 // or be restored by a slow result. Playback ticks and lyric updates do not poll.
 export const IslandMonitor = memo(function IslandMonitor(props: MonitorProps) {
-  return <MonitorContent key={JSON.stringify(props.options)} {...props} />;
+  const { interval, compact, cpu, memory, gpu, network, app, top, count } = props.options;
+  const plan = props.compact
+    ? [compact, interval]
+    : [cpu, memory, gpu, network, app, top && count, interval];
+  return <MonitorContent key={plan.join(":")} {...props} />;
 });

@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
+import { ArchiveRestore, FileText, HardDrive, Settings2 } from "lucide-react";
+import { SettingsGroup } from "../SettingsSurface";
 import { formatBytes } from "@/lib/format";
 import { setLogLevel } from "@/lib/logger";
 import { clearRuntimeCache, type RuntimeCacheKind } from "@/lib/runtime-cache";
@@ -527,328 +529,342 @@ export function GeneralSection(): React.JSX.Element {
   };
 
   return (
-    <div className="max-w-4xl divide-y divide-border">
-      <LocaleSetting />
-      <FileAssociationSetting />
-      <UriSchemeSetting />
-      <SettingRow
-        title={tr("settings.general.autostart.title")}
-        description={tr("settings.general.autostart.desc")}
-      >
-        {autostart === null ? (
-          <span className="text-xs text-muted-foreground">…</span>
-        ) : (
-          <Switch checked={autostart} onToggle={() => void toggleAutostart()} />
-        )}
-      </SettingRow>
-      <SettingRow
-        title={tr("settings.general.cacheLimit.title")}
-        controlClassName="max-w-full"
-        description={
-          cache
-            ? tr("settings.general.cacheLimit.descWithStats", {
-                size: formatBytes(cache.totalBytes),
-                count: cache.fileCount,
-              })
-            : tr("settings.general.cacheLimit.desc")
-        }
-      >
-        {limit === null ? (
-          <span className="text-xs text-muted-foreground">…</span>
-        ) : (
-          <div className="flex flex-wrap items-center justify-end gap-2">
-            <Segmented
-              value={customMode ? "custom" : limit}
-              options={cacheLimitOptions(tr)}
-              onChange={(v) => {
-                if (v === "custom") {
-                  // 只切到输入态、不改值：当前数字带进输入框方便微调
-                  setCustomMode(true);
-                  setCustomDraft(limit !== null && !Number.isNaN(Number(limit)) ? limit : "");
-                  return;
-                }
-                setCustomMode(false);
-                void changeLimit(v);
-              }}
-            />
-            {customMode && (
-              <span className="flex items-center gap-1">
-                <input
-                  type="number"
-                  inputMode="numeric"
-                  value={customDraft}
-                  placeholder="1024"
-                  onChange={(e) => {
-                    setCustomDraft(e.target.value);
-                    setError(null);
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") void applyCustomLimit();
-                  }}
-                  onBlur={() => void applyCustomLimit()}
-                  autoFocus
-                  className="w-20 rounded-md border border-border bg-transparent px-2 py-1 text-xs outline-none focus:border-primary"
-                />
-                <span className="text-xs text-muted-foreground">MB</span>
-              </span>
-            )}
-          </div>
-        )}
-      </SettingRow>
-      <SettingRow
-        title={tr("settings.general.cacheDir.title")}
-        description={tr("settings.general.cacheDir.desc")}
-      >
-        <DirPicker
-          path={cacheDir}
-          busy={dirBusy}
-          onChoose={() => void chooseCacheDir()}
-          onReset={() => void resetCacheDir()}
-        />
-      </SettingRow>
-      <SettingRow
-        title={tr("settings.general.clear.title")}
-        description={
-          cache
-            ? tr("settings.general.clear.descWithStats", {
-                size: formatBytes(cache.totalBytes),
-                webSize: formatBytes(cache.webBytes),
-              })
-            : tr("settings.general.clear.desc")
-        }
-      >
-        <div className="flex flex-wrap items-center justify-end gap-x-3 gap-y-2">
-          <label className="flex items-center gap-1 text-xs text-muted-foreground">
-            <input
-              type="checkbox"
-              checked={clearAudio}
-              onChange={(e) => setClearAudio(e.target.checked)}
-              className="h-3.5 w-3.5 accent-primary"
-            />
-            {tr("settings.general.clear.audio")}
-          </label>
-          <label className="flex items-center gap-1 text-xs text-muted-foreground">
-            <input
-              type="checkbox"
-              checked={clearWeb}
-              onChange={(e) => setClearWeb(e.target.checked)}
-              className="h-3.5 w-3.5 accent-primary"
-            />
-            {tr("settings.general.clear.images")}
-          </label>
-          {runtimeOptions.map((option) => (
-            <label
-              key={option.kind}
-              className="flex items-center gap-1 text-xs text-muted-foreground"
-              title={option.description}
-            >
-              <input
-                type="checkbox"
-                checked={clearRuntime.includes(option.kind)}
-                onChange={(e) => {
-                  setClearRuntime((current) =>
-                    e.target.checked
-                      ? [...current, option.kind]
-                      : current.filter((kind) => kind !== option.kind),
-                  );
-                }}
-                className="h-3.5 w-3.5 accent-primary"
-              />
-              {option.label}
-            </label>
-          ))}
-          <label
-            className="flex items-center gap-1 text-xs text-muted-foreground"
-            title={tr("settings.general.clear.statsHint")}
-          >
-            <input
-              type="checkbox"
-              checked={clearStats}
-              onChange={(e) => setClearStats(e.target.checked)}
-              className="h-3.5 w-3.5 accent-primary"
-            />
-            {tr("settings.general.clear.stats")}
-          </label>
-          <Button
-            variant="ghost"
-            onClick={() => {
-              // 「全选 / 全不选」必须从当前合计判断，不能各自取反：
-              // 分项里取消过一个，全选再点一次应当补回全部而不是反向清掉。
-              const allOn =
-                clearAudio &&
-                clearWeb &&
-                clearRuntime.length === runtimeOptions.length &&
-                clearStats;
-              setClearAudio(!allOn);
-              setClearWeb(!allOn);
-              setClearRuntime(allOn ? [] : runtimeOptions.map((option) => option.kind));
-              setClearStats(!allOn);
-            }}
-          >
-            {clearAudio &&
-            clearWeb &&
-            clearRuntime.length === runtimeOptions.length &&
-            clearStats
-              ? tr("settings.general.clear.selectNone")
-              : tr("settings.general.clear.selectAll")}
-          </Button>
-          <Button
-            variant="outline"
-            onClick={() => {
-              if (clearStats) setStatsConfirmOpen(true);
-              else void clearCache();
-            }}
-            disabled={clearing || nothingSelected}
-          >
-            {clearing
-              ? tr("settings.general.clear.clearing")
-              : tr("settings.general.clear.action")}
-          </Button>
-          <p className="basis-full text-right text-2xs text-muted-foreground">
-            {tr("settings.general.clear.footnote")}
-          </p>
-        </div>
-      </SettingRow>
-      <SettingRow
-        title={tr("settings.general.backup.title")}
-        description={
-          backupDir
-            ? tr("settings.general.backup.descWithDir", { dir: backupDir })
-            : tr("settings.general.backup.desc")
-        }
-      >
-        <div className="flex flex-col items-end gap-2">
-          <div className="flex items-center gap-2">
-            <Button
-              variant="outline"
-              onClick={() => void exportBackup()}
-              disabled={backupBusy}
-            >
-              {backupBusy
-                ? tr("settings.general.backup.exporting")
-                : tr("settings.general.backup.export")}
-            </Button>
-            <Button
-              variant="outline"
-              onClick={() => void chooseBackupFile()}
-              disabled={backupBusy}
-            >
-              {tr("settings.general.backup.import")}
-            </Button>
-          </div>
-          {pendingImport && (
+    <div className="max-w-4xl space-y-4">
+      <SettingsGroup title={tr("settings.group.integration")} icon={Settings2}>
+        <LocaleSetting />
+        <FileAssociationSetting />
+        <UriSchemeSetting />
+        <SettingRow
+          title={tr("settings.general.autostart.title")}
+          description={tr("settings.general.autostart.desc")}
+        >
+          {autostart === null ? (
+            <span className="text-xs text-muted-foreground">…</span>
+          ) : (
+            <Switch label={tr("settings.general.autostart.title")} checked={autostart} onToggle={() => void toggleAutostart()} />
+          )}
+        </SettingRow>
+      </SettingsGroup>
+      <SettingsGroup title={tr("settings.group.cache")} icon={HardDrive}>
+        <SettingRow
+          title={tr("settings.general.cacheLimit.title")}
+          controlClassName="max-w-full"
+          description={
+            cache
+              ? tr("settings.general.cacheLimit.descWithStats", {
+                  size: formatBytes(cache.totalBytes),
+                  count: cache.fileCount,
+                })
+              : tr("settings.general.cacheLimit.desc")
+          }
+        >
+          {limit === null ? (
+            <span className="text-xs text-muted-foreground">…</span>
+          ) : (
             <div className="flex flex-wrap items-center justify-end gap-2">
-              <span
-                className="min-w-0 max-w-full truncate text-xs text-muted-foreground"
-                title={pendingImport}
-              >
-                {tr("settings.general.backup.selected", { path: pendingImport })}
-              </span>
-              <div className="flex items-center gap-2">
-                <Button
-                  variant="primary"
-                  onClick={() => void runImport("merge")}
-                  disabled={backupBusy}
-                >
-                  {tr("settings.general.backup.merge")}
-                </Button>
-                <Button
-                  variant="danger"
-                  onClick={() => void runImport("replace")}
-                  disabled={backupBusy}
-                >
-                  {tr("settings.general.backup.replace")}
-                </Button>
-                <Button
-                  variant="ghost"
-                  onClick={() => setPendingImport("")}
-                  disabled={backupBusy}
-                >
-                  {tr("common.cancel")}
-                </Button>
-              </div>
-              <span className="text-right text-2xs text-muted-foreground">
-                {tr("settings.general.backup.modeHint")}
-              </span>
+              <Segmented label={tr("settings.general.cacheLimit.title")}
+                className="@max-[18rem]/settings:flex-wrap"
+                value={customMode ? "custom" : limit}
+                options={cacheLimitOptions(tr)}
+                onChange={(v) => {
+                  if (v === "custom") {
+                    // 只切到输入态、不改值：当前数字带进输入框方便微调
+                    setCustomMode(true);
+                    setCustomDraft(limit !== null && !Number.isNaN(Number(limit)) ? limit : "");
+                    return;
+                  }
+                  setCustomMode(false);
+                  void changeLimit(v);
+                }}
+              />
+              {customMode && (
+                <span className="flex items-center gap-1">
+                  <input
+                    type="number"
+                    inputMode="numeric"
+                    aria-label={tr("settings.general.cacheLimit.title")}
+                    value={customDraft}
+                    placeholder="1024"
+                    onChange={(e) => {
+                      setCustomDraft(e.target.value);
+                      setError(null);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") void applyCustomLimit();
+                    }}
+                    onBlur={() => void applyCustomLimit()}
+                    autoFocus
+                    className="w-20 rounded-md border border-border bg-transparent px-2 py-1 text-xs outline-none focus:border-primary"
+                  />
+                  <span className="text-xs text-muted-foreground">MB</span>
+                </span>
+              )}
             </div>
           )}
-        </div>
-      </SettingRow>
-      <SettingRow
-        title={tr("settings.general.log.title")}
-        description={
-          logCfg
-            ? tr("settings.general.log.descWithDir", {
-                dir: logCfg.dir || tr("settings.general.log.defaultDir"),
-                note: logCfg.enabled ? "" : tr("settings.general.log.notWritable"),
-              })
-            : tr("settings.general.log.desc")
-        }
-      >
-        <div className="flex flex-wrap items-center justify-end gap-2">
+        </SettingRow>
+        <SettingRow
+          title={tr("settings.general.cacheDir.title")}
+          description={tr("settings.general.cacheDir.desc")}
+        >
           <DirPicker
-            path={logCfg?.dir ?? ""}
+            path={cacheDir}
             busy={dirBusy}
-            onChoose={() => void chooseLogDir()}
-            onReset={() => void resetLogDir()}
+            onChoose={() => void chooseCacheDir()}
+            onReset={() => void resetCacheDir()}
           />
-          <Button
-            variant="outline"
-            onClick={() => void openLogs()}
-            disabled={!logCfg?.enabled}
-          >
-            {tr("settings.general.log.openFolder")}
-          </Button>
-        </div>
-      </SettingRow>
-      {admin && logCfg && (
-        <>
-          <SettingRow
-            title={tr("settings.general.log.level.title")}
-            description={tr("settings.general.log.level.desc", {
-              level:
-                logLevelOptions(tr).find((o) => o.value === logCfg.defaultLevel)?.label ??
-                logCfg.defaultLevel,
-            })}
-          >
-            <Segmented
-              value={logCfg.level === "trace" ? "debug" : logCfg.level}
-              options={logLevelOptions(tr)}
-              onChange={(v) => void patchLog({ level: v })}
+        </SettingRow>
+        <SettingRow align="start" controlClassName="w-full max-w-full"
+          title={tr("settings.general.clear.title")}
+          description={
+            cache
+              ? tr("settings.general.clear.descWithStats", {
+                  size: formatBytes(cache.totalBytes),
+                  webSize: formatBytes(cache.webBytes),
+                })
+              : tr("settings.general.clear.desc")
+          }
+        >
+          <div className="space-y-3">
+            <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,9rem),1fr))] gap-2">
+              <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-border/65 px-3 py-2.5 text-xs hover:bg-muted/50 has-checked:border-primary/35 has-checked:bg-primary/5">
+                <input
+                  type="checkbox"
+                  checked={clearAudio}
+                  onChange={(e) => setClearAudio(e.target.checked)}
+                  className="h-3.5 w-3.5 accent-primary"
+                />
+                {tr("settings.general.clear.audio")}
+              </label>
+              <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-border/65 px-3 py-2.5 text-xs hover:bg-muted/50 has-checked:border-primary/35 has-checked:bg-primary/5">
+                <input
+                  type="checkbox"
+                  checked={clearWeb}
+                  onChange={(e) => setClearWeb(e.target.checked)}
+                  className="h-3.5 w-3.5 accent-primary"
+                />
+                {tr("settings.general.clear.images")}
+              </label>
+              {runtimeOptions.map((option) => (
+                <label
+                  key={option.kind}
+                  className="flex cursor-pointer items-center gap-2 rounded-lg border border-border/65 px-3 py-2.5 text-xs hover:bg-muted/50 has-checked:border-primary/35 has-checked:bg-primary/5"
+                  title={option.description}
+                >
+                  <input
+                    type="checkbox"
+                    checked={clearRuntime.includes(option.kind)}
+                    onChange={(e) => {
+                      setClearRuntime((current) =>
+                        e.target.checked
+                          ? [...current, option.kind]
+                          : current.filter((kind) => kind !== option.kind),
+                      );
+                    }}
+                    className="h-3.5 w-3.5 accent-primary"
+                  />
+                  {option.label}
+                </label>
+              ))}
+              <label
+                className="flex cursor-pointer items-center gap-2 rounded-lg border border-border/65 px-3 py-2.5 text-xs hover:bg-muted/50 has-checked:border-primary/35 has-checked:bg-primary/5"
+                title={tr("settings.general.clear.statsHint")}
+              >
+                <input
+                  type="checkbox"
+                  checked={clearStats}
+                  onChange={(e) => setClearStats(e.target.checked)}
+                  className="h-3.5 w-3.5 accent-primary"
+                />
+                {tr("settings.general.clear.stats")}
+              </label>
+            </div>
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <Button
+                variant="ghost"
+                onClick={() => {
+                  // 「全选 / 全不选」必须从当前合计判断，不能各自取反：
+                  // 分项里取消过一个，全选再点一次应当补回全部而不是反向清掉。
+                  const allOn =
+                    clearAudio &&
+                    clearWeb &&
+                    clearRuntime.length === runtimeOptions.length &&
+                    clearStats;
+                  setClearAudio(!allOn);
+                  setClearWeb(!allOn);
+                  setClearRuntime(allOn ? [] : runtimeOptions.map((option) => option.kind));
+                  setClearStats(!allOn);
+                }}
+              >
+                {clearAudio &&
+                clearWeb &&
+                clearRuntime.length === runtimeOptions.length &&
+                clearStats
+                  ? tr("settings.general.clear.selectNone")
+                  : tr("settings.general.clear.selectAll")}
+              </Button>
+              <Button
+                variant="outline"
+                onClick={() => {
+                  if (clearStats) setStatsConfirmOpen(true);
+                  else void clearCache();
+                }}
+                disabled={clearing || nothingSelected}
+              >
+                {clearing
+                  ? tr("settings.general.clear.clearing")
+                  : tr("settings.general.clear.action")}
+              </Button>
+            </div>
+            <p className="text-xs leading-relaxed text-muted-foreground">
+              {tr("settings.general.clear.footnote")}
+            </p>
+          </div>
+        </SettingRow>
+      </SettingsGroup>
+      <SettingsGroup title={tr("settings.group.backup")} icon={ArchiveRestore}>
+        <SettingRow
+          title={tr("settings.general.backup.title")}
+          description={
+            backupDir
+              ? tr("settings.general.backup.descWithDir", { dir: backupDir })
+              : tr("settings.general.backup.desc")
+          }
+        >
+          <div className="flex flex-col items-end gap-2">
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <Button
+                variant="outline"
+                onClick={() => void exportBackup()}
+                disabled={backupBusy}
+              >
+                {backupBusy
+                  ? tr("settings.general.backup.exporting")
+                  : tr("settings.general.backup.export")}
+              </Button>
+              <Button
+                variant="outline"
+                onClick={() => void chooseBackupFile()}
+                disabled={backupBusy}
+              >
+                {tr("settings.general.backup.import")}
+              </Button>
+            </div>
+            {pendingImport && (
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                <span
+                  className="min-w-0 max-w-full truncate text-xs text-muted-foreground"
+                  title={pendingImport}
+                >
+                  {tr("settings.general.backup.selected", { path: pendingImport })}
+                </span>
+                <div className="flex flex-wrap items-center justify-end gap-2">
+                  <Button
+                    variant="primary"
+                    onClick={() => void runImport("merge")}
+                    disabled={backupBusy}
+                  >
+                    {tr("settings.general.backup.merge")}
+                  </Button>
+                  <Button
+                    variant="danger"
+                    onClick={() => void runImport("replace")}
+                    disabled={backupBusy}
+                  >
+                    {tr("settings.general.backup.replace")}
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    onClick={() => setPendingImport("")}
+                    disabled={backupBusy}
+                  >
+                    {tr("common.cancel")}
+                  </Button>
+                </div>
+                <span className="text-right text-2xs text-muted-foreground">
+                  {tr("settings.general.backup.modeHint")}
+                </span>
+              </div>
+            )}
+          </div>
+        </SettingRow>
+      </SettingsGroup>
+      <SettingsGroup title={tr("settings.group.logging")} icon={FileText}>
+        <SettingRow
+          title={tr("settings.general.log.title")}
+          description={
+            logCfg
+              ? tr("settings.general.log.descWithDir", {
+                  dir: logCfg.dir || tr("settings.general.log.defaultDir"),
+                  note: logCfg.enabled ? "" : tr("settings.general.log.notWritable"),
+                })
+              : tr("settings.general.log.desc")
+          }
+        >
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <DirPicker
+              path={logCfg?.dir ?? ""}
+              busy={dirBusy}
+              onChoose={() => void chooseLogDir()}
+              onReset={() => void resetLogDir()}
             />
-          </SettingRow>
-          <SettingRow
-            title={tr("settings.general.log.fileSize.title")}
-            description={tr("settings.general.log.fileSize.desc", {
-              min: logCfg.minFileMb,
-              max: logCfg.maxFileMb,
-            })}
-          >
-            <NumberField
-              value={logCfg.fileMb}
-              min={logCfg.minFileMb}
-              max={logCfg.maxFileMb}
-              suffix="MB"
-              onCommit={(n) => void patchLog({ fileMb: n })}
-            />
-          </SettingRow>
-          <SettingRow
-            title={tr("settings.general.log.backups.title")}
-            description={tr("settings.general.log.backups.desc", {
-              min: logCfg.minBackups,
-              max: logCfg.maxBackups,
-            })}
-          >
-            <NumberField
-              value={logCfg.backups}
-              min={logCfg.minBackups}
-              max={logCfg.maxBackups}
-              suffix={tr("settings.general.log.backups.suffix")}
-              onCommit={(n) => void patchLog({ backups: n })}
-            />
-          </SettingRow>
-        </>
-      )}
+            <Button
+              variant="outline"
+              onClick={() => void openLogs()}
+              disabled={!logCfg?.enabled}
+            >
+              {tr("settings.general.log.openFolder")}
+            </Button>
+          </div>
+        </SettingRow>
+        {admin && logCfg && (
+          <>
+            <SettingRow
+              title={tr("settings.general.log.level.title")}
+              description={tr("settings.general.log.level.desc", {
+                level:
+                  logLevelOptions(tr).find((o) => o.value === logCfg.defaultLevel)?.label ??
+                  logCfg.defaultLevel,
+              })}
+            >
+              <Segmented
+                value={logCfg.level === "trace" ? "debug" : logCfg.level}
+                options={logLevelOptions(tr)}
+                onChange={(v) => void patchLog({ level: v })}
+              />
+            </SettingRow>
+            <SettingRow
+              title={tr("settings.general.log.fileSize.title")}
+              description={tr("settings.general.log.fileSize.desc", {
+                min: logCfg.minFileMb,
+                max: logCfg.maxFileMb,
+              })}
+            >
+              <NumberField
+                value={logCfg.fileMb}
+                min={logCfg.minFileMb}
+                max={logCfg.maxFileMb}
+                suffix="MB"
+                onCommit={(n) => void patchLog({ fileMb: n })}
+              />
+            </SettingRow>
+            <SettingRow
+              title={tr("settings.general.log.backups.title")}
+              description={tr("settings.general.log.backups.desc", {
+                min: logCfg.minBackups,
+                max: logCfg.maxBackups,
+              })}
+            >
+              <NumberField
+                value={logCfg.backups}
+                min={logCfg.minBackups}
+                max={logCfg.maxBackups}
+                suffix={tr("settings.general.log.backups.suffix")}
+                onCommit={(n) => void patchLog({ backups: n })}
+              />
+            </SettingRow>
+          </>
+        )}
+      </SettingsGroup>
       {error && <p className="py-2 text-xs text-destructive">{error}</p>}
       <ConfirmDialog
         open={statsConfirmOpen}

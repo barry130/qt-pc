@@ -965,6 +965,8 @@ pub fn run() {
             #[cfg(target_os = "windows")]
             island_window::set_island_options,
             #[cfg(target_os = "windows")]
+            island_window::preview_island_options,
+            #[cfg(target_os = "windows")]
             island_window::get_island_enabled,
             #[cfg(target_os = "windows")]
             island_window::set_island_enabled,

@@ -1,4 +1,6 @@
 import { useEffect, useState } from "react";
+import { BadgeInfo, BookOpen, FolderCog } from "lucide-react";
+import { SettingsGroup } from "../SettingsSurface";
 import { useOfficialSiteUrl } from "@/hooks/useOfficialSiteUrl";
 import { runCheck } from "@/hooks/useUpdateCheck";
 import { useT } from "@/lib/i18n";
@@ -94,133 +96,139 @@ export function AboutSection(): React.JSX.Element {
   };
 
   return (
-    <div className="max-w-4xl divide-y divide-border">
-      {/* 凭据安全状态（S03）：只在本机确实没持久化时出现，不打扰正常用户 */}
-      {session?.persistence === "memory-only" ? (
+    <div className="max-w-4xl space-y-4">
+      <SettingsGroup title={tr("settings.group.version")} icon={BadgeInfo}>
+        {/* 凭据安全状态（S03）：只在本机确实没持久化时出现，不打扰正常用户 */}
+        {session?.persistence === "memory-only" ? (
+          <SettingRow
+            title={tr("settings.about.sessionMemoryOnly")}
+            description={tr("settings.about.sessionMemoryOnlyHint")}
+          >
+            <Badge tone="outline">
+              {tr("settings.about.sessionMemoryOnlyBadge")}
+            </Badge>
+          </SettingRow>
+        ) : null}
         <SettingRow
-          title={tr("settings.about.sessionMemoryOnly")}
-          description={tr("settings.about.sessionMemoryOnlyHint")}
+          title={tr("settings.about.currentVersion")}
+          description={tr("settings.about.appEdition")}
         >
-          <Badge tone="outline">
-            {tr("settings.about.sessionMemoryOnlyBadge")}
-          </Badge>
-        </SettingRow>
-      ) : null}
-      <SettingRow
-        title={tr("settings.about.currentVersion")}
-        description={tr("settings.about.appEdition")}
-      >
-        <span className="font-mono text-xs text-muted-foreground">
-          {version
-            ? tr("settings.about.versionValue", {
-                name: version.versionName,
-                code: version.versionCode,
-              })
-            : "…"}
-        </span>
-      </SettingRow>
-      <SettingRow
-        title={tr("settings.about.checkUpdate")}
-        description={tr("settings.about.autoCheck")}
-      >
-        <button
-          type="button"
-          onClick={() => void checkUpdate()}
-          disabled={checking}
-          className={buttonClass({ variant: "outline" })}
-        >
-          {checking ? tr("settings.about.checking") : tr("settings.about.checkUpdate")}
-        </button>
-      </SettingRow>
-      {/* 数据目录（§8.2）：便携版下就在程序旁边，换机直接整个文件夹拷走 */}
-      <SettingRow
-        title={tr("settings.about.dataDir")}
-        description={
-          paths?.portable
-            ? tr("settings.about.dataDirHintPortable")
-            : tr("settings.about.dataDirHint")
-        }
-      >
-        <div className="flex items-center justify-end gap-2">
-          {paths?.portable ? (
-            <span className="shrink-0 rounded border border-border px-1.5 py-0.5 text-2xs text-muted-foreground">
-              {tr("settings.about.portable")}
-            </span>
-          ) : null}
-          <span title={paths?.dataRoot} className="min-w-0 truncate text-right font-mono text-2xs text-muted-foreground">
-            {paths?.dataRoot ?? "…"}
+          <span className="font-mono text-xs text-muted-foreground">
+            {version
+              ? tr("settings.about.versionValue", {
+                  name: version.versionName,
+                  code: version.versionCode,
+                })
+              : "…"}
           </span>
-        </div>
-      </SettingRow>
-      {/* 诊断包（§18 / B8）：排障时让用户一键把日志与配置发过来，不用一步步教抓文件。
-          不含曲库路径清单与历史明细；凭据在 Rust 侧替换成 *** */}
-      <SettingRow
-        title={tr("settings.about.diagnostics")}
-        description={tr("settings.about.diagnosticsHint")}
-      >
-        <button
-          type="button"
-          onClick={() => void exportDiagnostics()}
-          disabled={exporting}
-          className={buttonClass({ variant: "outline" })}
+        </SettingRow>
+        <SettingRow
+          title={tr("settings.about.checkUpdate")}
+          description={tr("settings.about.autoCheck")}
         >
-          {exporting ? tr("settings.about.exporting") : tr("settings.about.exportDiagnostics")}
-        </button>
-      </SettingRow>
-      {/* 官网条款与开源信息：协议正文、隐私说明与仓库地址都只在官网维护一份，
-          客户端只保留入口，避免两边各写一份然后慢慢对不上。
-          官网地址是自有地址（只在 Rust 侧持有）：未配置时整块不渲染，
-          不给打不开的链接 */}
-      {siteUrl ? (
-        <>
-          <SettingRow
-            title={tr("settings.about.projectIntro")}
-            description={tr("settings.about.projectIntroHint")}
+          <button
+            type="button"
+            onClick={() => void checkUpdate()}
+            disabled={checking}
+            className={buttonClass({ variant: "outline" })}
           >
-            <ExternalLinkButton label={tr("settings.about.openSite")} url={siteUrl} />
-          </SettingRow>
-          <SettingRow
-            title={tr("settings.about.agreement")}
-            description={tr("settings.about.agreementHint")}
-          >
-            <ExternalLinkButton
-              label={tr("settings.about.view")}
-              url={officialSitePath(siteUrl, OFFICIAL_AGREEMENT_PATH)}
-            />
-          </SettingRow>
-          <SettingRow
-            title={tr("settings.about.privacy")}
-            description={tr("settings.about.privacyHint")}
-          >
-            <ExternalLinkButton
-              label={tr("settings.about.view")}
-              url={officialSitePath(siteUrl, OFFICIAL_PRIVACY_PATH)}
-            />
-          </SettingRow>
-          <SettingRow
-            title={tr("settings.about.feedback")}
-            description={tr("settings.about.feedbackHint")}
-          >
-            <ExternalLinkButton
-              label={tr("settings.about.goFeedback")}
-              url={officialSitePath(siteUrl, OFFICIAL_FEEDBACK_PATH)}
-            />
-          </SettingRow>
-        </>
-      ) : null}
-      {/* 免责声明正文由后端下发（后台「消息管理」的开屏公告），所以这一行不受 siteUrl 约束 */}
-      <SettingRow
-        title={tr("settings.about.reopenDisclaimer")}
-        description={tr("settings.about.firstRunDisclaimer")}
-      >
-        <button
-          type="button"
-          onClick={() => void handleReopenDisclaimer()}
-          className={buttonClass({ variant: "outline" })}
+            {checking ? tr("settings.about.checking") : tr("settings.about.checkUpdate")}
+          </button>
+        </SettingRow>
+      </SettingsGroup>
+      <SettingsGroup title={tr("settings.group.diagnostics")} icon={FolderCog}>
+        {/* 数据目录（§8.2）：便携版下就在程序旁边，换机直接整个文件夹拷走 */}
+        <SettingRow
+          title={tr("settings.about.dataDir")}
+          description={
+            paths?.portable
+              ? tr("settings.about.dataDirHintPortable")
+              : tr("settings.about.dataDirHint")
+          }
         >
-          {tr("settings.about.view")}
-        </button>
-      </SettingRow>
+          <div className="flex items-center justify-end gap-2">
+            {paths?.portable ? (
+              <span className="shrink-0 rounded border border-border px-1.5 py-0.5 text-2xs text-muted-foreground">
+                {tr("settings.about.portable")}
+              </span>
+            ) : null}
+            <span title={paths?.dataRoot} className="min-w-0 truncate text-right font-mono text-2xs text-muted-foreground">
+              {paths?.dataRoot ?? "…"}
+            </span>
+          </div>
+        </SettingRow>
+        {/* 诊断包（§18 / B8）：排障时让用户一键把日志与配置发过来，不用一步步教抓文件。
+            不含曲库路径清单与历史明细；凭据在 Rust 侧替换成 *** */}
+        <SettingRow
+          title={tr("settings.about.diagnostics")}
+          description={tr("settings.about.diagnosticsHint")}
+        >
+          <button
+            type="button"
+            onClick={() => void exportDiagnostics()}
+            disabled={exporting}
+            className={buttonClass({ variant: "outline" })}
+          >
+            {exporting ? tr("settings.about.exporting") : tr("settings.about.exportDiagnostics")}
+          </button>
+        </SettingRow>
+      </SettingsGroup>
+      <SettingsGroup title={tr("settings.group.project")} icon={BookOpen}>
+        {/* 官网条款与开源信息：协议正文、隐私说明与仓库地址都只在官网维护一份，
+            客户端只保留入口，避免两边各写一份然后慢慢对不上。
+            官网地址是自有地址（只在 Rust 侧持有）：未配置时整块不渲染，
+            不给打不开的链接 */}
+        {siteUrl ? (
+          <>
+            <SettingRow
+              title={tr("settings.about.projectIntro")}
+              description={tr("settings.about.projectIntroHint")}
+            >
+              <ExternalLinkButton label={tr("settings.about.openSite")} url={siteUrl} />
+            </SettingRow>
+            <SettingRow
+              title={tr("settings.about.agreement")}
+              description={tr("settings.about.agreementHint")}
+            >
+              <ExternalLinkButton
+                label={tr("settings.about.view")}
+                url={officialSitePath(siteUrl, OFFICIAL_AGREEMENT_PATH)}
+              />
+            </SettingRow>
+            <SettingRow
+              title={tr("settings.about.privacy")}
+              description={tr("settings.about.privacyHint")}
+            >
+              <ExternalLinkButton
+                label={tr("settings.about.view")}
+                url={officialSitePath(siteUrl, OFFICIAL_PRIVACY_PATH)}
+              />
+            </SettingRow>
+            <SettingRow
+              title={tr("settings.about.feedback")}
+              description={tr("settings.about.feedbackHint")}
+            >
+              <ExternalLinkButton
+                label={tr("settings.about.goFeedback")}
+                url={officialSitePath(siteUrl, OFFICIAL_FEEDBACK_PATH)}
+              />
+            </SettingRow>
+          </>
+        ) : null}
+        {/* 免责声明正文由后端下发（后台「消息管理」的开屏公告），所以这一行不受 siteUrl 约束 */}
+        <SettingRow
+          title={tr("settings.about.reopenDisclaimer")}
+          description={tr("settings.about.firstRunDisclaimer")}
+        >
+          <button
+            type="button"
+            onClick={() => void handleReopenDisclaimer()}
+            className={buttonClass({ variant: "outline" })}
+          >
+            {tr("settings.about.view")}
+          </button>
+        </SettingRow>
+      </SettingsGroup>
     </div>
   );
 }

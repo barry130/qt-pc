@@ -5,6 +5,7 @@ import { useDislikesStore } from "@/stores/dislikes";
 import { SettingRow } from "../controls";
 import { Ban, X } from "lucide-react";
 import { Button, ConfirmDialog, IconButton } from "@/components/ui";
+import { SettingsGroup } from "../SettingsSurface";
 
 export function DislikeSection(): React.JSX.Element {
   const tr = useT();
@@ -49,12 +50,12 @@ export function DislikeSection(): React.JSX.Element {
   };
 
   return (
-    <div className="max-w-4xl divide-y divide-border">
+    <SettingsGroup title={tr("settings.group.filter")} icon={Ban} className="max-w-4xl">
       <SettingRow
         title={tr("settings.dislike.rules.title")}
         description={tr("settings.dislike.rules.description")}
       >
-        <div className="flex items-center gap-2 text-xs text-muted-foreground">
+        <div className="flex flex-wrap items-center justify-end gap-2 text-xs text-muted-foreground">
           <span>
             {!loaded ? tr("common.loading") : rules.length
               ? tr("settings.dislike.count", { n: rules.length })
@@ -72,7 +73,7 @@ export function DislikeSection(): React.JSX.Element {
         </div>
       </SettingRow>
       {loaded && rules.length > 0 && (
-          <ul className="flex flex-col divide-y divide-border py-3">
+          <ul className="flex flex-col divide-y divide-border/60 py-1">
             {rules.map((r) => (
               <li
                 key={r.id}
@@ -121,6 +122,6 @@ export function DislikeSection(): React.JSX.Element {
           if (!busy) setConfirmOpen(false);
         }}
       />
-    </div>
+    </SettingsGroup>
   );
 }

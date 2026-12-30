@@ -66,9 +66,9 @@ export function DirPicker(props: {
 }): React.JSX.Element {
   const tr = useT();
   return (
-    <div className="flex items-center gap-2">
+    <div className="flex max-w-full flex-wrap items-center justify-end gap-2 @max-[28rem]/settings:grid @max-[28rem]/settings:grid-cols-[auto_auto]">
       <span
-        className="max-w-52 truncate rounded border border-input bg-background px-2 py-1.5 text-xs text-muted-foreground"
+        className="col-span-2 min-w-0 max-w-[min(100%,13rem)] truncate rounded border border-input bg-background px-2 py-1.5 text-xs text-muted-foreground"
         title={props.path}
       >
         {props.path || "…"}

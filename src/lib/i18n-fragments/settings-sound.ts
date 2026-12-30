@@ -12,6 +12,11 @@ export const messages = defineFragment({
     "settings.sound.loading": "正在读取音效设置…",
 
     "settings.sound.scene.title": "播放场景",
+    "settings.sound.scene.night": "夜间轻听",
+    "settings.sound.scene.album": "整张专辑",
+    "settings.sound.scene.original": "原始动态",
+    "settings.sound.scene.help": "夜间启用响度均衡和淡入淡出，整张专辑使用专辑回放增益，原始动态关闭这三项。",
+    "settings.sound.scene.applied": "已应用{scene}，均衡器和音量保留原设置",
     "settings.sound.loudnorm.title": "响度归一化",
     "settings.sound.loudnorm.desc": "按曲目实际响度自动调增益（±12dB），切歌不再忽大忽小",
 
@@ -86,6 +91,11 @@ export const messages = defineFragment({
     "settings.sound.loading": "Reading sound settings…",
 
     "settings.sound.scene.title": "Listening presets",
+    "settings.sound.scene.night": "Night",
+    "settings.sound.scene.album": "Album",
+    "settings.sound.scene.original": "Original",
+    "settings.sound.scene.help": "Night evens out volume and adds fades. Album uses album ReplayGain. Original turns off all three effects.",
+    "settings.sound.scene.applied": "Applied {scene} with your current EQ and volume.",
     "settings.sound.loudnorm.title": "Loudness normalization",
     "settings.sound.loudnorm.desc":
       "Adjusts gain to each track's actual loudness (±12dB) so volume stays even between tracks",

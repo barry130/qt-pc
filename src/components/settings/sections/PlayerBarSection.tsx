@@ -4,6 +4,8 @@ import { PLAYER_BAR_BUTTONS, PLAYER_BAR_MAX_VISIBLE, countPlayerBarVisible, play
 import { isAdmin, useAuthStore } from "@/stores/auth";
 import { usePlayerBarStore } from "@/stores/playerBar";
 import { SettingRow, Switch } from "../controls";
+import { PanelBottom } from "lucide-react";
+import { SettingsGroup } from "../SettingsSurface";
 
 /** 按钮元数据在 lib/player-bar.ts 里只有中文默认值；设置页按 id 取当前语言的文案 */
 const BUTTON_KEYS = {
@@ -61,38 +63,36 @@ export function PlayerBarSection(): React.JSX.Element {
   const full = countedVisible >= PLAYER_BAR_MAX_VISIBLE;
 
   return (
-    <div className="max-w-4xl">
-      <p className="pb-2 pt-1 text-xs text-muted-foreground">
+    <SettingsGroup title={tr("settings.group.buttons")} icon={PanelBottom} className="max-w-4xl">
+      <p className="py-3 text-xs leading-relaxed text-muted-foreground">
         {tr("settings.playerBar.hint", {
           max: PLAYER_BAR_MAX_VISIBLE,
           selected: countedVisible,
         })}
       </p>
-      <div className="divide-y divide-border">
-        {items.map((b) => {
-          const checked = visible.includes(b.id);
-          const counted = playerBarCounts(b.id);
-          const keys = BUTTON_KEYS[b.id as keyof typeof BUTTON_KEYS];
-          return (
-            <SettingRow
-              key={b.id}
-              title={keys ? tr(keys[0]) : b.label}
-              description={keys ? tr(keys[1]) : b.hint}
-            >
-              <Switch
-                label={keys ? tr(keys[0]) : b.label}
-                checked={checked}
-                disabled={!checked && counted && full}
-                onToggle={() => toggle(b.id)}
-              />
-            </SettingRow>
-          );
-        })}
-      </div>
+      {items.map((b) => {
+        const checked = visible.includes(b.id);
+        const counted = playerBarCounts(b.id);
+        const keys = BUTTON_KEYS[b.id as keyof typeof BUTTON_KEYS];
+        return (
+          <SettingRow
+            key={b.id}
+            title={keys ? tr(keys[0]) : b.label}
+            description={keys ? tr(keys[1]) : b.hint}
+          >
+            <Switch
+              label={keys ? tr(keys[0]) : b.label}
+              checked={checked}
+              disabled={!checked && counted && full}
+              onToggle={() => toggle(b.id)}
+            />
+          </SettingRow>
+        );
+      })}
       {!loaded && (
         <p className="py-2 text-xs text-muted-foreground">{tr("settings.playerBar.loading")}</p>
       )}
-    </div>
+    </SettingsGroup>
   );
 }
 

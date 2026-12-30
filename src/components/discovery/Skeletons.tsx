@@ -1,7 +1,8 @@
 import { CircleAlert } from "lucide-react";
 
-import { GridSkeleton, RowsSkeleton } from "@/components/ui/skeleton";
+import { GridSkeleton, RowsSkeleton, SkeletonStatus } from "@/components/ui/skeleton";
 import { Button } from "@/components/ui/button";
+import { useT } from "@/lib/i18n";
 
 /**
  * 骨架屏（UX 审查 High：加载超过 300ms 必须有形状反馈，「加载中…」文字算空白态）。
@@ -18,6 +19,43 @@ export function TrackRowsSkeleton(props: { rows?: number }): React.JSX.Element {
 /** 封面网格骨架（与 CoverGrid 同为 auto-fill 128px 列，占位形状一致） */
 export function CoverGridSkeleton(props: { count?: number }): React.JSX.Element {
   return <GridSkeleton count={props.count ?? 8} />;
+}
+
+/** 与首页两条横向滚动行共用相同的封面、行高及间隔，静态占位也能预留整行。 */
+export function CoverRowSkeleton({ label, count }: { label: string; count: number }) {
+  return (
+    <>
+      <SkeletonStatus label={label} />
+      <div aria-hidden className="flex gap-3 overflow-hidden pb-2 motion-safe:animate-pulse">
+        {Array.from({ length: count }, (_, i) => (
+          <div key={i} className="w-32 shrink-0">
+            <div className="aspect-square rounded-xl bg-gradient-to-br from-muted to-foreground/[0.07] ring-1 ring-inset ring-foreground/[0.035]" />
+            <div className="mt-2.5 flex items-center text-xs leading-relaxed h-[1lh]">
+              <div className="h-2.5 rounded-full bg-foreground/10" style={{ width: i % 2 ? "68%" : "84%" }} />
+            </div>
+            <div className="mt-0.5 flex h-[1lh] items-center text-2xs">
+              <div className="h-2 rounded-full bg-foreground/[0.055]" style={{ width: i % 3 ? "42%" : "56%" }} />
+            </div>
+          </div>
+        ))}
+      </div>
+    </>
+  );
+}
+
+export function ShelfRetry({ section, onRetry, disabled }: {
+  section: string; onRetry: () => void; disabled?: boolean;
+}) {
+  const tr = useT();
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border/65 bg-muted/30 px-4 py-3">
+      <span role="status" className="flex items-center gap-2 text-xs text-muted-foreground">
+        <CircleAlert size={15} aria-hidden />
+        {tr("discovery.loadFailed", { section })}
+      </span>
+      <Button variant="outline" size="xs" onClick={onRetry} disabled={disabled}>{tr("common.retry")}</Button>
+    </div>
+  );
 }
 
 /** 详情页错误态：图标 + 原因 + 重试按钮（避免死胡同，审查 No Results 规范） */

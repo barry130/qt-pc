@@ -35,6 +35,7 @@ const bus = vi.hoisted(() => {
     set: vi.fn(async (enabled: boolean) => enabled),
     getOptions: vi.fn(async (): Promise<IslandOptions> => islandDefaults),
     setOptions: vi.fn(async (_options: IslandOptions) => {}),
+    previewOptions: vi.fn(async (_options: IslandOptions) => {}),
     sample: vi.fn<() => Promise<MonitorSnapshot>>(),
     resize: vi.fn(async (_expanded: boolean, _lyrics: boolean, _calendar?: boolean, _monitor?: boolean) => {}),
     action: vi.fn(async (name: string) => send("island-control", name)),
@@ -42,21 +43,87 @@ const bus = vi.hoisted(() => {
   };
 });
 
-it("保存失败时保留宽度和歌词设置，重试可保存", async () => {
+it("直接应用控件变化，保存失败保留新值，重试后可以一键恢复", async () => {
   render(<IslandPreferences />);
-  const width = await screen.findByRole("slider", { name: "宽度" });
+  const width = await screen.findByRole("slider", { name: "收起宽度" });
+  expect(screen.queryByRole("button", { name: "保存" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "取消" })).toBeNull();
+  bus.setOptions.mockRejectedValueOnce(new Error("保存失败"));
   fireEvent.change(width, { target: { value: "420" } });
   fireEvent.click(screen.getByRole("switch", { name: "展开时显示译文" }));
-  bus.setOptions.mockRejectedValueOnce(new Error("保存失败"));
-  fireEvent.click(button("保存"));
   expect((await screen.findByRole("alert")).textContent).toBe("保存失败");
   expect(width.getAttribute("aria-valuetext")).toBe("420 px");
-  fireEvent.click(button("保存"));
-  await waitFor(() => expect(button("保存").hasAttribute("disabled")).toBe(true));
+  fireEvent.click(button("重试"));
+  await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
   expect(bus.setOptions.mock.calls).toEqual([
     [{ ...islandDefaults, width: 420, showTranslation: false }],
     [{ ...islandDefaults, width: 420, showTranslation: false }],
   ]);
+  fireEvent.click(button("恢复默认"));
+  await waitFor(() => expect(bus.setOptions).toHaveBeenLastCalledWith(islandDefaults));
+  expect(width.getAttribute("aria-valuetext")).toBe("330 px");
+});
+
+it("收起和展开能分别调整，也能同步并在取消同步后恢复原来的宽度和行数", async () => {
+  render(<IslandPreferences />);
+  const expanded = await screen.findByRole("slider", { name: "展开宽度" });
+  fireEvent.change(expanded, { target: { value: "516" } });
+  fireEvent.pointerUp(expanded);
+  const link = screen.getByRole("switch", { name: "展开时沿用收起宽度和行数" });
+  fireEvent.click(link);
+  expect(expanded.getAttribute("aria-valuetext")).toBe("330 px");
+  expect(expanded.hasAttribute("disabled")).toBe(true);
+  const lines = screen.getByRole("radiogroup", { name: "展开时的歌词行数" });
+  expect(lines.querySelector("[aria-checked=true]")?.textContent).toBe("1");
+  expect(lines.getAttribute("aria-disabled")).toBe("true");
+  fireEvent.click(link);
+  expect(expanded.getAttribute("aria-valuetext")).toBe("516 px");
+  expect(lines.querySelector("[aria-checked=true]")?.textContent).toBe("3");
+  await waitFor(() => expect(bus.setOptions).toHaveBeenLastCalledWith({ ...islandDefaults, expandedWidth: 516 }));
+});
+
+it("拖动合并预览，松手前暂停也会保存，切页立即提交末值", async () => {
+  const view = render(<IslandPreferences />);
+  const width = await screen.findByRole("slider", { name: "收起宽度" });
+  vi.useFakeTimers();
+  try {
+    for (let value = 401; value <= 430; value++) {
+      fireEvent.change(width, { target: { value: String(value) } });
+    }
+    await act(() => vi.advanceTimersByTimeAsync(40));
+    expect(bus.previewOptions.mock.calls).toEqual([[{ ...islandDefaults, width: 430 }]]);
+    expect(bus.setOptions).not.toHaveBeenCalled();
+    await act(() => vi.advanceTimersByTimeAsync(300));
+    expect(bus.setOptions.mock.calls).toEqual([[{ ...islandDefaults, width: 430 }]]);
+    fireEvent.change(width, { target: { value: "510" } });
+    view.unmount();
+    await act(() => vi.advanceTimersByTimeAsync(500));
+    expect(bus.setOptions).toHaveBeenCalledTimes(2);
+    expect(bus.setOptions).toHaveBeenLastCalledWith({ ...islandDefaults, width: 510 });
+    expect(bus.previewOptions).toHaveBeenCalledOnce();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("慢预览与封面、时钟等连续更改串行，返回设置时读到最后一项", async () => {
+  const pending = deferred<void>();
+  bus.previewOptions.mockReturnValueOnce(pending.promise);
+  const view = render(<IslandPreferences />);
+  const width = await screen.findByRole("slider", { name: "收起宽度" });
+  fireEvent.change(width, { target: { value: "455" } });
+  await waitFor(() => expect(bus.previewOptions).toHaveBeenCalledOnce());
+  fireEvent.click(screen.getByRole("switch", { name: "显示封面" }));
+  fireEvent.click(screen.getByRole("radio", { name: "12 小时" }));
+  view.unmount();
+  const last = { ...islandDefaults, width: 455, showCover: false, hour12: true };
+  bus.getOptions.mockResolvedValueOnce(last);
+  render(<IslandPreferences />);
+  expect(bus.getOptions).toHaveBeenCalledOnce();
+  expect(bus.setOptions).not.toHaveBeenCalled();
+  await act(async () => pending.resolve());
+  expect(bus.setOptions).toHaveBeenLastCalledWith(last);
+  expect((await screen.findByRole("slider", { name: "收起宽度" })).getAttribute("aria-valuetext")).toBe("455 px");
 });
 
 it.each(["macos", "linux"])("%s 不显示灵动岛导航与搜索，不启动 IPC", platform => {
@@ -101,6 +168,7 @@ vi.mock("@/services/island", async importOriginal => ({
   ...await importOriginal<typeof import("@/services/island")>(),
   getIslandOptions: bus.getOptions,
   setIslandOptions: bus.setOptions,
+  previewIslandOptions: bus.previewOptions,
   getIslandEnabled: bus.get,
   setIslandEnabled: bus.set,
   setIslandExpanded: bus.resize,
@@ -272,6 +340,8 @@ it("按句同步，拖动可回退，悬停显示译文和前后句，切歌丢�
   expect(bus.emitTo).not.toHaveBeenCalled();
   fireEvent.mouseEnter(screen.getByRole("main"));
   await screen.findByText("Second line");
+  const snap = bus.emitTo.mock.calls.find(call => call[1] === "island-playback")?.[2] as IslandSnapshot;
+  expect(snap.lyric).toMatchObject({ timeMs: 4000, remainingMs: 2500 });
   expect(bus.resize).toHaveBeenCalledWith(true, true);
   expect(screen.getByText("第一行")).toBeTruthy();
   expect(screen.getByText("第三行")).toBeTruthy();
@@ -283,6 +353,36 @@ it("按句同步，拖动可回退，悬停显示译文和前后句，切歌丢�
   act(() => usePlayerStore.setState({ positionMs: 0 }));
   await waitFor(() => expect(bus.resize).toHaveBeenLastCalledWith(true, false));
   expect(screen.getByText("新曲")).toBeTruthy();
+});
+
+it("溢出才滚动，两端留出阅读空间，逐句重置并遵循减弱动效", async () => {
+  const width = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(160);
+  const content = vi.spyOn(HTMLElement.prototype, "scrollWidth", "get").mockReturnValue(400);
+  try {
+    render(<DynamicIsland />);
+    await waitFor(() => expect(bus.getOptions).toHaveBeenCalled());
+    const lyric = { current: "一段比容器长的歌词", timeMs: 1200, remainingMs: 2000 };
+    const song = { title: "测试曲", artist: "歌手", status: "playing", lyric, locale: "zh-CN" };
+    act(() => bus.send("island-playback", song));
+    const first = screen.getByText(lyric.current);
+    expect(first.parentElement?.dataset.scroll).toBe("true");
+    expect(first.parentElement?.style.getPropertyValue("--mq-d")).toBe("256px");
+    expect(first.parentElement?.style.getPropertyValue("--mq-time")).toBe("1760ms");
+    act(() => bus.send("island-lyric", { ...lyric, timeMs: 3200 }));
+    expect(screen.getByText(lyric.current)).not.toBe(first);
+    act(() => bus.send("island-playback", { ...song, reduceMotion: true }));
+    expect(screen.getByText(lyric.current).parentElement?.dataset.scroll).toBe("false");
+    act(() => bus.send("island-options", { ...islandDefaults, scrollLyrics: false }));
+    act(() => bus.send("island-playback", song));
+    expect(screen.getByText(lyric.current).parentElement?.dataset.scroll).toBe("false");
+    content.mockReturnValue(140);
+    act(() => bus.send("island-options", islandDefaults));
+    act(() => bus.send("island-lyric", { current: "很短" }));
+    expect(screen.getByText("很短").parentElement?.dataset.scroll).toBe("false");
+  } finally {
+    width.mockRestore();
+    content.mockRestore();
+  }
 });
 
 it("手选歌词优先，逐曲偏移同步，暂停回到标题，关闭后退订", async () => {
@@ -326,7 +426,7 @@ it("监控默认关闭，按需选择展示、排行和常驻项，并清理已�
   expect(enable.getAttribute("aria-checked")).toBe("false");
   fireEvent.click(enable);
   fireEvent.click(enable);
-  expect(button("保存").hasAttribute("disabled")).toBe(true);
+  expect(enable.getAttribute("aria-checked")).toBe("false");
   fireEvent.click(enable);
   fireEvent.click(screen.getByRole("checkbox", { name: "进程排行" }));
   fireEvent.click(screen.getByRole("radio", { name: "Top 5" }));
@@ -336,8 +436,7 @@ it("监控默认关闭，按需选择展示、排行和常驻项，并清理已�
   expect(compact.value).toBe("network");
   fireEvent.click(screen.getByRole("checkbox", { name: "网速" }));
   expect(compact.value).toBe("off");
-  fireEvent.click(button("保存"));
-  await waitFor(() => expect(bus.setOptions).toHaveBeenCalledWith({
+  await waitFor(() => expect(bus.setOptions).toHaveBeenLastCalledWith({
     ...islandDefaults,
     monitor: { ...islandDefaults.monitor, enabled: true, network: false, top: true, interval: 10, count: 5 },
   }));
@@ -365,6 +464,10 @@ it("监控只在选中的页面采样，区分零和缺失，切换排行复用�
   expect(screen.getByText("renderer")).toBeTruthy();
   fireEvent.click(button("GPU"));
   expect(screen.getAllByText("不可用").length).toBeGreaterThan(1);
+  act(() => bus.send("island-options", { ...islandDefaults, monitor: {
+    ...islandDefaults.monitor, enabled: true, gpu: true, top: true, compact: "cpu", openFirst: true,
+  } }));
+  expect(button("GPU").getAttribute("aria-pressed")).toBe("true");
   expect(bus.sample).toHaveBeenCalledTimes(1);
   act(() => bus.send("island-options", islandDefaults));
   expect(screen.queryByRole("region", { name: "系统监控" })).toBeNull();
@@ -409,6 +512,8 @@ it("收起只显示指定的指标，歌词消息不会重启定时器，隐藏�
     expect(screen.queryByText("0%")).toBeNull();
     await act(() => vi.advanceTimersByTimeAsync(1900));
     act(() => bus.send("island-lyric", { current: "测试" }));
+    act(() => bus.send("island-options", { ...islandDefaults, monitor: { ...monitor, gpu: true, top: true, count: 5 } }));
+    expect(screen.getByText("50%")).toBeTruthy();
     await act(() => vi.advanceTimersByTimeAsync(100));
     expect(bus.sample).toHaveBeenCalledTimes(2);
     const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
