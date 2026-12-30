@@ -593,7 +593,7 @@ pub async fn cmd_source_plugin_discard(token: String) -> Result<(), String> {
 
 #[tauri::command(rename = "source_plugin_unlock")]
 pub async fn cmd_source_plugin_unlock(app: AppHandle, id: String, revision: u64, code: String) -> Result<u64, String> {
-    let renewed = if code.is_empty() {
+    let (key, renewed) = if code.is_empty() {
         let current = {
             let _lock = WRITE_LOCK.lock().map_err(|_| "插件存储忙")?;
             let store = state_at(&root(&app))?;
@@ -602,10 +602,19 @@ pub async fn cmd_source_plugin_unlock(app: AppHandle, id: String, revision: u64,
                 .find(|v| v.id() == id && v.official() && !is_revoked(&store.revoked_versions, v))
                 .ok_or("此版本不可授权")?
         };
-        let client = app.state::<AppState>().astral.clone();
-        Some(current.renew(&client).await?)
+        let dir = root(&app);
+        let (current, cached) = tauri::async_runtime::spawn_blocking(move || {
+            let cached = grant::cached(&dir, &current, &PlatformCredentialStore);
+            (current, cached)
+        }).await.map_err(|_| "读取本机授权失败")?;
+        if let Some(key) = cached {
+            (Some(key), None)
+        } else {
+            let client = app.state::<AppState>().astral.clone();
+            (None, Some(current.renew(&client).await?))
+        }
     } else {
-        None
+        (Some(compat::SessionKey::from_code(&code)?), None)
     };
     update(app, move |store, dir| {
         if store.revision != revision { return Err("插件状态已变化，请刷新".into()); }
@@ -615,7 +624,7 @@ pub async fn cmd_source_plugin_unlock(app: AppHandle, id: String, revision: u64,
         if let Some(grant) = renewed {
             slot.active.accept(dir, grant)?;
         } else {
-            slot.active.key = Some(compat::SessionKey::from_code(&code)?);
+            slot.active.key = key;
             verify(dir, &slot.active)?;
         }
         slot.enabled = true;
@@ -640,7 +649,7 @@ async fn recover_grants(
             slot.enabled && v.official() && !v.paused && v.key.is_none()
                 && !is_revoked(&store.revoked_versions, v)
                 && offers.iter().any(|row| row["id"] == v.id() && row["versionCode"] == v.code()
-                    && row["sha256"] == v.sha256 && row["seal"] == "QTENC1")
+                    && row["sha256"] == v.sha256 && row["seal"] == "QTENC1" && row["grantVersion"] == 1)
         }).map(|s| s.active).collect::<Vec<_>>();
         (store.revision, pending)
     };

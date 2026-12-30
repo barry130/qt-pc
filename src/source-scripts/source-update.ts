@@ -176,6 +176,7 @@ export interface CatalogEntry {
   size: number;
   notes?: string[];
   seal?: "QTENC1" | null;
+  grantVersion?: number | null;
   repository: string | null;
   offline?: boolean;
   permissions?: string[];
@@ -324,7 +325,7 @@ export async function previewPlugin(source: PreviewSource): Promise<PreviewResul
       { url: source.url, size: source.size, sha256: source.sha256,
         ...(source.offline && source.repository === null ? { offlinePlatform: source.platform } : {}),
         ...(!source.offline && source.repository === null && source.format === "script" && source.seal === "QTENC1"
-          ? { official: { id: source.id, versionCode: source.versionCode } } : {}) });
+          && source.grantVersion === 1 ? { official: { id: source.id, versionCode: source.versionCode } } : {}) });
   if (!file) return null;
   if ("pending" in file && file.pending === "subscription") {
     if (entry) throw new Error("目录条目必须指向插件文件");

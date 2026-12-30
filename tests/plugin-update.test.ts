@@ -37,12 +37,14 @@ describe("plugin catalogs", () => {
   });
 
   it("requests native grants only for sealed entries from the official online directory", async () => {
-    const offer = { ...entry("wyy", 2), seal: "QTENC1" as const };
+    const offer = { ...entry("wyy", 2), seal: "QTENC1" as const, grantVersion: 1 };
     const args = { url: offer.url, sha256: offer.sha256, size: offer.size };
     invoke.mockResolvedValue(installed("wyy", 2));
     await previewPlugin(offer);
     expect(invoke).toHaveBeenLastCalledWith("source_plugin_stage",
       { ...args, official: { id: offer.id, versionCode: 2 } });
+    await previewPlugin({ ...offer, grantVersion: null });
+    expect(invoke).toHaveBeenLastCalledWith("source_plugin_stage", args);
     await previewPlugin({ ...offer, repository: "https://other.example/plugins.json" });
     expect(invoke).toHaveBeenLastCalledWith("source_plugin_stage", args);
     await previewPlugin({ ...offer, url: "", offline: true });

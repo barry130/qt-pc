@@ -140,24 +140,35 @@ fn target(hash: &str) -> String {
     format!("qt-music:plugin:{hash}")
 }
 
+// Validate against the installed signed file before accepting a stored key.
+// A stale OS credential should never prevent an online repair.
+pub(super) fn cached(dir: &Path, version: &Version, vault: &dyn CredentialStore) -> Option<SessionKey> {
+    if !version.official() || version.paused {
+        return None;
+    }
+    let mut encoded = vault.read(&target(&version.sha256)).ok()??.into_bytes();
+    let mut raw = Grant([0; 32]);
+    let decoded = STANDARD.decode_slice(&encoded, &mut raw.0);
+    encoded.fill(0);
+    if decoded != Ok(32) {
+        return None;
+    }
+    let mut candidate = version.clone();
+    candidate.key = Some(SessionKey::from_bytes(&raw.0).ok()?);
+    verify(dir, &candidate).ok()?;
+    candidate.key
+}
+
 // Only called on a blocking worker while the plugin store is serialized.
 pub(super) fn restore(dir: &Path, store: &mut Store, vault: &dyn CredentialStore) {
     for slot in &mut store.plugins {
         let current = &mut slot.active;
-        if !slot.enabled || !current.official() || current.paused || current.key.is_some()
+        if !slot.enabled || current.key.is_some()
             || is_revoked(&store.revoked_versions, current)
         {
             continue;
         }
-        let Ok(Some(encoded)) = vault.read(&target(&current.sha256)) else { continue };
-        let mut bytes = [0; 32];
-        if STANDARD.decode_slice(encoded, &mut bytes) == Ok(32) {
-            current.key = SessionKey::from_bytes(&bytes).ok();
-            if verify(dir, current).is_err() {
-                current.key = None;
-            }
-        }
-        bytes.fill(0);
+        current.key = cached(dir, current, vault);
     }
 }
 
