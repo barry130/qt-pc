@@ -522,6 +522,7 @@ export interface RegistrySource {
    * 错误地隐藏入口比多显示一个空区块伤害大。
    */
   features?: {
+    search?: boolean;
     charts?: boolean;
     playlists?: boolean;
     artist?: boolean;

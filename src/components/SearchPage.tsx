@@ -9,6 +9,7 @@ import {
   useSourceSupports,
 } from "@/stores/sourceRegistry";
 import * as sourceApi from "@/source-scripts";
+import { useSourceUpdateStore } from "@/stores/source-update";
 import { useSearchAnchor, useSearchResults } from "@/hooks/useSearchResults";
 import { AddAllToQueueButton } from "./player/AddAllToQueueButton";
 import type { PageResult } from "@/lib/paged-all";
@@ -24,7 +25,7 @@ import {
   removeSearchHistoryItem,
 } from "@/lib/search-history";
 import { readAggregateSources } from "@/lib/aggregate-sources";
-import { prioritizeExactSongs, searchSongKey } from "@/lib/song-key";
+import { rankSongResults, searchSongKey, songSearchKeyword } from "@/lib/song-key";
 import { filterTracks } from "@/lib/track-selection";
 import { formatPlayCount } from "@/lib/format";
 import { CoverCard, CoverGrid } from "./discovery/CoverCard";
@@ -131,6 +132,7 @@ function OnlineSearchPage(): React.JSX.Element {
   const [keyword, setKeyword] = useState(urlParams.q ?? "");
   const [history, setHistory] = useState<string[]>([]);
   const [hotWords, setHotWords] = useState<string[]>([]);
+  const [aggregateSources, setAggregateSources] = useState<string[] | null>();
   const [suggestOpen, setSuggestOpen] = useState(false);
   const [suggestedWord, setSuggestedWord] = useState<string | null>(null);
   const suggestionsId = useId();
@@ -142,6 +144,7 @@ function OnlineSearchPage(): React.JSX.Element {
   // 本地 state 会被初始化成默认值 —— 从「歌单」进详情再返回就变回歌曲列表。
   const q = urlParams.q?.trim() ?? "";
   const tab = parseSearchType(urlParams.type);
+  const songQuery = songSearchKeyword(q);
   useEffect(() => {
     setKeyword(q);
     setSuggestOpen(false);
@@ -153,37 +156,42 @@ function OnlineSearchPage(): React.JSX.Element {
    * 返回位，「满页 = 可能还有下一页」是唯一的收尾依据。传超限值会在第 1 页就被
    * 判成到底 —— 酷狗恒给 30、QQ 要 100 直接返回 0 条（见 AlbumPage 同名注释）。
    *
-   * 聚合模式一次请求打四源、只能有一个 size，取**所有在线源的最小值**：只要一个
+   * 聚合模式只能传一个 size，取**用户选中且启用的源的最小值**：只要一个
    * 源的上限低于它，那个源就会恒定返回不满页，所以整轮的「还有下一页」按「任一
    * 源满页」判（见 fetchPage），而不是看合并后的总条数。
    */
-  const sourcePageMax = useSearchPageMax(activeSourceId);
+  const pageSize = useSearchPageMax(activeSourceId);
   const registrySources = useSourceRegistryStore((s) => s.sources);
   const registryGeneration = useSourceRegistryStore((s) => s.generation);
-  const aggPageSize = useMemo(() => {
-    const maxes = registrySources
-      .map((s) => s.searchPageMax)
-      .filter((n): n is number => typeof n === "number" && n > 0);
-    return maxes.length > 0 ? Math.min(...maxes) : sourcePageMax;
-  }, [registrySources, sourcePageMax]);
-  const pageSize = tab === "song" && aggregateMode ? aggPageSize : sourcePageMax;
+  const routes = useSourceUpdateStore((s) => s.local?.routes);
+  const searchable = useMemo(() => registrySources.filter((source) =>
+    source.id !== "local" && source.features?.search !== false && !routes?.[source.id]?.hideAggregate
+  ), [registrySources, routes]);
+  const aggregatePool = (allowed: string[] | null) =>
+    allowed === null ? searchable : searchable.filter((source) => allowed.includes(source.id));
 
   /**
    * 重置键：换词 / 换页签 / 切聚合开关 / 换音源 / 换每页条数（注册表异步到位）
    * 都回第一页重拉。**activeSourceId 也进键**：聚合模式下它其实不影响取数，但
    * 换源即重搜的语义要和单源一致，不能只在单源路径生效。
    */
-  const resetKey = `${q}|${tab}|${aggregateMode ? "agg" : "one"}|${activeSourceId}|${pageSize}|${registryGeneration}`;
+  const modeKey = aggregateMode ? "agg:" + searchable.map((source) => source.id).join(",") : "one";
+  const resetKey = `${q}|${tab}|${modeKey}|${activeSourceId}|${pageSize}|${registryGeneration}`;
 
   const fetchPage = async (page: number): Promise<PageResult<SearchHit>> => {
     if (!q) return { list: [], hasMore: false };
     let hits: SearchHit[];
     let full: boolean;
     if (tab === "song" && aggregateMode) {
-      // 聚合音源由设置决定（设置 → 插件中心 → 聚合搜索音源；null = 全部）
-      const aggSources = (await readAggregateSources()) ?? undefined;
-      const page1 = await sourceApi.searchMergedPage(q, page, pageSize, {
-        sources: aggSources,
+      // 空列表表示在音源平台管理中明确全关。插件协议把空数组当作全选，必须先短路。
+      const allowed = await readAggregateSources();
+      if (allowed?.length === 0) return { list: [], hasMore: false };
+      const limits = aggregatePool(allowed)
+        .map((s) => s.searchPageMax)
+        .filter((n): n is number => typeof n === "number" && n > 0);
+      const size = limits.length > 0 ? Math.min(...limits) : pageSize;
+      const page1 = await sourceApi.searchMergedPage(songQuery, page, size, {
+        sources: allowed ?? undefined,
         preferSource: activeSourceId,
       });
       hits = asArray(page1.tracks).map((track) => ({ kind: "song" as const, track }));
@@ -191,7 +199,7 @@ function OnlineSearchPage(): React.JSX.Element {
       // 后的条数必然少于各源之和，拿它比 pageSize 会在第 1 页就误判到底。
       full = page1.full;
     } else if (tab === "song") {
-      const list = asArray(await sourceApi.searchMusic(q, activeSourceId, page, pageSize));
+      const list = asArray(await sourceApi.searchMusic(songQuery, activeSourceId, page, pageSize));
       hits = list.map((track) => ({ kind: "song" as const, track }));
       full = list.length >= pageSize;
     } else if (tab === "playlist") {
@@ -251,7 +259,11 @@ function OnlineSearchPage(): React.JSX.Element {
   useEffect(() => {
     let cancelled = false;
     void readAggregateSources()
-      .then((sources) => sourceApi.getAllHotWords(sources ?? undefined))
+      .then((sources) => {
+        if (cancelled) return [];
+        setAggregateSources(sources);
+        return sources?.length === 0 ? [] : sourceApi.getAllHotWords(sources ?? undefined);
+      })
       .then((words) => {
         if (!cancelled) setHotWords(Array.isArray(words) ? words : []);
       })
@@ -374,7 +386,7 @@ function OnlineSearchPage(): React.JSX.Element {
 
   // 四个页签共用一份分页列表（resetKey 里带页签 ⇒ 列表里只有一种 kind），
   // 渲染前按 kind 摊平成各自的模型；只有当前页签那一路非空。
-  const { songs, playlists, artists, albums } = useMemo(() => {
+  const { songs, matched, playlists, artists, albums } = useMemo(() => {
     const songs: Track[] = [];
     const playlists: Playlist[] = [];
     const artists: Artist[] = [];
@@ -387,11 +399,21 @@ function OnlineSearchPage(): React.JSX.Element {
         case "album": albums.push(hit.album); break;
       }
     }
-    return { songs: aggregateMode ? prioritizeExactSongs(songs, q) : songs, playlists, artists, albums };
-  }, [items, aggregateMode, q]);
+    return { ...rankSongResults(songs, songQuery), playlists, artists, albums };
+  }, [items, songQuery]);
   const filtered = results.filter.trim() !== "";
   const matches = useMemo(() => filterTracks(songs, results.filter), [songs, results.filter]);
   useSearchAnchor(viewport, results, matches);
+
+  const aggregateDisabled = tab === "song" && aggregateMode && aggregateSources?.length === 0;
+  const offerAggregate = tab === "song" && searched && !aggregateMode && finished && !error &&
+    !matched && !filtered && keyword.trim() === q && aggregateSources !== undefined &&
+    aggregatePool(aggregateSources).some((source) => source.id !== activeSourceId);
+  const tryAggregate = offerAggregate && (
+    <Button variant="outline" size="sm" icon={<Search className="h-3.5 w-3.5" />} onClick={() => setAggregateMode(true)}>
+      {tr("tools.search.tryAggregate")}
+    </Button>
+  );
 
   return (
     <div className="@container/search flex h-full min-w-0 flex-col">
@@ -549,11 +571,29 @@ function OnlineSearchPage(): React.JSX.Element {
           // 空状态给出口（UX 审查：No Results 不能是死胡同）
           <div className="flex flex-col items-center gap-2 py-14 text-center">
             <SearchX className="h-8 w-8 text-muted-foreground/50" aria-hidden />
-            <p className="text-sm text-muted-foreground">没有找到相关内容</p>
-            <p className="text-xs text-muted-foreground/70">
-              换个关键词试试，或用标题栏切换音源再搜
-            </p>
-            {install}
+            {aggregateDisabled ? (
+              <>
+                <p className="text-sm text-muted-foreground">{tr("tools.search.aggregateDisabled")}</p>
+                <Button variant="outline" size="sm" onClick={() => setAggregateMode(false)}>
+                  {tr("tools.search.useCurrent")}
+                </Button>
+              </>
+            ) : (
+              <>
+                <p className="text-sm text-muted-foreground">没有找到相关内容</p>
+                <p className="text-xs text-muted-foreground/70">
+                  换个关键词试试，或用标题栏切换音源再搜
+                </p>
+              </>
+            )}
+            {tryAggregate}
+            {!aggregateDisabled && install}
+          </div>
+        )}
+        {offerAggregate && !empty && (
+          <div className="flex flex-wrap items-center gap-3 px-6 pt-3 text-xs text-muted-foreground">
+            {tr("tools.search.alternate")}
+            {tryAggregate}
           </div>
         )}
         {!error && searching && empty && <div className="px-2 pb-6 pt-2"><TrackRowsSkeleton rows={6} /></div>}

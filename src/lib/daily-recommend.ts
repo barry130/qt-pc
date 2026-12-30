@@ -1274,6 +1274,7 @@ export async function buildCandidatePool(
   for (let start = 0; start < singers.length; start += SEARCH_CONCURRENCY) {
     const chunk = singers.slice(start, start + SEARCH_CONCURRENCY);
     try {
+      if (aggSources?.length === 0) continue;
       const result = await searchManyBatches(chunk, 1, CROSS_SOURCE_PER_SINGER, {
         concurrency: SEARCH_CONCURRENCY,
         sources: aggSources,

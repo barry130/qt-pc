@@ -2,8 +2,7 @@ use std::collections::HashMap;
 use std::time::Instant;
 use windows::Win32::Foundation::FILETIME;
 use windows::Win32::NetworkManagement::IpHelper::{
-    FreeMibTable, GetIfTable2Ex, IF_TYPE_SOFTWARE_LOOPBACK, IF_TYPE_TUNNEL, MIB_IF_TABLE2,
-    MibIfTableRaw,
+    FreeMibTable, GetIfTable2, IF_TYPE_SOFTWARE_LOOPBACK, IF_TYPE_TUNNEL, MIB_IF_ROW2, MIB_IF_TABLE2,
 };
 use windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
@@ -45,38 +44,62 @@ pub(super) fn memory() -> Option<super::Memory> {
     })
 }
 
+// Use the standard NDIS view, like the per-adapter Windows IP statistics.
+// Raw miniport counters can stay at zero behind a filter or virtual switch.
+#[derive(Clone, Copy)]
+struct Traffic {
+    hardware: bool,
+    rx: u64,
+    tx: u64,
+}
+
 pub(super) struct Network {
     at: Instant,
-    interfaces: HashMap<u64, (u64, u64)>,
+    interfaces: HashMap<u64, Traffic>,
 }
 
 impl Network {
     pub fn read() -> Option<Self> {
         let mut table: *mut MIB_IF_TABLE2 = std::ptr::null_mut();
-        // Raw statistics avoid triggering a synchronous device refresh for every interface.
-        unsafe { GetIfTable2Ex(MibIfTableRaw, &mut table) }.ok().ok()?;
+        unsafe { GetIfTable2(&mut table) }.ok().ok()?;
         if table.is_null() {
             return None;
         }
         // MIB_IF_TABLE2 ends with a variable-length array owned by the OS.
         let rows = unsafe {
             std::slice::from_raw_parts(
-                std::ptr::addr_of!((*table).Table).cast::<windows::Win32::NetworkManagement::IpHelper::MIB_IF_ROW2>(),
+                std::ptr::addr_of!((*table).Table).cast::<MIB_IF_ROW2>(),
                 (*table).NumEntries as usize,
             )
         };
-        let active = rows.iter().filter(|row| {
-            row.OperStatus == IfOperStatusUp && !matches!(row.Type, IF_TYPE_SOFTWARE_LOOPBACK | IF_TYPE_TUNNEL)
-        });
-        // HardwareInterface bit. Prefer physical NICs so VPNs and virtual switches
-        // do not count the same traffic twice. VMs may have only virtual NICs.
-        let physical = active.clone().any(|row| row.InterfaceAndOperStatusFlags._bitfield & 1 != 0);
-        let interfaces = active
-            .filter(|row| !physical || row.InterfaceAndOperStatusFlags._bitfield & 1 != 0)
-            .map(|row| (unsafe { row.InterfaceLuid.Value }, (row.InOctets, row.OutOctets)))
-            .collect();
+        let network = Self::from_rows(rows, Instant::now());
         unsafe { FreeMibTable(table.cast()) };
-        Some(Self { at: Instant::now(), interfaces })
+        Some(network)
+    }
+
+    fn from_rows(rows: &[MIB_IF_ROW2], at: Instant) -> Self {
+        // MIB_IF_ROW2::InterfaceAndOperStatusFlags. Filters duplicate another
+        // adapter's counters and endpoints are not network interfaces.
+        const HARDWARE: u8 = 1;
+        const FILTER: u8 = 1 << 1;
+        const ENDPOINT: u8 = 1 << 7;
+        let mut interfaces = HashMap::new();
+        for row in rows {
+            let flags = row.InterfaceAndOperStatusFlags._bitfield;
+            if row.OperStatus != IfOperStatusUp
+                || row.Type == IF_TYPE_SOFTWARE_LOOPBACK
+                || flags & (FILTER | ENDPOINT) != 0
+            {
+                continue;
+            }
+            let id = unsafe { row.InterfaceLuid.Value };
+            interfaces.insert(id, Traffic {
+                hardware: flags & HARDWARE != 0 && row.Type != IF_TYPE_TUNNEL,
+                rx: row.InOctets,
+                tx: row.OutOctets,
+            });
+        }
+        Self { at, interfaces }
     }
 
     pub fn rate(&self, before: &Self) -> Option<super::Rate> {
@@ -84,15 +107,37 @@ impl Network {
         if seconds <= 0.0 {
             return None;
         }
-        let mut down = 0.0;
-        let mut up = 0.0;
-        for (id, (rx, tx)) in &self.interfaces {
-            if let Some((prev_rx, prev_tx)) = before.interfaces.get(id) {
-                down += rx.saturating_sub(*prev_rx) as f64;
-                up += tx.saturating_sub(*prev_tx) as f64;
+        let mut hardware = (0_u64, 0_u64);
+        let mut virtual_peak = (0_u64, 0_u64);
+        let mut comparable = false;
+        for (id, now) in &self.interfaces {
+            let Some(prev) = before.interfaces.get(id) else { continue };
+            let (Some(rx), Some(tx)) = (now.rx.checked_sub(prev.rx), now.tx.checked_sub(prev.tx)) else {
+                continue;
+            };
+            comparable = true;
+            if now.hardware {
+                hardware.0 = hardware.0.saturating_add(rx);
+                hardware.1 = hardware.1.saturating_add(tx);
+            } else {
+                // The same packets may traverse several virtual interfaces.
+                virtual_peak.0 = virtual_peak.0.max(rx);
+                virtual_peak.1 = virtual_peak.1.max(tx);
             }
         }
-        Some(super::Rate { down: down / seconds, up: up / seconds })
+        // A newly connected adapter needs a baseline. A measured idle link is zero.
+        if !comparable {
+            return None;
+        }
+        // A driver may account for only one direction on the physical adapter.
+        let rate = |bytes: u64, fallback: u64| {
+            let delta = if bytes > 0 { bytes } else { fallback };
+            delta as f64 / seconds
+        };
+        Some(super::Rate {
+            down: rate(hardware.0, virtual_peak.0),
+            up: rate(hardware.1, virtual_peak.1),
+        })
     }
 }
 
@@ -109,18 +154,60 @@ mod tests {
         assert_eq!(before.usage(after), None);
     }
 
+    fn adapter(id: u64, hardware: bool, rx: u64, tx: u64) -> MIB_IF_ROW2 {
+        let mut row = MIB_IF_ROW2 {
+            OperStatus: IfOperStatusUp,
+            InOctets: rx,
+            OutOctets: tx,
+            ..Default::default()
+        };
+        row.InterfaceLuid.Value = id;
+        row.InterfaceAndOperStatusFlags._bitfield = u8::from(hardware);
+        row
+    }
+
+    fn rates(before: &[MIB_IF_ROW2], after: &[MIB_IF_ROW2]) -> Option<(f64, f64)> {
+        let at = Instant::now();
+        let baseline = Network::from_rows(before, at);
+        let next = Network::from_rows(after, at + std::time::Duration::from_secs(2));
+        next.rate(&baseline).map(|rate| (rate.down, rate.up))
+    }
+
     #[test]
     fn network_handles_reconnects_new_adapters_and_counter_resets() {
-        let at = Instant::now();
-        let before = Network {
-            at,
-            interfaces: HashMap::from([(1, (100, 50)), (2, (500, 700)), (4, (999, 999))]),
-        };
-        let after = Network {
-            at: at + std::time::Duration::from_secs(2),
-            interfaces: HashMap::from([(1, (300, 90)), (2, (5, 2)), (3, (500_000, 1_000))]),
-        };
-        let rate = after.rate(&before).unwrap();
-        assert_eq!((rate.down, rate.up), (100.0, 20.0));
+        let before = [adapter(1, true, 100, 50), adapter(2, true, 500, 700), adapter(4, true, 999, 999)];
+        let after = [adapter(1, true, 300, 90), adapter(2, true, 5, 2), adapter(3, true, 500_000, 1_000)];
+        assert_eq!(rates(&before, &after), Some((100.0, 20.0)));
+        assert_eq!(rates(&before, &before), Some((0.0, 0.0)));
+        assert_eq!(rates(&[], &after), None);
+        assert_eq!(rates(&before, &[]), None);
+        assert_eq!(rates(&before, &after[1..]), None);
+    }
+
+    #[test]
+    fn network_uses_virtual_traffic_when_hardware_is_idle_without_double_counting() {
+        let before = [adapter(1, true, 500, 0), adapter(2, false, 40, 10), adapter(3, false, 0, 0)];
+        let mut after = [adapter(1, true, 500, 0), adapter(2, false, 240, 50), adapter(3, false, 150, 30)];
+        assert_eq!(rates(&before, &after), Some((100.0, 20.0)));
+        after[0].InOctets += 220;
+        assert_eq!(rates(&before, &after), Some((110.0, 20.0)));
+        after[0].OutOctets += 60;
+        assert_eq!(rates(&before, &after), Some((110.0, 30.0)));
+    }
+
+    #[test]
+    fn network_only_counts_connected_adapters_once() {
+        let mut rows = [adapter(1, true, 10, 5), adapter(2, true, 100, 30),
+            adapter(3, false, 0, 0), adapter(4, false, 0, 0), adapter(5, true, 0, 0)];
+        rows[2].Type = IF_TYPE_SOFTWARE_LOOPBACK;
+        rows[3].InterfaceAndOperStatusFlags._bitfield = 1 << 1;
+        rows[4].OperStatus = windows::Win32::NetworkManagement::Ndis::IfOperStatusDown;
+        let mut after = rows;
+        for row in &mut after {
+            row.InOctets += 1024;
+            row.OutOctets += 512;
+        }
+        assert_eq!(rates(&rows, &after), Some((1024.0, 512.0)));
+        assert_eq!(rates(&rows[2..], &after[2..]), None);
     }
 }

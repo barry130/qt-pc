@@ -51,12 +51,16 @@ function bytes(value: number) {
   return formatBytes(value) || "0 B";
 }
 
+function perSecond(value: number): string {
+  return value > 0 && value < 1 ? "<1 B/s" : bytes(value) + "/s";
+}
+
 function NetworkRates({ rate }: { rate: NonNullable<MonitorSnapshot["network"]> }) {
   const tr = useT();
   return (
     <span className="island-rates">
-      <span title={tr("island.monitorDownload")}><ArrowDown size={13} aria-label={tr("island.monitorDownload")} />{bytes(rate.down)}/s</span>
-      <span title={tr("island.monitorUpload")}><ArrowUp size={13} aria-label={tr("island.monitorUpload")} />{bytes(rate.up)}/s</span>
+      <span title={tr("island.monitorDownload")}><ArrowDown size={13} aria-label={tr("island.monitorDownload")} />{perSecond(rate.down)}</span>
+      <span title={tr("island.monitorUpload")}><ArrowUp size={13} aria-label={tr("island.monitorUpload")} />{perSecond(rate.up)}</span>
     </span>
   );
 }

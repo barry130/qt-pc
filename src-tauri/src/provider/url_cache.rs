@@ -135,15 +135,11 @@ impl PlayUrlCache {
     /// 命中返回整条结果（含 referer / 实测体积 / 实测档位）；缓存条目自身的
     /// 时间戳原样返回，不得刷新为当前时间。
     ///
-    /// 用 `saturating_sub` 而不是裸减法：`now_ms` 来自 `SystemTime`（不是单调钟），
-    /// 系统时间被 NTP 或用户往回调时 `now < fetched_at`，裸减法在 debug 构建里
-    /// 会 panic（panic 会毒化 Mutex，之后整个缓存静默失效）、release 构建里会回绕成
-    /// 巨大值把条目误判过期。饱和后语义是"未来的时间戳 = 新鲜"，与 sweep 里的
-    /// 过期判定（`now.saturating_sub(..) <= ttl`）完全一致，正常时间走向下逐字不变。
+    /// 系统时钟回拨时，签名链接的真实年龄无法判断，按过期处理。
     pub fn get(&self, key: &str) -> Option<ResolvedPlayUrl> {
         let mut inner = self.inner.lock().ok()?;
         match inner.map.get(key) {
-            Some(c) if Self::now_ms().saturating_sub(c.fetched_at) <= self.ttl_ms => {
+            Some(c) if self.is_fresh(c, Self::now_ms()) => {
                 Some(ResolvedPlayUrl {
                     url: c.url.clone(),
                     referer: c.referer.clone(),
@@ -196,13 +192,15 @@ impl PlayUrlCache {
         true
     }
 
+    fn is_fresh(&self, entry: &CachedUrl, now: u64) -> bool {
+        entry.fetched_at > 0
+            && now.checked_sub(entry.fetched_at).is_some_and(|age| age <= self.ttl_ms)
+    }
+
     /// 全量清扫：先删过期项；仍超容量再按"最旧"（fetched_at，同刻用 seq 兜底）
     /// 淘汰到上限。只在 `set` 的批量触发点调用，理由见 `SWEEP_EVERY_INSERTS`。
     fn sweep(&self, inner: &mut CacheInner, now: u64) {
-        let ttl = self.ttl_ms;
-        inner
-            .map
-            .retain(|_, c| now.saturating_sub(c.fetched_at) <= ttl);
+        inner.map.retain(|_, c| self.is_fresh(c, now));
         if inner.map.len() <= self.max_entries {
             return;
         }
@@ -373,6 +371,28 @@ mod tests {
         cache.set("k".into(), hit("https://example.com/a.mp3", ""));
         let got = cache.get("k").expect("should hit");
         assert!(got.referer.is_empty(), "未声明的源读出来必须是空串");
+    }
+
+    #[test]
+    fn rollback_evicts_future_urls_on_read_and_sweep() {
+        let cache = PlayUrlCache::new();
+        for key in ["read", "sweep", "boundary"] {
+            cache.set(key.into(), hit("https://example.com/a.mp3", ""));
+        }
+        {
+            let mut inner = cache.inner.lock().unwrap();
+            inner.map.get_mut("read").unwrap().fetched_at = u64::MAX;
+            inner.map.get_mut("sweep").unwrap().fetched_at = u64::MAX;
+            inner.map.get_mut("boundary").unwrap().fetched_at = 10;
+        }
+        assert!(cache.get("read").is_none());
+        let mut inner = cache.inner.lock().unwrap();
+        assert!(!inner.map.contains_key("read"));
+        cache.sweep(&mut inner, 10 + cache.ttl_ms);
+        assert!(!inner.map.contains_key("sweep"));
+        assert!(inner.map.contains_key("boundary"));
+        cache.sweep(&mut inner, 11 + cache.ttl_ms);
+        assert!(inner.map.is_empty());
     }
 
     /// 过期项要真的从表里被清掉（不只是 get 时惰性删），否则挂机久了表只涨不落

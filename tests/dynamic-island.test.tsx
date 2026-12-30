@@ -459,6 +459,7 @@ it("监控只在选中的页面采样，区分零和缺失，切换排行复用�
   expect(bus.resize).toHaveBeenCalledWith(true, false, false, true);
   expect(screen.getByText("0%")).toBeTruthy();
   expect(screen.getByText("50%")).toBeTruthy();
+  expect(screen.getByText("1.0 KB/s")).toBeTruthy();
   expect(screen.getByText("0 B/s")).toBeTruthy();
   fireEvent.click(button("内存"));
   expect(screen.getByText("renderer")).toBeTruthy();
@@ -472,6 +473,26 @@ it("监控只在选中的页面采样，区分零和缺失，切换排行复用�
   act(() => bus.send("island-options", islandDefaults));
   expect(screen.queryByRole("region", { name: "系统监控" })).toBeNull();
   expect(screen.queryByRole("button", { name: "系统监控" })).toBeNull();
+});
+
+it("网速基线缺失时显示不可用，收起后按下一次采样刷新微小与正常流量", async () => {
+  const monitor: MonitorOptions = { ...islandDefaults.monitor, enabled: true, compact: "network", interval: 2 };
+  bus.sample.mockResolvedValueOnce({ ...sample, network: null })
+    .mockResolvedValueOnce({ ...sample, network: { down: 0.2, up: 1572864 } });
+  render(<DynamicIsland />);
+  await waitFor(() => expect(bus.getOptions).toHaveBeenCalled());
+  vi.useFakeTimers();
+  try {
+    act(() => bus.send("island-options", { ...islandDefaults, monitor }));
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(screen.getByText("不可用")).toBeTruthy();
+    expect(screen.queryByText("0 B/s")).toBeNull();
+    await act(() => vi.advanceTimersByTimeAsync(2000));
+    expect(screen.getByText("<1 B/s")).toBeTruthy();
+    expect(screen.getByText("1.5 MB/s")).toBeTruthy();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("慢采样不并发，切到日历后不会采纳晚到的结果或继续刷新", async () => {

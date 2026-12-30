@@ -22,13 +22,15 @@ function supportsInAppUpdate(): boolean {
 export function UpdateDialog(): React.JSX.Element | null {
   const info = useUpdateStore((s) => s.info);
   const dismissed = useUpdateStore((s) => s.dismissed);
+  if (!info || (dismissed && !isForce(info))) return null;
+  return <UpdateContent key={info.versionCode} info={info} />;
+}
+
+function UpdateContent({ info }: { info: AppUpdateInfo }): React.JSX.Element {
   const dismiss = useUpdateStore((s) => s.dismiss);
   const [phase, setPhase] = useState<"idle" | "downloading" | "done">("idle");
   const [percent, setPercent] = useState(0);
   const [error, setError] = useState<string | null>(null);
-
-  // 强制更新不允许关闭
-  const show = info != null && (!dismissed || isForce(info));
 
   useEffect(() => {
     if (phase !== "downloading") return;
@@ -46,10 +48,10 @@ export function UpdateDialog(): React.JSX.Element | null {
     };
   }, [phase]);
 
-  if (!show || info == null) return null;
-
   const close = (): void => {
-    if (!isForce(info)) dismiss();
+    if (phase !== "downloading" && !isForce(info)) {
+      dismiss(phase === "done" ? "installed" : "later");
+    }
   };
 
   // 浏览器下载的落点：优先后端下发的官方下载页 browserUrl，没有才退回 downloadUrl
@@ -94,7 +96,12 @@ export function UpdateDialog(): React.JSX.Element | null {
     phase === "idle" ? (
       <>
         {!isForce(info) && (
-          <button type="button" onClick={close} className={buttonClass({ variant: "outline" })}>
+          <button
+            type="button"
+            onClick={close}
+            title="7 天内暂停普通更新提醒，仍可在设置中检查更新"
+            className={buttonClass({ variant: "outline" })}
+          >
             暂不更新
           </button>
         )}

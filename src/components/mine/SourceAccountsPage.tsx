@@ -185,6 +185,7 @@ export function SourceAccountsPage(): React.JSX.Element {
   const [aggregateLoaded, setAggregateLoaded] = useState(false);
   /** 写入串行队列：连点开关时按钮立刻响应，但落库顺序不会乱 */
   const aggregateQueue = useRef<Promise<void>>(Promise.resolve());
+  const aggregateRevision = useRef(0);
 
   /** 卡片清单（2026-10-25 用户需求「全平台写入音源账号」）：注册表全部源按
    *  **策略顺序**渲染（policyOrder：拖拽/排序保存的就是这份 order，落库后
@@ -771,7 +772,7 @@ export function SourceAccountsPage(): React.JSX.Element {
     }
   };
 
-  // ── 聚合搜索白名单：null/空 = 全部音源；显式数组 = 只查这几个 ──
+  // ── 聚合搜索白名单：null = 全选，[] = 明确全关 ──
   useEffect(() => {
     void (async () => {
       setAggregate(await readAggregateSources());
@@ -788,17 +789,17 @@ export function SourceAccountsPage(): React.JSX.Element {
     const next = aggregateEnabled.includes(id)
       ? aggregateEnabled.filter((item) => item !== id)
       : aggregateIds.filter((item) => aggregateEnabled.includes(item) || item === id);
-    if (next.length === 0) {
-      // 一个都不选 = 聚合搜索永远空结果，直接拦在 UI 上
-      toast("聚合搜索至少要留一个音源");
-      return;
-    }
-    const allSelected = next.length === aggregateIds.length;
-    // 先乐观更新：连点两个开关不该丢第二个点击（落库串行，写失败再提示）
-    setAggregate(allSelected ? null : next);
+    // 连点时按顺序落库。只有最后一次操作失败才回滚到最近成功的值。
+    const selection = next.length === aggregateIds.length ? null : next;
+    const revision = ++aggregateRevision.current;
+    setAggregate(selection);
     aggregateQueue.current = aggregateQueue.current
-      .then(() => saveAggregateSources(allSelected ? [] : next))
-      .catch((e) => {
+      .then(() => saveAggregateSources(selection))
+      .catch(async (e) => {
+        if (revision !== aggregateRevision.current) return;
+        const saved = await readAggregateSources();
+        if (revision !== aggregateRevision.current) return;
+        setAggregate(saved);
         toastError(`保存失败：${stripErrorUrls(String(e))}`);
       });
   };

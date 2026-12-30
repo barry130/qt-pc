@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Track } from "@/types";
-import { normText, songKey, prioritizeExactSongs, searchSongKey } from "@/lib/song-key";
+import { normText, songKey, searchSongKey, songSearchKeyword, rankSongResults } from "@/lib/song-key";
 
 /**
  * 跨源判重键（`songKey`）与归一化口径。
@@ -31,10 +31,48 @@ it("聚合搜索区分版本，歌手名放在前后都优先完整匹配", () =
   const backing = track("backing", "晴天（伴奏）", "周杰伦");
   const items = [track("other", "晴天", "其他歌手"), backing, live, studio];
   expect(new Set(items.map(searchSongKey)).size).toBe(4);
-  expect(prioritizeExactSongs(items, "周杰伦 晴天")[0]).toBe(studio);
-  expect(prioritizeExactSongs(items, "晴天 周杰伦")[0]).toBe(studio);
-  expect(prioritizeExactSongs(items, "晴天 live 周杰伦")[0]).toBe(live);
-  expect(prioritizeExactSongs(items, "周杰伦 晴天伴奏")[0]).toBe(backing);
+  expect(rankSongResults(items, "周杰伦 晴天").songs[0]).toBe(studio);
+  expect(rankSongResults(items, "晴天 周杰伦").songs[0]).toBe(studio);
+  expect(rankSongResults(items, "晴天 live 周杰伦").songs[0]).toBe(live);
+  expect(rankSongResults(items, "周杰伦 晴天伴奏").songs[0]).toBe(backing);
+});
+
+it("仅剥离包住完整歌名的书名号", () => {
+  expect(songSearchKeyword(" 《 我祝你 》 ")).toBe("我祝你");
+  expect(songSearchKeyword("《A》《B》")).toBe("《A》《B》");
+  expect(songSearchKeyword("《》")).toBe("《》");
+  expect(songSearchKeyword("周杰伦 《晴天》")).toBe("周杰伦 《晴天》");
+});
+
+it("独立版本字段与标题版本同义，只有相似歌名或其他版本时可补搜", () => {
+  const remix = track("1", "晴天", "周杰伦", { version: "Remix" });
+  const backing = track("2", "晴天", "周杰伦", { version: "Karaoke" });
+  const studio = track("3", "晴天", "周杰伦");
+  const songs = [remix, backing, studio];
+  expect(searchSongKey(backing)).toBe(searchSongKey(track("4", "晴天（伴奏版）", "周杰伦")));
+  expect(rankSongResults(songs, "晴天 伴奏").songs[0]).toBe(backing);
+  expect(rankSongResults(songs, "周杰伦").matched).toBe(true);
+  expect(rankSongResults(songs, "晴天 Live").matched).toBe(false);
+  expect(rankSongResults([remix], "晴天").matched).toBe(false);
+  expect(rankSongResults(songs, "晴天").songs).toEqual([studio, remix, backing]);
+  expect(rankSongResults(songs, "晴").matched).toBe(false);
+});
+
+it("同一版本的不同写法合并，组合版本、原名括号和未知版号彼此分开", () => {
+  const song = (title: string, version = "") => track("1", title, "周杰伦", { version });
+  expect(searchSongKey(song("晴天 (Live)", "Acoustic"))).toBe(searchSongKey(song("晴天（不插电）", "演唱会版")));
+  expect(searchSongKey(song("晴天 Live"))).toBe(searchSongKey(song("晴天", "Concert")));
+  expect(searchSongKey(song("晴天 (Live)"))).not.toBe(searchSongKey(song("晴天", "Live Acoustic")));
+  expect(searchSongKey(song("晴天（序）"))).not.toBe(searchSongKey(song("晴天")));
+  expect(searchSongKey(song("晴天", "2020限定"))).not.toBe(searchSongKey(song("晴天")));
+  for (const title of ["Alive", "I Live Alone", "Live Forever"]) {
+    expect(rankSongResults([song(title)], title).matched).toBe(true);
+  }
+  const versions = ["Demo", "DJ", "重制版", "翻唱版", "Karaoke", "Live", "Live Acoustic", "片段", ""];
+  const tracks = versions.map((version) => song("晴天", version));
+  expect(new Set(tracks.map(searchSongKey)).size).toBe(versions.length);
+  expect(rankSongResults(tracks, "晴天 Remastered").songs[0].version).toBe("重制版");
+  expect(rankSongResults(tracks, "晴天 Live 不插电").songs[0].version).toBe("Live Acoustic");
 });
 
 // ---------- normText ----------

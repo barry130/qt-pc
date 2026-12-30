@@ -18,6 +18,7 @@ const state = vi.hoisted(() => ({
   >(),
   /** 并发测试用的闸门：置上后 authCheckUser 挂起直到放行 */
   gate: null as Promise<void> | null,
+  notifyPluginChange: null as (() => void) | null,
 }));
 
 vi.mock("@/services/ipc", () => ({
@@ -55,7 +56,10 @@ vi.mock("@/source-engine/client", () => ({
 }));
 
 vi.mock("@tauri-apps/api/event", () => ({
-  listen: async () => () => undefined,
+  listen: async (event: string, handler: () => void) => {
+    if (event === "source-plugins-changed") state.notifyPluginChange = handler;
+    return () => undefined;
+  },
 }));
 
 import {
@@ -68,6 +72,7 @@ import {
   resetSourceAuthCaches,
   saveSourceAuthAccount,
   sourcePlayLoginActiveSync,
+  sourceVipTierOf,
 } from "@/lib/source-auth";
 import { isSourceAuthExpiredError } from "@/lib/source-auth-error";
 import { getSetting } from "@/services/ipc";
@@ -183,6 +188,8 @@ describe("refreshAllSourceAccounts", () => {
     resetSourceAuthCaches();
     expect((await readSourceAuthAccounts()).bili.expired).toBe(true);
     expect(sourcePlayLoginActiveSync("bili")).toBe(false);
+    expect(sourceVipTierOf("bili")).toBeNull();
+    expect(sourceVipTierOf("wyy")).toBe("none");
     await expect(prepareSourceMetaAuth("bili")).rejects.toThrow("ACCOUNT_AUTH_EXPIRED");
   });
 
@@ -215,6 +222,21 @@ describe("refreshAllSourceAccounts", () => {
       rotated: 0,
     });
     expect(state.checks).toEqual([]);
+  });
+
+  it.each([true, false])("插件更新后丢弃原实例迟到的保活结果（ok=%s）", async (ok) => {
+    seedAccount("qq");
+    let release!: () => void;
+    state.gate = new Promise<void>((resolve) => { release = resolve; });
+    state.checkResults.set("qq", { ok, credential: ok ? "late-cookie" : null });
+    const checking = refreshAllSourceAccounts();
+    await vi.waitFor(() => expect(state.checks).toHaveLength(1));
+    expect(state.notifyPluginChange).not.toBeNull();
+    state.notifyPluginChange?.();
+    release();
+    await expect(checking).resolves.toEqual({ checked: 1, rotated: 0 });
+    expect(storedAccounts().qq.cookie).toBe("qq-cookie");
+    expect(storedAccounts().qq.expired).toBeUndefined();
   });
 
   it("旧校验迟到时不能使新登录过期", async () => {

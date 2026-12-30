@@ -277,9 +277,13 @@ impl Sampler {
         if plan.cpu && let Some(cpu) = Cpu::read() {
             sample.cpu = self.cpu.replace(cpu).and_then(|previous| cpu.usage(previous));
         }
-        if plan.network && let Some(network) = Network::read() {
-            sample.network = self.network.as_ref().and_then(|previous| network.rate(previous));
-            self.network = Some(network);
+        if plan.network {
+            let next = Network::read();
+            if let (Some(previous), Some(network)) = (&self.network, &next) {
+                sample.network = network.rate(previous);
+            }
+            // A failed read breaks the baseline. Never average across a disconnected interval.
+            self.network = next;
         }
         if initial && plan.gpu {
             self.gpu_query = GpuQuery::open_gpu();

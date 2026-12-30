@@ -376,6 +376,7 @@ export function refreshAllSourceAccounts(
   reason?: string,
 ): Promise<{ checked: number; rotated: number }> {
   if (keepaliveInFlight !== null) return keepaliveInFlight;
+  bindInjectionHooks();
   const round = (async () => {
     await waitSourcePolicy();
     const accounts = await readSourceAuthAccounts();
@@ -387,13 +388,15 @@ export function refreshAllSourceAccounts(
       // 等待上一平台时，用户可能已经退出、更换账号或确认凭据过期。
       if (account.expired || !sourceEnabled(source) || readSourceAuthAccountsSync()[source] !== account) continue;
       const policyToken = sourcePolicyRevision();
+      const epoch = metaInjectionEpoch;
+      const current = () => epoch === metaInjectionEpoch && policyToken === sourcePolicyRevision() &&
+        sourceEnabled(source) && readSourceAuthAccountsSync()[source] === account;
       try {
         checked++;
         const result = await authCheckUser(source, account.cookie, account.extras);
         await mutateAuth(async () => {
-          if (policyToken !== sourcePolicyRevision() || !sourceEnabled(source)) return;
-          // A slow keepalive must not restore a logged-out or newly replaced account.
-          if ((await readSourceAuthAccounts())[source] !== account) return;
+          // 等待请求和写入队列期间，平台插件、策略或登录会话都可能已变更。
+          if (!current()) return;
           if (!result.ok) {
             await expireAccount(source, account);
             return;
@@ -405,9 +408,11 @@ export function refreshAllSourceAccounts(
           rotated += 1;
         });
       } catch (err) {
-        if (policyToken !== sourcePolicyRevision() || !sourceEnabled(source)) continue;
+        if (!current()) continue;
         if (isSourceAuthExpiredError(source, err)) {
-          await markSourceAuthAccountExpired(source, account);
+          await mutateAuth(async () => {
+            if (current()) await expireAccount(source, account);
+          });
           continue;
         }
         console.warn(
@@ -486,7 +491,7 @@ function emitPlayLoginChanged(): void {
  */
 export function sourceVipTierOf(source: string): "none" | "vip" | "svip" | null {
   const account = cachedAccounts?.[source];
-  if (account === undefined) return null;
+  if (account === undefined || account.expired) return null;
   if (account.user.vipLabel === "黑胶SVIP") return "svip";
   if (account.user.vipLabel === "黑胶VIP" || account.user.vip === true) return "vip";
   return "none";

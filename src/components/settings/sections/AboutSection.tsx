@@ -24,6 +24,7 @@ export function AboutSection(): React.JSX.Element {
   /** 诊断包正在打包（读日志 + 组 zip，几百毫秒级，给个忙碌态防连点） */
   const [exporting, setExporting] = useState(false);
   const setUpdate = useUpdateStore((s) => s.setUpdate);
+  const updateInfo = useUpdateStore((s) => s.info);
   /** 官网根地址（未配置时为空串 → 下面四行整块不渲染） */
   const siteUrl = useOfficialSiteUrl();
   /** 重新打开首次启动的免责声明（只展示，不改已记录的接受时刻） */
@@ -66,7 +67,6 @@ export function AboutSection(): React.JSX.Element {
       }
     } catch (e) {
       toastError(tr("settings.about.updateCheckFailed", { error: stripErrorUrls(String(e)) }));
-      setUpdate(null);
     } finally {
       setChecking(false);
     }
@@ -124,7 +124,9 @@ export function AboutSection(): React.JSX.Element {
         </SettingRow>
         <SettingRow
           title={tr("settings.about.checkUpdate")}
-          description={tr("settings.about.autoCheck")}
+          description={updateInfo?.updateType === "2"
+            ? tr("settings.about.availableVersion", { version: updateInfo.versionName })
+            : tr("settings.about.autoCheck")}
         >
           <button
             type="button"
