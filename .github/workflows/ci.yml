@@ -305,10 +305,12 @@ jobs:
             $txt=Labels $island
             $pidHits=[regex]::Matches(($txt -join ' '),'PID\s*(\d+)')
             $uniquePids=@($pidHits | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
-            $observedMemory=@($txt | Where-Object { $_ -match '\d+(\.\d+)?\s*[KMGT]B
+            $memoryValues=@($txt | Where-Object { $_ -match '\d+(\.\d+)?\s*[KMGT]B$' })
+            $lists=@(Items $island | Where-Object {$_.Current.ControlType.ProgrammaticName -eq 'ControlType.ListItem'})
+            Write-Host "::notice::Monitor rect=$ir PIDcount=$($pidHits.Count) unique=$($uniquePids.Count) bytes=$($memoryValues.Count) listItems=$($lists.Count)"
+            [void](Await-UI { @([regex]::Matches(((Labels $island) -join ' '),'PID\s*(\d+)') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique).Count -eq 5 } 'five unique memory PIDs')
             [void](Await-UI { @(Labels $island | Where-Object { $_ -match '\d+(\.\d+)?\s*[KMGT]B$' }).Count -ge 6 } 'memory of 5 processes and app')
-            $ir=$island.Current.BoundingRectangle
-            $dpiScale=[WinUI]::GetDpiForWindow($island.Current.NativeWindowHandle)/96.0
+                        $dpiScale=[WinUI]::GetDpiForWindow($island.Current.NativeWindowHandle)/96.0
             if ([Math]::Abs($ir.Width-400*$dpiScale) -gt 2 -or [Math]::Abs($ir.Height-439*$dpiScale) -gt 2) { throw 'Full monitor size is wrong' }
             Report 'Memory Top 5 PID and byte values, app statistic and monitor size passed'
             Press (Await-UI {Control $island '^GPU$'} 'GPU ranking')
