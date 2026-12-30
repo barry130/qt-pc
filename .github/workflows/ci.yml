@@ -301,7 +301,142 @@ jobs:
             Verify-Counters
             $memoryTab=Await-UI {Control $island '^(内存|Memory)$'} 'memory ranking'
             Press $memoryTab
-            [void](Await-UI { [regex]::Matches(((Labels $island) -join ''),'PID\s+\d+').Count -eq 5 } 'five memory PIDs')
+            $ir=$island.Current.BoundingRectangle
+            $txt=Labels $island
+            $pidHits=[regex]::Matches(($txt -join ' '),'PID\s*(\d+)')
+            $uniquePids=@($pidHits | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
+            $observedMemory=@($txt | Where-Object { $_ -match '\d+(\.\d+)?\s*[KMGT]B
+            [void](Await-UI { @(Labels $island | Where-Object { $_ -match '\d+(\.\d+)?\s*[KMGT]B$' }).Count -ge 6 } 'memory of 5 processes and app')
+            $ir=$island.Current.BoundingRectangle
+            $dpiScale=[WinUI]::GetDpiForWindow($island.Current.NativeWindowHandle)/96.0
+            if ([Math]::Abs($ir.Width-400*$dpiScale) -gt 2 -or [Math]::Abs($ir.Height-439*$dpiScale) -gt 2) { throw 'Full monitor size is wrong' }
+            Report 'Memory Top 5 PID and byte values, app statistic and monitor size passed'
+            Press (Await-UI {Control $island '^GPU$'} 'GPU ranking')
+            Press (Await-UI {Control $island '^CPU$'} 'CPU ranking')
+            [void](Await-UI { [regex]::Matches(((Labels $island) -join ' '),'PID\s+\d+').Count -ge 1 } 'CPU ranked PID')
+            Press (Await-UI {Control $island '^(返回音乐|Back to music)$'} 'return to music')
+            [void](Await-UI {Control $island '^(系统监控|System monitor)$'} 'music panel')
+            Check-Size $island 380 152 'music-after-monitor'
+            $script:afterCPU=Measure-App 'music-after'
+            ${env:OBSERVED_CPU}="music-${script:baseline}-full-${script:fullCPU}-back-${script:afterCPU}"
+            "OBSERVED_CPU=$env:OBSERVED_CPU" >> $env:GITHUB_ENV
+            Report 'Monitor to calendar to monitor to playback, all ranking tabs passed'
+            [void][WinUI]::SetCursorPos(7,400)
+            [void](Await-UI {Control $island '^展开灵动岛|^Expand Dynamic Island'} 'shrink')
+            Check-Size $island 330 48 'collapsed'
+            $pass=Await-UI {Control $main '^(收起时鼠标穿透|Pass clicks through when collapsed)$'} 'click through switch'
+            Press $pass
+            Press (Await-UI {Control $main '^(保存|Save)$'} 'apply island options')
+            $r=$island.Current.BoundingRectangle
+            $form=[Windows.Forms.Form]::new()
+            try {
+              $form.StartPosition=[Windows.Forms.FormStartPosition]::Manual
+              $form.FormBorderStyle=[Windows.Forms.FormBorderStyle]::None
+              $form.SetBounds([int]$r.Left,[int]$r.Top,380,210)
+              $behind=[Windows.Forms.Button]::new()
+              $behind.Text='Click target behind island'
+              $behind.Dock=[Windows.Forms.DockStyle]::Fill
+              $script:clickCount=0
+              $behind.add_Click({ $script:clickCount++ })
+              $form.Controls.Add($behind)
+              $form.Show()
+              [Windows.Forms.Application]::DoEvents()
+              Click-At ($r.Left+$r.Width/2) ($r.Top+$r.Height/2)
+              if ($script:clickCount -ne 1) {throw 'Underlying window did not receive the click'}
+              if (!(Control $island '^展开灵动岛|^Expand Dynamic Island')) {throw 'Pass-through compact island intercepted the click'}
+              Report 'A real mouse click reached the WinForms button behind the compact island'
+            } finally { $form.Dispose() }
+            Press (Await-UI {Control $main '^(快捷键|Shortcuts)$'} 'shortcut settings')
+            $name='^(展开 / 收起灵动岛|Expand / collapse Dynamic Island)$'
+            $switchInRow=Await-UI {Control $main $name} 'named shortcut switch'
+            function Check-State($control,[string]$want){
+              $pattern=$null
+              if ($control.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern,[ref]$pattern)){
+                $current=$pattern.Current.ToggleState.ToString()
+                if ($current -ne $want){throw "Unexpected shortcut state $current expected $want"}
+                Report "Shortcut $($control.Current.Name) $current"
+              } else { Report "No toggle pattern, control $($control.Current.Name): $($control.Current.ControlType.ProgrammaticName)" }
+            }
+            Check-State $switchInRow 'Off'
+            Press $switchInRow
+            Check-State (Control $main $name) 'On'
+            Press (Await-UI {Control $main '^(保存并生效|Save and apply)$'} 'save shortcut')
+            Start-Sleep -Seconds 1
+            Check-State (Control $main $name) 'On'
+            [void][WinUI]::SetCursorPos(100,400)
+            Panel-Shortcut
+            [void](Await-UI {Control $island '^关闭灵动岛|^Turn off Dynamic Island'} 'hotkey expands click-through island')
+            Check-Size $island 380 152 'expanded-from-pass-through'
+            $calendar=Await-UI {Control $island '^(日历|Calendar)$'} 'open calendar'
+            Press $calendar
+            Check-Size $island 380 352 'calendar'
+            Panel-Shortcut
+            [void](Await-UI {Control $island '^展开灵动岛|^Expand Dynamic Island'} 'hotkey collapses island again')
+            Report 'Global shortcut restored interaction, calendar opened, shortcut collapsed again'
+            Close-App
+            Boot
+            $island=Await-UI {Island} 'restart with preference'
+            [void](Await-UI {Control $island '^展开灵动岛|^Expand Dynamic Island'} 'restored summary')
+            Panel-Shortcut
+            Enter-Monitor
+            Verify-Counters
+            Report 'Saved system monitor settings restored after restart'
+            $close=Await-UI {Control $island '^关闭灵动岛|^Turn off Dynamic Island'} 'click expand'
+            Press $close
+            [void](Await-UI {!(Island)} 'island close')
+            Report 'Restart restored the window, clicking close destroyed it'
+            $nav=Await-UI {Control $main '^(设置|Settings)$'} 'second settings visit'
+            Press $nav
+            Navigate-Island
+            $setting=Await-UI {Control $main '^(开启灵动岛|Enable Dynamic Island)$'} 'preference after closing'
+            $p=$null
+            if($setting.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern,[ref]$p)){
+              if ($p.Current.ToggleState.ToString() -ne 'Off') {throw 'Settings state stale after closing'}
+              Report 'Settings shows off after island close'
+            }
+            Close-App
+            Boot
+            if(Island){throw 'Island appeared after opting out'}
+            Report 'Restart after disabling stayed off'
+            if(TrayToggle){
+              [void](Await-UI {Island} 'tray enables island')
+              Report 'Tray menu opened the island'
+              $island=Await-UI {Island} 'tray window'
+              [void](Await-UI {Control $island '^展开灵动岛|^Expand Dynamic Island'} 'ready for tray interaction')
+              if(!(TrayToggle '^展开 / 收起灵动岛$')){throw 'Tray panel action unavailable'}
+              [void](Await-UI {Control $island '^关闭灵动岛|^Turn off Dynamic Island'} 'tray restored mouse interaction')
+              Check-Size $island 380 152 'expanded-from-tray'
+              Report 'Tray opened the interactive panel above the click-through compact island'
+              if(!(TrayToggle)){throw 'Tray icon not found on second toggle'}
+              [void](Await-UI {!(Island)} 'tray disables island')
+              Report 'Tray menu closed the island'
+            } else {
+              Report 'Notification icon not exposed in the hosted taskbar'
+            }
+          } catch {
+            Write-Host "::error::$($_.Exception.Message) at $($_.InvocationInfo.ScriptLineNumber) $script:lastTelemetryCounts"
+            $diagnostic=Get-ChildItem app -File -Recurse -Filter quietmusic.log | Select-String -Pattern '\[shortcuts\].*(Ctrl\+Alt\+I|island_panel)|\[island\]' | Select-Object -Last 4
+            foreach($entry in $diagnostic){Write-Host "::error::Diagnostic: $($entry.Line)"}
+            if ($main) {
+              $focus=Items $main | Where-Object { $_.Current.Name -match '灵动岛|冲突|已被占用|shortcut|Island|保存.*失败' }
+              foreach($item in ($focus | Select-Object -Last 4)) { Write-Host "::warning::$($item.Current.Name) $($item.Current.ControlType.ProgrammaticName) enabled=$($item.Current.IsEnabled)" }
+            }
+            Show-UI
+            exit 1
+          } finally {
+            Close-App
+          }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: monitor-desktop-${{ env.OBSERVED_CPU }}
+          path: smoke/*.png
+          retention-days: 7
+          if-no-files-found: warn })
+            $lists=@(Items $island | Where-Object {$_.Current.ControlType.ProgrammaticName -eq 'ControlType.ListItem'})
+            $annot="Monitor rect=$ir PIDcount=$($pidHits.Count) unique=$($uniquePids.Count) bytes=$($observedMemory.Count) listItems=$($lists.Count)"
+            Write-Host "::notice::$annot"
+            [void](Await-UI { @([regex]::Matches(((Labels $island) -join ' '),'PID\s*(\d+)') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique).Count -eq 5 } 'five memory PIDs')
             [void](Await-UI { @(Labels $island | Where-Object { $_ -match '\d+(\.\d+)?\s*[KMGT]B$' }).Count -ge 6 } 'memory of 5 processes and app')
             $ir=$island.Current.BoundingRectangle
             $dpiScale=[WinUI]::GetDpiForWindow($island.Current.NativeWindowHandle)/96.0
