@@ -51,6 +51,7 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
       ["island.calendarOnIdle", "日历 月历 calendar"],
       ["island.sundayFirst", "日历 周日 周一 星期 week sunday"],
       ["island.hour12", "时间格式 12小时 24小时 hour clock"],
+      ["island.monitorEnable", "系统监控 系统状态 资源占用 轻听占用 CPU 处理器 内存 GPU 显卡 网速 网络 上传 下载 进程排行 刷新间隔 常驻 system monitor memory network top processes"],
     ],
   },
   {
