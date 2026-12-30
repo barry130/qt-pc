@@ -498,8 +498,10 @@ mod tests {
         let plan = View::Compact.monitor_plan(options).unwrap();
         assert!(plan.network);
         assert!(!(plan.app || plan.top || plan.cpu || plan.gpu || plan.memory));
-        let other_panel = MonitorOptions { count: 5, open_first: true, gpu: false, ..options };
+        assert_eq!(plan.interval, 1);
+        let other_panel = MonitorOptions { interval: 10, count: 5, open_first: true, gpu: false, ..options };
         assert_eq!(View::Compact.monitor_plan(other_panel), Some(plan));
+        assert_eq!(View::Monitor.monitor_plan(other_panel).unwrap().interval, 10);
         let other_entry = MonitorOptions { compact: Compact::Off, open_first: true, ..options };
         assert_eq!(View::Monitor.monitor_plan(other_entry), View::Monitor.monitor_plan(options));
         for view in [View::Calendar, View::Music, View::Lyrics] {

@@ -8,7 +8,7 @@ import "./island-monitor.css";
 const gauges = ["cpu", "memory", "gpu"] as const;
 const labels = { cpu: "island.monitorCpu", memory: "island.monitorMemory", gpu: "island.monitorGpu" } as const;
 
-function useMonitorSnapshot(interval: MonitorOptions["interval"]) {
+function useMonitorSnapshot(interval: 1 | MonitorOptions["interval"]) {
   const [sample, setSample] = useState<MonitorSnapshot | null>();
   useEffect(() => {
     let disposed = false;
@@ -23,7 +23,7 @@ function useMonitorSnapshot(interval: MonitorOptions["interval"]) {
       if (disposed || document.hidden) return;
       setSample(next);
       // Wait for a second reading before displaying rates. Never queue a second IPC.
-      timer = window.setTimeout(refresh, next?.warming ? 1050 : interval * 1000);
+      timer = window.setTimeout(refresh, next?.warming ? 1000 : interval * 1000);
     }
 
     function onVisibility() {
@@ -105,7 +105,7 @@ interface MonitorProps {
 
 function MonitorContent({ options, compact }: MonitorProps) {
   const tr = useT();
-  const sample = useMonitorSnapshot(options.interval);
+  const sample = useMonitorSnapshot(compact ? 1 : options.interval);
   const missing = tr(sample === undefined || sample?.warming ? "island.monitorLoading" : "island.monitorMissing");
   const memory = sample?.memory;
   const values = {
@@ -120,7 +120,7 @@ function MonitorContent({ options, compact }: MonitorProps) {
     const key = options.compact;
     if (key === "off") return null;
     if (key === "network") {
-      return <span className="island-micro">{network ? <NetworkRates rate={network} /> : missing}</span>;
+      return <span className="island-micro" data-metric="network">{network ? <NetworkRates rate={network} /> : missing}</span>;
     }
     const value = values[key];
     return <span className="island-micro" data-metric={key}>
@@ -176,7 +176,7 @@ function MonitorContent({ options, compact }: MonitorProps) {
 export const IslandMonitor = memo(function IslandMonitor(props: MonitorProps) {
   const { interval, compact, cpu, memory, gpu, network, app, top, count } = props.options;
   const plan = props.compact
-    ? [compact, interval]
+    ? [compact]
     : [cpu, memory, gpu, network, app, top && count, interval];
   return <MonitorContent key={plan.join(":")} {...props} />;
 });

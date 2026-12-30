@@ -176,6 +176,18 @@ mod tests {
     }
 
     #[test]
+    fn rates_use_measured_time_even_when_the_poll_is_late() {
+        let start = Instant::now();
+        let before = Network::from_rows(&[adapter(1, true, 500, 100)], start);
+        let after = Network::from_rows(
+            &[adapter(1, true, 3000, 725)],
+            start + std::time::Duration::from_millis(1250),
+        );
+        let rate = after.rate(&before).unwrap();
+        assert_eq!((rate.down, rate.up), (2000.0, 500.0));
+    }
+
+    #[test]
     fn network_handles_reconnects_new_adapters_and_counter_resets() {
         let before = [adapter(1, true, 100, 50), adapter(2, true, 500, 700), adapter(4, true, 999, 999)];
         let after = [adapter(1, true, 300, 90), adapter(2, true, 5, 2), adapter(3, true, 500_000, 1_000)];

@@ -133,7 +133,8 @@ function MonitorPreferences({ value, onChange }: {
             }))}
             onChange={interval => change({ interval })} />
         </FormRow>
-        <FormRow title={tr("island.monitorCompact")} controlClassName="w-36">
+        <FormRow title={tr("island.monitorCompact")} controlClassName="w-36"
+          description={value.compact === "off" ? undefined : tr("island.monitorCompactHint")}>
           <Select aria-label={tr("island.monitorCompact")} value={value.compact}
             disabled={!compactItems.length}
             onChange={event => change({ compact: event.target.value as MonitorOptions["compact"] })}>

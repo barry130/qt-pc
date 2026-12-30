@@ -28,6 +28,9 @@
   color: var(--island-secondary);
 }
 
+/* Keep the lyric viewport stable as speeds switch between B/s, KB/s and MB/s. */
+.island-micro[data-metric="network"] { min-width: 80px; }
+
 .island-micro b {
   font-size: 13px;
   color: var(--metric-color);

@@ -432,10 +432,13 @@ it("监控默认关闭，按需选择展示、排行和常驻项，并清理已�
   fireEvent.click(screen.getByRole("radio", { name: "Top 5" }));
   fireEvent.click(screen.getByRole("radio", { name: "10 秒" }));
   const compact = screen.getByRole("combobox", { name: "收起时显示" }) as HTMLSelectElement;
+  expect(screen.getByText("展开时刷新间隔")).toBeTruthy();
   fireEvent.change(compact, { target: { value: "network" } });
   expect(compact.value).toBe("network");
+  expect(screen.getByText("每秒刷新，仅采集所选指标")).toBeTruthy();
   fireEvent.click(screen.getByRole("checkbox", { name: "网速" }));
   expect(compact.value).toBe("off");
+  expect(screen.queryByText("每秒刷新，仅采集所选指标")).toBeNull();
   await waitFor(() => expect(bus.setOptions).toHaveBeenLastCalledWith({
     ...islandDefaults,
     monitor: { ...islandDefaults.monitor, enabled: true, network: false, top: true, interval: 10, count: 5 },
@@ -475,9 +478,10 @@ it("监控只在选中的页面采样，区分零和缺失，切换排行复用�
   expect(screen.queryByRole("button", { name: "系统监控" })).toBeNull();
 });
 
-it("网速基线缺失时显示不可用，收起后按下一次采样刷新微小与正常流量", async () => {
-  const monitor: MonitorOptions = { ...islandDefaults.monitor, enabled: true, compact: "network", interval: 2 };
-  bus.sample.mockResolvedValueOnce({ ...sample, network: null })
+it("面板设为十秒时，收起网速仍每秒刷新，首次采样和缺失均不显示零", async () => {
+  const monitor: MonitorOptions = { ...islandDefaults.monitor, enabled: true, compact: "network", interval: 10 };
+  bus.sample.mockResolvedValueOnce({ ...sample, warming: true, network: null })
+    .mockResolvedValueOnce({ ...sample, network: null })
     .mockResolvedValueOnce({ ...sample, network: { down: 0.2, up: 1572864 } });
   render(<DynamicIsland />);
   await waitFor(() => expect(bus.getOptions).toHaveBeenCalled());
@@ -485,11 +489,45 @@ it("网速基线缺失时显示不可用，收起后按下一次采样刷新微�
   try {
     act(() => bus.send("island-options", { ...islandDefaults, monitor }));
     await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(screen.getByText("采样中")).toBeTruthy();
+    await act(() => vi.advanceTimersByTimeAsync(1000));
     expect(screen.getByText("不可用")).toBeTruthy();
     expect(screen.queryByText("0 B/s")).toBeNull();
-    await act(() => vi.advanceTimersByTimeAsync(2000));
+    await act(() => vi.advanceTimersByTimeAsync(999));
+    expect(bus.sample).toHaveBeenCalledTimes(2);
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(bus.sample).toHaveBeenCalledTimes(3);
     expect(screen.getByText("<1 B/s")).toBeTruthy();
     expect(screen.getByText("1.5 MB/s")).toBeTruthy();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("收起和展开切换刷新节奏，面板十秒内复用结果，关闭常驻项即停止", async () => {
+  const monitor: MonitorOptions = {
+    ...islandDefaults.monitor, enabled: true, compact: "network", interval: 10, openFirst: true,
+  };
+  bus.sample.mockResolvedValue(sample);
+  render(<DynamicIsland />);
+  await waitFor(() => expect(bus.getOptions).toHaveBeenCalled());
+  vi.useFakeTimers();
+  try {
+    act(() => bus.send("island-options", { ...islandDefaults, monitor }));
+    await act(() => vi.advanceTimersByTimeAsync(1000));
+    expect(bus.sample).toHaveBeenCalledTimes(2);
+    await act(async () => { fireEvent.click(button("展开灵动岛")); });
+    await act(() => vi.advanceTimersByTimeAsync(9999));
+    expect(screen.getByRole("region", { name: "系统监控" })).toBeTruthy();
+    expect(bus.sample).toHaveBeenCalledTimes(3);
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(bus.sample).toHaveBeenCalledTimes(4);
+    await act(async () => { fireEvent.click(button("收起灵动岛")); });
+    await act(() => vi.advanceTimersByTimeAsync(2000));
+    expect(bus.sample).toHaveBeenCalledTimes(7);
+    act(() => bus.send("island-options", { ...islandDefaults, monitor: { ...monitor, compact: "off" } }));
+    await act(() => vi.advanceTimersByTimeAsync(12000));
+    expect(bus.sample).toHaveBeenCalledTimes(7);
   } finally {
     vi.useRealTimers();
   }
@@ -531,9 +569,11 @@ it("收起只显示指定的指标，歌词消息不会重启定时器，隐藏�
     await act(() => vi.advanceTimersByTimeAsync(0));
     expect(screen.getByText("50%")).toBeTruthy();
     expect(screen.queryByText("0%")).toBeNull();
-    await act(() => vi.advanceTimersByTimeAsync(1900));
+    await act(() => vi.advanceTimersByTimeAsync(900));
     act(() => bus.send("island-lyric", { current: "测试" }));
-    act(() => bus.send("island-options", { ...islandDefaults, monitor: { ...monitor, gpu: true, top: true, count: 5 } }));
+    act(() => bus.send("island-options", { ...islandDefaults, monitor: {
+      ...monitor, interval: 10, gpu: true, top: true, count: 5,
+    } }));
     expect(screen.getByText("50%")).toBeTruthy();
     await act(() => vi.advanceTimersByTimeAsync(100));
     expect(bus.sample).toHaveBeenCalledTimes(2);

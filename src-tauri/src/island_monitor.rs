@@ -90,6 +90,9 @@ impl MonitorOptions {
             app: false,
             top: false,
             count: 3,
+            // The panel preference is persisted separately. Changing it must not
+            // invalidate the single visible counter's baseline.
+            interval: 1,
             open_first: false,
             ..self
         })
@@ -261,9 +264,18 @@ pub struct Sampler {
 impl Sampler {
     pub fn sample(&mut self, plan: MonitorOptions) -> Snapshot {
         if let Some((at, snapshot)) = &self.cached {
-            let min_delay = if snapshot.warming { 1 } else { plan.interval };
-            if at.elapsed() < Duration::from_secs(u64::from(min_delay)) {
+            let elapsed = at.elapsed();
+            let seconds = if snapshot.warming { 1 } else { plan.interval };
+            let interval = Duration::from_secs(u64::from(seconds));
+            // Allow one Windows timer tick of jitter so a slightly early poll
+            // doesn't repeat the previous reading for another full interval.
+            if elapsed + Duration::from_millis(16) < interval {
                 return snapshot.clone();
+            }
+            // After sleep or a hidden window, restart the live counter instead
+            // of showing an average over the entire time away.
+            if plan.compact != Compact::Off && elapsed > interval * 3 {
+                *self = Self::default();
             }
         }
         let initial = self.cached.is_none();
@@ -291,7 +303,7 @@ impl Sampler {
         if initial && (plan.app || plan.top) {
             self.process_query = ProcessQuery::open_processes();
         }
-        let engines = self.gpu_query.as_mut().and_then(GpuQuery::engines);
+        let engines = self.gpu_query.as_mut().and_then(|query| query.engines(plan.app || plan.top));
         sample.gpu = engines.as_ref().map(|gpu| gpu.total);
         if let Some(processes) = self.process_query.as_mut().and_then(ProcessQuery::processes) {
             self.processes.summarize(&mut sample, plan, processes, engines.as_ref(), Instant::now());
@@ -341,6 +353,37 @@ mod tests {
         assert_eq!(top.cpu.len(), 3);
         assert!(top.cpu.iter().all(|row| row.pid != root + 3));
         assert_eq!(app.cpu.unwrap(), top.cpu.iter().map(|row| row.value).sum::<f64>());
+    }
+
+    #[test]
+    fn compact_counters_refresh_each_second_and_rewarm_after_a_pause() {
+        for metric in [Compact::Cpu, Compact::Memory, Compact::Gpu, Compact::Network] {
+            let settings = MonitorOptions {
+                enabled: true, compact: metric, gpu: true, top: true, interval: 10, ..Default::default()
+            };
+            let plan = settings.compact_plan().unwrap();
+            assert_eq!(plan.interval, 1);
+            assert_eq!([plan.cpu, plan.memory, plan.gpu, plan.network].iter().filter(|&&on| on).count(), 1);
+            assert!(!plan.app && !plan.top);
+        }
+
+        let settings = MonitorOptions {
+            enabled: true, compact: Compact::Network, interval: 10, ..Default::default()
+        };
+        let plan = settings.compact_plan().unwrap();
+        let mut sampler = Sampler::default();
+        assert!(sampler.sample(plan).warming);
+        // Age the cache without sleeping. Check both warmup and steady-state reads.
+        for _ in 0..2 {
+            let previous = Instant::now() - Duration::from_secs(1);
+            sampler.cached.as_mut().unwrap().0 = previous;
+            assert!(!sampler.sample(plan).warming);
+            assert!(sampler.cached.as_ref().unwrap().0 > previous);
+        }
+        sampler.cached.as_mut().unwrap().0 = Instant::now() - Duration::from_secs(5);
+        let resumed = sampler.sample(plan);
+        assert!(resumed.warming && resumed.network.is_none());
+        assert!(sampler.cpu.is_none() && sampler.process_query.is_none() && sampler.gpu_query.is_none());
     }
 
     #[test]

@@ -135,7 +135,7 @@ impl Engines {
             .min(100.0)
     }
 
-    fn record(&mut self, name: &str, value: f64) -> Option<()> {
+    fn record(&mut self, name: &str, value: f64, include_processes: bool) -> Option<()> {
         // pid_123_luid_0x..._0x..._phys_0_eng_1_engtype_Copy
         let (pid, engine) = name.strip_prefix("pid_")?.split_once("_luid_")?;
         let pid = pid.parse::<u32>().ok()?;
@@ -144,11 +144,13 @@ impl Engines {
         }
         if value > 0.0 {
             let (busy, rows) = self.by_engine.entry(engine.to_owned()).or_default();
-            rows.push((pid, value));
             *busy = (*busy + value).min(100.0);
             self.total = self.total.max(*busy);
-            let usage = self.by_pid.entry(pid).or_default();
-            *usage = usage.max(value.min(100.0));
+            if include_processes {
+                rows.push((pid, value));
+                let usage = self.by_pid.entry(pid).or_default();
+                *usage = usage.max(value.min(100.0));
+            }
         }
         Some(())
     }
@@ -159,7 +161,7 @@ impl GpuQuery {
         Self::new([w!(r"\GPU Engine(*)\Utilization Percentage")])
     }
 
-    pub fn engines(&mut self) -> Option<Engines> {
+    pub fn engines(&mut self, include_processes: bool) -> Option<Engines> {
         if unsafe { PdhCollectQueryData(self.handle) } != 0 {
             return None;
         }
@@ -174,7 +176,8 @@ impl GpuQuery {
                     && !item.szName.is_null()
                     && let Ok(name) = String::from_utf16(unsafe { item.szName.as_wide() })
                 {
-                    valid |= engines.record(&name, unsafe { item.FmtValue.Anonymous.doubleValue }).is_some();
+                    let usage = unsafe { item.FmtValue.Anonymous.doubleValue };
+                    valid |= engines.record(&name, usage, include_processes).is_some();
                 }
             },
         )?;
@@ -189,12 +192,21 @@ mod tests {
     #[test]
     fn busiest_engine_groups_processes_without_adding_independent_engines_or_gpus() {
         let mut gpu = Engines::default();
-        assert!(gpu.record("broken", 20.0).is_none());
-        gpu.record("pid_4_luid_A_phys_0_eng_0_engtype_3D", 17.0).unwrap();
-        gpu.record("pid_8_luid_A_phys_0_eng_0_engtype_3D", 29.0).unwrap();
-        gpu.record("pid_4_luid_A_phys_0_eng_1_engtype_Copy", 35.0).unwrap();
-        gpu.record("pid_4_luid_B_phys_0_eng_0_engtype_3D", 13.0).unwrap();
+        let mut compact = Engines::default();
+        assert!(gpu.record("broken", 20.0, true).is_none());
+        for (name, value) in [
+            ("pid_4_luid_A_phys_0_eng_0_engtype_3D", 17.0),
+            ("pid_8_luid_A_phys_0_eng_0_engtype_3D", 29.0),
+            ("pid_4_luid_A_phys_0_eng_1_engtype_Copy", 35.0),
+            ("pid_4_luid_B_phys_0_eng_0_engtype_3D", 13.0),
+        ] {
+            gpu.record(name, value, true).unwrap();
+            compact.record(name, value, false).unwrap();
+        }
         assert_eq!(gpu.total, 46.0);
+        assert_eq!(compact.total, gpu.total);
+        assert!(compact.by_pid.is_empty());
+        assert!(compact.by_engine.values().all(|(_, rows)| rows.is_empty()));
         assert_eq!(gpu.by_pid[&4], 35.0);
         assert_eq!(gpu.group_usage(&HashSet::from([4, 8])), 46.0);
         assert_eq!(gpu.group_usage(&HashSet::from([4])), 35.0);
