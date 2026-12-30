@@ -33,6 +33,7 @@ jobs:
         with:
           workspaces: src-tauri -> target/native-check
       - name: Monitor checks
+        id: timing
         shell: bash
         run: |
           check() {
@@ -45,3 +46,13 @@ jobs:
           }
           check clippy
           check test --locked --lib island_ -- --nocapture --test-threads=1
+          grep 'MONQA ' qa.log | sed -E 's/^.*MONQA /MONQA /' > metrics.txt
+          test "$(wc -l < metrics.txt)" -eq 12
+          sed 's/^/::notice::/' metrics.txt
+          name=$(awk '{if ($4=="0") printf "%s-us-", $2; printf "%s-", $6; if($4=="3") printf "%sB-gpu%s_", $8,$10}' metrics.txt)
+          echo "report=$name" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ steps.timing.outputs.report }}
+          path: metrics.txt
+          retention-days: 2
