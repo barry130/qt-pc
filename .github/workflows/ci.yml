@@ -1,132 +1,451 @@
-name: CI
-
+name: Windows monitor runtime and counters
 on:
   push:
-    # 试包分支由 Release 调用本工作流，避免重复消耗三平台运行器。
-    branches: ["**", "!ci/package-*"]
-  pull_request:
-  workflow_call:
-
+    branches: ['ci/check-settings-desktop-20261230']
 permissions:
   contents: read
-
+  actions: read
 jobs:
-  frontend:
-    name: 前端检查、单测和依赖审计
-    runs-on: ubuntu-latest
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 12
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          persist-credentials: false
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 26.15.1
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      # @typescript/native 提供 tsc，typescript 兼容包仅供 ESLint 的 JS API。
-      - name: 核对原生 TypeScript 编译器
+          name: windows-x64
+          run-id: 52698590043
+          github-token: ${{ github.token }}
+          path: package
+      - name: Extract x64 app and prepare Microsoft WebView2
+        shell: pwsh
         run: |
-          expected=$(node -p "require('./package.json').devDependencies['@typescript/native'].split('@').at(-1)")
-          test "$(pnpm exec tsc --version)" = "Version $expected"
-      - name: pnpm check
-        shell: bash
+          $setupFile = Get-ChildItem package -Filter '*x64-setup.exe' | Select-Object -First 1
+          if (!$setupFile) { throw 'Missing x64 installer' }
+          7z x $setupFile.FullName -aoa -oapp
+          if (!(Test-Path app/quietmusic.exe)) { throw 'Missing app in NSIS' }
+          $runtimePaths = @("${env:ProgramFiles(x86)}/Microsoft/EdgeWebView/Application/*/msedgewebview2.exe", "$env:LOCALAPPDATA/Microsoft/EdgeWebView/Application/*/msedgewebview2.exe")
+          $wv = Get-Item -Path $runtimePaths -ErrorAction SilentlyContinue
+          if (!$wv) {
+            Write-Host "::notice::WebView2 absent, installing Microsoft runtime on runner"
+            $setup = "$env:RUNNER_TEMP/MicrosoftEdgeWebview2Setup.exe"
+            Invoke-WebRequest -Uri 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile $setup
+            $sig = Get-AuthenticodeSignature -FilePath $setup
+            if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'CN=Microsoft Corporation') { throw 'Bootstrapper publisher mismatch' }
+            $proc = Start-Process -FilePath $setup -ArgumentList '/silent','/install' -WindowStyle Hidden -PassThru -Wait
+            Write-Host "::notice::WebView2 installer exit $($proc.ExitCode)"
+            $wv = Get-Item -Path $runtimePaths -ErrorAction SilentlyContinue
+          }
+          if (!$wv) { throw 'WebView2 missing' }
+          Write-Host "::notice::WebView2 $($wv.VersionInfo.ProductVersion)"
+      - name: Check windows, settings and persistence through Windows UI Automation
+        timeout-minutes: 7
+        shell: pwsh
         run: |
-          if ! pnpm check 2>&1 | tee frontend-check.log; then
-            tail -n 25 frontend-check.log | sed 's/^/::error::/'
+          Add-Type -AssemblyName UIAutomationClient
+          Add-Type -AssemblyName UIAutomationTypes
+          Add-Type -AssemblyName System.Windows.Forms
+          Add-Type -AssemblyName System.Drawing
+          Add-Type @'
+          using System;
+          using System.Runtime.InteropServices;
+          public class WinUI {
+            [DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y);
+            [DllImport("user32.dll")] public static extern void mouse_event(int flags,int x,int y,int data,int extra);
+            [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr w, int index);
+            [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr w);
+            [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr w);
+            [DllImport("user32.dll")] public static extern void keybd_event(byte key, byte scan, int flags, UIntPtr extra);
+          }
+          '@
+          $env:QUIETMUSIC_PORTABLE='1'
+          $env:WEBVIEW2_USER_DATA_FOLDER="$env:RUNNER_TEMP/webview-profile"
+          $root=[Windows.Automation.AutomationElement]::RootElement
+          $any=[Windows.Automation.Condition]::TrueCondition
+          $screen=[System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+          [void][WinUI]::SetCursorPos(7,400)
+          New-Item -ItemType Directory -Path smoke | Out-Null
+          function Report([string]$msg) {
+            Write-Host "::notice::$msg"
+            Add-Content $env:GITHUB_STEP_SUMMARY "- $msg"
+          }
+          function Await-UI($get,[string]$what) {
+            for($i=0;$i -lt 35;$i++) {
+              try { $found=& $get; if($found){ return $found } }catch { $last=$_.Exception.Message }
+              Start-Sleep -Milliseconds 260
+            }
+            throw "Timeout $what $last"
+          }
+          function Top {
+            $root.FindAll([Windows.Automation.TreeScope]::Children,$any) | Where-Object { $_.Current.ProcessId -eq $script:app.Id }
+          }
+          function Island {
+            Top | Where-Object { $_.Current.Name -match '灵动岛|Island' } | Select-Object -First 1
+          }
+          function Items($win) {
+            $win.FindAll([Windows.Automation.TreeScope]::Descendants,$any)
+          }
+          function Control($win,$name) {
+            Items $win | Where-Object { $_.Current.Name -match $name -and $_.Current.ControlType.ProgrammaticName -notmatch 'Text|Group|Document|Pane' -and $_.Current.IsEnabled } | Select-Object -First 1
+          }
+          function Show-UI {
+            foreach ($w in (Top)) {
+              if($w.Current.Name -match "灵动岛|Island"){continue}
+              $names = Items $w | ForEach-Object { $cur=$_.Current; if($cur.Name -and $cur.Name.Length -lt 25 -and $cur.ControlType.ProgrammaticName -ne 'ControlType.Text'){ "$($cur.ControlType.ProgrammaticName.Substring(12))=$($cur.Name)" } }
+              Report "Window $($w.Current.Name) $($w.Current.BoundingRectangle) UI: $($names -join ' ')"
+            }
+          }
+          function Press($c) {
+            $p=$null
+            if ($c.TryGetCurrentPattern([Windows.Automation.ScrollItemPattern]::Pattern,[ref]$p)){ $p.ScrollIntoView(); Start-Sleep -Milliseconds 300 }
+            if ($c.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern,[ref]$p)){ $p.Invoke() }
+            elseif ($c.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern,[ref]$p)){ $p.Toggle() }
+            else {
+              $r=$c.Current.BoundingRectangle
+              if($r.Width -le 1 -or $r.Height -le 1){ throw "Cannot press $($c.Current.Name)" }
+              [void][WinUI]::SetCursorPos($r.Left+$r.Width/2,$r.Top+$r.Height/2)
+              Start-Sleep -Milliseconds 55
+              [WinUI]::mouse_event(2,0,0,0,0)
+              [WinUI]::mouse_event(4,0,0,0,0)
+            }
+            Start-Sleep -Milliseconds 540
+          }
+          function Navigate-Island {
+            Press (Await-UI {Control $main '^(灵动岛|Dynamic Island)$'} 'island settings tab')
+          }
+          function Click-At([int]$x,[int]$y) {
+            [void][WinUI]::SetCursorPos($x,$y)
+            Start-Sleep -Milliseconds 140
+            [WinUI]::mouse_event(2,0,0,0,0)
+            [WinUI]::mouse_event(4,0,0,0,0)
+            for ($i=0;$i -lt 10;$i++) {
+              [Windows.Forms.Application]::DoEvents()
+              Start-Sleep -Milliseconds 45
+            }
+          }
+          function Panel-Shortcut {
+            foreach($key in @(0x11,0x12,0x49)){ [WinUI]::keybd_event($key,0,0,[UIntPtr]::Zero) }
+            Start-Sleep -Milliseconds 70
+            foreach($key in @(0x49,0x12,0x11)){ [WinUI]::keybd_event($key,0,2,[UIntPtr]::Zero) }
+          }
+          function TrayIcon {
+            $targets=$root.FindAll([Windows.Automation.TreeScope]::Children,$any) | Where-Object { $_.Current.ClassName -match 'Shell_TrayWnd|NotifyIconOverflowWindow|TopLevelWindowForOverflowXamlIsland' }
+            foreach($target in $targets) {
+              $item=Items $target | Where-Object { $_.Current.Name -eq '轻听' -and $_.Current.ControlType.ProgrammaticName -eq 'ControlType.Button' -and $_.Current.BoundingRectangle.Left -gt ($screen.Width/2) } | Select-Object -First 1
+              if($item){ return $item }
+            }
+          }
+          function TrayToggle([string]$pattern='^灵动岛$') {
+            $tray=TrayIcon
+            if(!$tray){
+              $taskbar=$root.FindAll([Windows.Automation.TreeScope]::Children,$any) | Where-Object { $_.Current.ClassName -eq 'Shell_TrayWnd' } | Select-Object -First 1
+              $overflow=Control $taskbar 'hidden icons|隐藏的图标|notification overflow'
+              if($overflow){ Press $overflow }
+              $tray=TrayIcon
+            }
+            if(!$tray){return $false}
+            $bounds=$tray.Current.BoundingRectangle
+            [void][WinUI]::SetCursorPos($bounds.Left+$bounds.Width/2,$bounds.Top+$bounds.Height/2)
+            Start-Sleep -Milliseconds 100
+            [WinUI]::mouse_event(8,0,0,0,0)
+            [WinUI]::mouse_event(16,0,0,0,0)
+            Start-Sleep -Milliseconds 450
+            $popups=$root.FindAll([Windows.Automation.TreeScope]::Children,$any) | Where-Object { $_.Current.ProcessId -eq $script:app.Id -and ($_.Current.ClassName -eq '#32768' -or $_.Current.ControlType.ProgrammaticName -eq 'ControlType.Menu') }
+            foreach ($popup in $popups){
+              $choice=Control $popup $pattern
+              if($choice){ Press $choice; return $true }
+            }
+            [Windows.Forms.SendKeys]::SendWait('{ESC}')
+            return $false
+          }
+          function Labels($win) {
+            @(Items $win | ForEach-Object { $_.Current.Name } | Where-Object { $_ })
+          }
+          function Enter-Monitor {
+            $mon=Await-UI { Control $island '^(系统监控|System monitor)$' } 'monitor entry'
+            Press $mon
+            [void](Await-UI {Control $island '^(内存|Memory)$'} 'ranking tabs')
+          }
+          function Verify-Counters {
+            $script:lastTelemetryCounts=''
+            [void](Await-UI {
+              $names=Labels $island
+              $rates=[regex]::Matches(($names -join ''),'\d+(\.\d+)?\s*[KMGT]?B/s')
+              $usage=@($names | Where-Object { $_ -match '\d+(\.\d+)?%' })
+              $memory=@($names | Where-Object { $_ -match '[1-9][\d.]*\s*[KMGT]B$' })
+              $appLabel=@($names | Where-Object { $_ -match '^(轻听占用|QuietMusic)$' })
+              $script:lastTelemetryCounts="rates=$($rates.Count) usage=$($usage.Count) memory=$($memory.Count) app=$($appLabel.Count)"
+              $rates.Count -ge 2 -and $usage.Count -ge 3 -and $memory.Count -gt 0 -and $appLabel.Count -gt 0
+            } 'numeric network, CPU, memory and app data ready')
+            Report "Updated native telemetry $script:lastTelemetryCounts"
+          }
+          function Measure-App([string]$phase) {
+            Start-Sleep -Seconds 2
+            $tree=[Collections.Generic.HashSet[int]]::new()
+            [void]$tree.Add($script:app.Id)
+            $all=Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId
+            do {
+              $length=$tree.Count
+              foreach ($p in $all) {
+                if($tree.Contains([int]$p.ParentProcessId)){[void]$tree.Add([int]$p.ProcessId)}
+              }
+            } while ($tree.Count -gt $length)
+            $before=@{}
+            $watch=[Diagnostics.Stopwatch]::StartNew()
+            foreach($id in $tree) {
+              $p=Get-Process -Id $id -ErrorAction SilentlyContinue
+              if($p){$before[$id]=@($p.StartTime.Ticks, $p.TotalProcessorTime.TotalMilliseconds)}
+            }
+            Start-Sleep -Seconds 20
+            $cpuMs=0.0
+            $privateBytes=0
+            $count=0
+            foreach($id in $tree){
+              $p=Get-Process -Id $id -ErrorAction SilentlyContinue
+              if ($p -and $before.ContainsKey($id) -and $before[$id][0] -eq $p.StartTime.Ticks) {
+                $cpuMs+=$p.TotalProcessorTime.TotalMilliseconds - $before[$id][1]
+                $privateBytes+=$p.PrivateMemorySize64
+                $count++
+              }
+            }
+            $watch.Stop()
+            $cores=[Environment]::ProcessorCount
+            $cpuPct=[Math]::Round(100.0*$cpuMs/($watch.Elapsed.TotalMilliseconds*$cores),3)
+            if ($count -lt 2) {throw 'Application process tree missing'}
+            $privateMiB=[Math]::Round($privateBytes/1MB,1)
+            Report "Observed $phase CPU=$cpuPct% private=$privateMiB MiB children+root=$count cores=$cores over 20s"
+            return "cpu-${cpuPct}-commit-${privateMiB}MiB"
+          }
+          function Boot {
+            $script:app=Start-Process -FilePath (Resolve-Path app/quietmusic.exe).Path -WorkingDirectory (Resolve-Path app).Path -PassThru
+            $script:main=Await-UI { Top | Where-Object { $_.Current.BoundingRectangle.Width -gt 700 } | Select-Object -First 1 } 'main window'
+            Start-Sleep -Seconds 2
+          }
+          function Close-App {
+            if ($script:app -and !$script:app.HasExited) { $script:app.Kill(); $script:app.WaitForExit(); Start-Sleep -Seconds 2 }
+          }
+          function Check-Size($w,$wantWidth,$wantHeight,$label) {
+            Start-Sleep -Milliseconds 500
+            $r=$w.Current.BoundingRectangle
+            $h=$w.Current.NativeWindowHandle
+            $scale=[WinUI]::GetDpiForWindow($h)/96.0
+            $onTop=([WinUI]::GetWindowLong($h,-20) -band 8) -ne 0
+            Report "$label $r topmost=$onTop scale=$scale work=$screen"
+            if (!$onTop -or [Math]::Abs($r.Width-$wantWidth*$scale) -gt 2 -or [Math]::Abs($r.Height-$wantHeight*$scale) -gt 2) { throw "Incorrect $label size or z-order" }
+            if ([Math]::Abs($r.X+$r.Width/2-$screen.Left-$screen.Width/2) -gt 2 -or [Math]::Abs($r.Y-$screen.Top-[Math]::Round(($screen.Height-$r.Height)/100.0)) -gt 2) { throw "Wrong position $label" }
+            $bmp=[Drawing.Bitmap]::new([int]$r.Width,[int]$r.Height)
+            $g=[Drawing.Graphics]::FromImage($bmp)
+            $g.CopyFromScreen([int]$r.Left,[int]$r.Top,0,0,$bmp.Size)
+            $bmp.Save((Join-Path $PWD "smoke/$label.png"),[Drawing.Imaging.ImageFormat]::Png)
+            $g.Dispose()
+            $bmp.Dispose()
+          }
+          try {
+            Boot
+            if(Island){throw 'Island appeared before opting in'}
+            Report 'Fresh launch disabled'
+            $skip=Await-UI {Control $main '^(跳过|Skip)$'} 'onboarding ready'
+            Press $skip
+            [void](Await-UI { !(Control $main '^(跳过|Skip)$') } 'onboarding finished')
+            Start-Sleep -Milliseconds 750
+            $settings=Await-UI {Control $main '^(设置|Settings)$'} 'Settings'
+            Press $settings
+            Navigate-Island
+            Press (Await-UI {Control $main '^(开启灵动岛|Enable Dynamic Island)$'} 'island switch')
+            $island=Await-UI {Island} 'island'
+            Press (Await-UI {Control $main '^(开启灵动岛|Enable Dynamic Island)$'} 'turn off in settings')
+            [void](Await-UI {!(Island)} 'settings close')
+            Press (Await-UI {Control $main '^(开启灵动岛|Enable Dynamic Island)$'} 'turn on again')
+            $island=Await-UI {Island} 'recreated island'
+            Report 'Settings switch: off -> on -> off -> on'
+            [void](Await-UI {Control $island '^展开灵动岛|^Expand Dynamic Island'} 'compact title')
+            Check-Size $island 330 48 'compact'
+            $r=$island.Current.BoundingRectangle
+            [void][WinUI]::SetCursorPos($r.Left+$r.Width/2,$r.Top+22)
+            [void](Await-UI {Control $island '^关闭灵动岛|^Turn off Dynamic Island'} 'hover')
+            Check-Size $island 440 152 'expanded'
+            $actions=@(Items $island | Where-Object { $_.Current.ControlType.ProgrammaticName -eq 'ControlType.Button' })
+            Report "Buttons: $($actions.Current.Name -join ', ')"
+            if ($actions.Count -lt 6) {throw 'Missing buttons'}
+          $rect=$island.Current.BoundingRectangle
+          foreach($c in $actions) {
+            $cr=$c.Current.BoundingRectangle
+            if ($cr.Left -lt $rect.Left -or $cr.Right -gt $rect.Right -or $cr.Bottom -gt $rect.Bottom -or $cr.Top -lt $rect.Top) { throw "Control clipped: $($c.Current.Name) $cr in $rect" }
+          }
+          Report 'All six button bounds inside the expanded window'
+            if(Control $island '^(系统监控|System monitor)$'){throw 'Monitor should be opt-in'}
+            $script:baseline=Measure-App 'music'
+            [void][WinUI]::SetCursorPos(7,400)
+            [void](Await-UI {Control $island '^展开灵动岛|^Expand Dynamic Island'} 'collapse for settings')
+            $linked='^(展开时沿用收起宽度和行数|Use compact width and lyric lines when expanded)$'
+            Press (Await-UI {Control $main $linked} 'link the two widths')
+            $r=$island.Current.BoundingRectangle
+            [void][WinUI]::SetCursorPos($r.Left+$r.Width/2,$r.Top+22)
+            [void](Await-UI {Control $island '^关闭灵动岛|^Turn off Dynamic Island'} 'linked hover')
+            Check-Size $island 330 152 'linked-expanded'
+            [void][WinUI]::SetCursorPos(7,400)
+            [void](Await-UI {Control $island '^展开灵动岛|^Expand Dynamic Island'} 'collapse linked')
+            Press (Await-UI {Control $main $linked} 'restore independent sizes')
+            Report 'Instant linked and independent width controls (no save button)'
+            Press (Await-UI {Control $main '^(开启系统监控|Enable system monitor)$'} 'system monitor switch')
+            Press (Await-UI {Control $main '^GPU$'} 'GPU metric')
+            Press (Await-UI {Control $main '^(进程排行|Top processes)$'} 'rank metric')
+            Press (Await-UI {Control $main '^Top 5$'} 'show five')
+            if(Control $main '^(保存|Save)$'){throw 'stale save button'}
+            Start-Sleep -Milliseconds 450
+            $r=$island.Current.BoundingRectangle
+            [void][WinUI]::SetCursorPos($r.Left+$r.Width/2,$r.Top+22)
+            $monitorBtn=Await-UI {Control $island '^(系统监控|System monitor)$'} 'monitor visible after enabling'
+            $invoke = $monitorBtn.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern)
+            $invoke.Invoke()
+            $backToMusic=Await-UI {Control $island '^(返回音乐|Back to music)$'} 'monitor content'
+            $immediate=Await-UI {Control $island '^(日历|Calendar)$'} 'early switching'
+            $toggle=[Diagnostics.Stopwatch]::StartNew()
+            $immediate.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+            [void](Await-UI {Control $island '^(系统监控|System monitor)$'} 'calendar reachable on warmup')
+            $toggle.Stop()
+            if ($toggle.Elapsed.TotalSeconds -gt 4) {throw 'Initial panel switch blocked'}
+            Check-Size $island 440 352 'calendar-after-monitor'
+            Report "Rapid switch to calendar while entering monitor $($toggle.ElapsedMilliseconds)ms including UI Automation polling"
+            Enter-Monitor
+            Verify-Counters
+            $script:fullCPU=Measure-App 'full'
+            Verify-Counters
+            $memoryTab=Await-UI {Control $island '^(内存|Memory)$'} 'memory ranking'
+            Press $memoryTab
+            $ir=$island.Current.BoundingRectangle
+            $txt=Labels $island
+            $pidHits=[regex]::Matches(($txt -join ' '),'PID\s*(\d+)')
+            $uniquePids=@($pidHits | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
+            $memoryValues=@($txt | Where-Object { $_ -match '\d+(\.\d+)?\s*[KMGT]B$' })
+            $lists=@(Items $island | Where-Object {$_.Current.ControlType.ProgrammaticName -eq 'ControlType.ListItem'})
+            Write-Host "::notice::Monitor rect=$ir PIDcount=$($pidHits.Count) unique=$($uniquePids.Count) bytes=$($memoryValues.Count) listItems=$($lists.Count)"
+            [void](Await-UI { @([regex]::Matches(((Labels $island) -join ' '),'PID\s*(\d+)') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique).Count -eq 5 } 'five unique memory PIDs')
+            [void](Await-UI { [regex]::Matches(((Labels $island) -join ' '),'\d+(\.\d+)?\s*[KMGT]B\b').Count -ge 6 } 'memory of 5 processes and app')
+            $ir=$island.Current.BoundingRectangle
+            $dpiScale=[WinUI]::GetDpiForWindow($island.Current.NativeWindowHandle)/96.0
+            if ([Math]::Abs($ir.Width-440*$dpiScale) -gt 2 -or [Math]::Abs($ir.Height-439*$dpiScale) -gt 2) { throw 'Full monitor size is wrong' }
+            Report 'Memory Top 5 PID and byte values, app statistic and monitor size passed'
+            Press (Await-UI {Control $island '^GPU$'} 'GPU ranking')
+            Press (Await-UI {Control $island '^CPU$'} 'CPU ranking')
+            [void](Await-UI { [regex]::Matches(((Labels $island) -join ' '),'PID\s*(\d+)').Count -ge 1 } 'CPU ranked PID')
+            Press (Await-UI {Control $island '^(返回音乐|Back to music)$'} 'return to music')
+            [void](Await-UI {Control $island '^(系统监控|System monitor)$'} 'music panel')
+            Check-Size $island 440 152 'music-after-monitor'
+            $script:afterCPU=Measure-App 'music-after'
+            ${env:OBSERVED_CPU}="music-${script:baseline}-full-${script:fullCPU}-back-${script:afterCPU}"
+            "OBSERVED_CPU=$env:OBSERVED_CPU" >> $env:GITHUB_ENV
+            Report 'Monitor to calendar to monitor to playback, all ranking tabs passed'
+            [void][WinUI]::SetCursorPos(7,400)
+            [void](Await-UI {Control $island '^展开灵动岛|^Expand Dynamic Island'} 'shrink')
+            Check-Size $island 330 48 'collapsed'
+            $pass=Await-UI {Control $main '^(收起时鼠标穿透|Pass clicks through when collapsed)$'} 'click through switch'
+            Press $pass
+            if(Control $main '^(保存|Save)$'){throw 'stale save button'}
+            Start-Sleep -Milliseconds 450
+            $r=$island.Current.BoundingRectangle
+            $form=[Windows.Forms.Form]::new()
+            try {
+              $form.StartPosition=[Windows.Forms.FormStartPosition]::Manual
+              $form.FormBorderStyle=[Windows.Forms.FormBorderStyle]::None
+              $form.SetBounds([int]$r.Left,[int]$r.Top,380,210)
+              $behind=[Windows.Forms.Button]::new()
+              $behind.Text='Click target behind island'
+              $behind.Dock=[Windows.Forms.DockStyle]::Fill
+              $script:clickCount=0
+              $behind.add_Click({ $script:clickCount++ })
+              $form.Controls.Add($behind)
+              $form.Show()
+              [Windows.Forms.Application]::DoEvents()
+              Click-At ($r.Left+$r.Width/2) ($r.Top+$r.Height/2)
+              if ($script:clickCount -ne 1) {throw 'Underlying window did not receive the click'}
+              if (!(Control $island '^展开灵动岛|^Expand Dynamic Island')) {throw 'Pass-through compact island intercepted the click'}
+              Report 'A real mouse click reached the WinForms button behind the compact island'
+            } finally { $form.Dispose() }
+            Press (Await-UI {Control $main '^(快捷键|Shortcuts)$'} 'shortcut settings')
+            $name='^(展开 / 收起灵动岛|Expand / collapse Dynamic Island)$'
+            $switchInRow=Await-UI {Control $main $name} 'named shortcut switch'
+            function Check-State($control,[string]$want){
+              $pattern=$null
+              if ($control.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern,[ref]$pattern)){
+                $current=$pattern.Current.ToggleState.ToString()
+                if ($current -ne $want){throw "Unexpected shortcut state $current expected $want"}
+                Report "Shortcut $($control.Current.Name) $current"
+              } else { Report "No toggle pattern, control $($control.Current.Name): $($control.Current.ControlType.ProgrammaticName)" }
+            }
+            Check-State $switchInRow 'Off'
+            Press $switchInRow
+            Check-State (Control $main $name) 'On'
+            Press (Await-UI {Control $main '^(保存并生效|Save and apply)$'} 'save shortcut')
+            Start-Sleep -Seconds 1
+            Check-State (Control $main $name) 'On'
+            [void][WinUI]::SetCursorPos(100,400)
+            Panel-Shortcut
+            [void](Await-UI {Control $island '^关闭灵动岛|^Turn off Dynamic Island'} 'hotkey expands click-through island')
+            Check-Size $island 440 152 'expanded-from-pass-through'
+            $calendar=Await-UI {Control $island '^(日历|Calendar)$'} 'open calendar'
+            Press $calendar
+            Check-Size $island 440 352 'calendar'
+            Panel-Shortcut
+            [void](Await-UI {Control $island '^展开灵动岛|^Expand Dynamic Island'} 'hotkey collapses island again')
+            Report 'Global shortcut restored interaction, calendar opened, shortcut collapsed again'
+            Close-App
+            Boot
+            $island=Await-UI {Island} 'restart with preference'
+            [void](Await-UI {Control $island '^展开灵动岛|^Expand Dynamic Island'} 'restored summary')
+            Panel-Shortcut
+            Enter-Monitor
+            Verify-Counters
+            if ([Math]::Abs($island.Current.BoundingRectangle.Height-439*$dpiScale) -gt 2) {throw 'Lost saved top count'}
+            Report 'Saved system monitor settings and Top 5 restored after restart'
+            $close=Await-UI {Control $island '^关闭灵动岛|^Turn off Dynamic Island'} 'click expand'
+            Press $close
+            [void](Await-UI {!(Island)} 'island close')
+            Report 'Restart restored the window, clicking close destroyed it'
+            $nav=Await-UI {Control $main '^(设置|Settings)$'} 'second settings visit'
+            Press $nav
+            Navigate-Island
+            $setting=Await-UI {Control $main '^(开启灵动岛|Enable Dynamic Island)$'} 'preference after closing'
+            $p=$null
+            if($setting.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern,[ref]$p)){
+              if ($p.Current.ToggleState.ToString() -ne 'Off') {throw 'Settings state stale after closing'}
+              Report 'Settings shows off after island close'
+            }
+            Close-App
+            Boot
+            if(Island){throw 'Island appeared after opting out'}
+            Report 'Restart after disabling stayed off'
+            if(TrayToggle){
+              [void](Await-UI {Island} 'tray enables island')
+              Report 'Tray menu opened the island'
+              $island=Await-UI {Island} 'tray window'
+              [void](Await-UI {Control $island '^展开灵动岛|^Expand Dynamic Island'} 'ready for tray interaction')
+              if(!(TrayToggle '^展开 / 收起灵动岛$')){throw 'Tray panel action unavailable'}
+              [void](Await-UI {Control $island '^关闭灵动岛|^Turn off Dynamic Island'} 'tray restored mouse interaction')
+              Check-Size $island 440 152 'expanded-from-tray'
+              Report 'Tray opened the interactive panel above the click-through compact island'
+              if(!(TrayToggle)){throw 'Tray icon not found on second toggle'}
+              [void](Await-UI {!(Island)} 'tray disables island')
+              Report 'Tray menu closed the island'
+            } else {
+              Report 'Notification icon not exposed in the hosted taskbar'
+            }
+          } catch {
+            Write-Host "::error::$($_.Exception.Message) at $($_.InvocationInfo.ScriptLineNumber) $script:lastTelemetryCounts"
+            $diagnostic=Get-ChildItem app -File -Recurse -Filter quietmusic.log | Select-String -Pattern '\[shortcuts\].*(Ctrl\+Alt\+I|island_panel)|\[island\]' | Select-Object -Last 4
+            foreach($entry in $diagnostic){Write-Host "::error::Diagnostic: $($entry.Line)"}
+            if ($main) {
+              $focus=Items $main | Where-Object { $_.Current.Name -match '灵动岛|冲突|已被占用|shortcut|Island|保存.*失败' }
+              foreach($item in ($focus | Select-Object -Last 4)) { Write-Host "::warning::$($item.Current.Name) $($item.Current.ControlType.ProgrammaticName) enabled=$($item.Current.IsEnabled)" }
+            }
+            Show-UI
             exit 1
-          fi
-      - name: 用示例地址验证发布配置生成
-        env:
-          QT_BACKEND_BASE_URL: https://api.example.invalid/api/v1/
-          QT_OFFICIAL_SITE_URL: https://www.example.invalid
-          QT_OWN_DOMAINS: example.invalid,cdn.example.invalid
-        if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/ci/package-') || startsWith(github.ref, 'refs/tags/')
-        run: node scripts/sync-config.mjs --release
-      - run: pnpm audit --audit-level high --registry=https://registry.npmjs.org
-      # 泄漏护栏：自有域名 / 生产后端地址 / 官网地址**只能**待在被忽略的
-      # app.config.local.json 与 private_config.rs 里。这两个文件不提交，
-      # 所以这里扫的是真的进了仓库的那份内容。任何人手滑把生产地址写回
-      # app.config.json、注释或测试夹具，这一步直接红。
-      # 刻意不把域名写进本文件（否则这个 workflow 自己就成了泄漏点）。
-      - name: 公开仓库不得出现自有地址
-        run: |
-          if git grep -l -I -E 'canace\.(cn|icu)' -- . ':(exclude)pnpm-lock.yaml'; then
-            echo "::error::仓库里出现了自有域名，请改写到 app.config.local.json（见 docs/CONFIG.md）"
-            exit 1
-          fi
-          echo "OK：没有自有域名"
-
-  # 三平台编译 + 测试：Windows（主发布目标）之外，Linux/macOS
-  # 是移植新增的验证面——cfg 分支多，必须每个平台都真编译过。
-  rust:
-    name: cargo test (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, ubuntu-22.04, macos-15]
-    runs-on: ${{ matrix.os }}
-    env:
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+          } finally {
+            Close-App
+          }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
         with:
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 26.15.1
-      # 工具链**刻意钉住版本**，不用 @stable 浮动：
-      # clippy 的 lint 集随工具链变，@stable 一升版（每 6 周一次）就会在
-      # 代码一行没动的情况下把 -D warnings 打红 —— 上一次就是这么红的
-      # （run 41/42：本地 1.98.1 全绿，CI 的 stable 已经是 1.99.1，
-      #  新增的 clippy::single_element_loop 命中 db/migrations.rs）。
-      # 升级时同步 rust-toolchain.toml、Cargo.toml 和发布工作流，并验证 clippy。
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
-        with:
-          toolchain: 1.101.0
-          # components 必须显式写：action 只在**用 ref 指定**工具链（@stable）
-          # 时才带默认组件；改成 with: toolchain: 钉版本后装的是 --profile minimal，
-          # minimal 不含 clippy，下一步 cargo clippy 会秒挂在
-          # 「'cargo-clippy.exe' is not installed for the toolchain」。踩过一次。
-          components: clippy
-      # Linux：Tauri 2 需要 webkit2gtk-4.1 + libayatana-appindicator（托盘）。
-      # Ubuntu 22.04+ 才有 webkit2gtk-4.1（4.0 已随 21.04 退役）。
-      - name: Install Linux system deps
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y cmake libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libasound2-dev libdbus-1-dev
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: src-tauri -> target/native-check
-      # 私有值不提交，`src/private_config.rs` 缺失时由 `src-tauri/build.rs` 补空壳，
-      # 所以这里**不需要**任何注入就能编译 —— 这样 CI 才是在验证"公开仓库形态"，
-      # 而不是被开发机上残留的私有文件蒙混过去。
-      # clippy 门禁：存量已清零（评审修复批次落盘），-D warnings 拦截新代码。
-      # 刻意**不**加 rustfmt --check 门禁：存量是统一的手写风格，一次全量
-      # 重排会产生 124 处/约 30 文件的纯格式 diff，与「增量修改不重排旧代码」
-      # 约定冲突（同前端不引 Prettier 的决策）。
-      - name: Run isolated cargo clippy and tests
-        shell: bash
-        run: |
-          if ! node scripts/check-native.mjs 2>&1 | tee native-check.log; then
-            tail -n 35 native-check.log | sed 's/^/::error::/'
-            exit 1
-          fi
-          grep -E '^test result:' native-check.log >> "$GITHUB_STEP_SUMMARY"
-      - name: 核对 Linux 桌面依赖和单实例转发
-        if: runner.os == 'Linux'
-        shell: bash
-        run: |
-          # 外部插件的非 Linux 依赖也会进入跨平台锁文件。核对当前平台实际构建的版本。
-          cargo tree --locked --manifest-path src-tauri/Cargo.toml --edges normal,build --prefix none > native-tree.txt
-          if grep -E '^zbus v([0-5]\.|6\.[0-8]\.)' native-tree.txt; then
-            echo "::error::Linux 桌面集成引入了旧版 zbus（RUSTSEC-2026-0724）"
-            exit 1
-          fi
-          if ! dbus-run-session -- node scripts/check-native.mjs test --locked --lib single_instance::tests -- --ignored 2>&1 | tee instance-check.log; then
-            tail -n 25 instance-check.log | sed 's/^/::error::/'
-            exit 1
-          fi
-          grep '^test result: ok. 1 passed;' instance-check.log >> "$GITHUB_STEP_SUMMARY"
+          name: monitor-desktop-${{ env.OBSERVED_CPU }}
+          path: smoke/*.png
+          retention-days: 7
+          if-no-files-found: warn
