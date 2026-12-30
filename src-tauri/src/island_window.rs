@@ -8,6 +8,8 @@ use tauri::{
 use crate::db::Database;
 use crate::db::store::{get_setting, set_setting};
 use crate::ipc_guard::ISLAND_WINDOW_LABEL;
+use crate::island_monitor::{MonitorOptions, Sampler, Snapshot};
+use std::sync::Arc;
 use crate::{AppState, MAIN_WINDOW_LABEL, tray};
 
 const ENABLED_KEY: &str = "island.enabled";
@@ -41,6 +43,7 @@ pub struct IslandOptions {
     calendar_on_idle: bool,
     sunday_first: bool,
     hour12: bool,
+    monitor: MonitorOptions,
 }
 
 impl Default for IslandOptions {
@@ -63,6 +66,7 @@ impl Default for IslandOptions {
             calendar_on_idle: false,
             sunday_first: false,
             hour12: false,
+            monitor: MonitorOptions::default(),
         }
     }
 }
@@ -76,6 +80,7 @@ impl IslandOptions {
         self.expanded_lines = self.expanded_lines.clamp(1, 3);
         self.opacity = self.opacity.clamp(20, 100);
         self.font_size = self.font_size.clamp(12, 20);
+        self.monitor = self.monitor.normalized();
         self
     }
 }
@@ -87,6 +92,7 @@ enum View {
     Music,
     Lyrics,
     Calendar,
+    Monitor,
 }
 
 impl View {
@@ -106,6 +112,15 @@ impl View {
                 (width.max(380.0), 191.0 + 19.0 * (lines - 1.0) + extra * (lines + 1.0) + translation)
             }
             Self::Calendar => (width.max(380.0), 352.0),
+            Self::Monitor => (width.max(400.0), options.monitor.height()),
+        }
+    }
+
+    fn monitor_plan(self, options: MonitorOptions) -> Option<MonitorOptions> {
+        match self {
+            Self::Compact => options.compact_plan(),
+            Self::Monitor if options.enabled => Some(options),
+            _ => None,
         }
     }
 
@@ -119,6 +134,7 @@ impl View {
 struct IslandState {
     options: IslandOptions,
     view: View,
+    sampler: Option<Arc<tokio::sync::Mutex<Sampler>>>,
 }
 
 type WindowOps = tokio::sync::Mutex<IslandState>;
@@ -223,7 +239,7 @@ pub fn restore(app: &AppHandle) -> Result<(), String> {
     let options = state.db.as_deref()
         .and_then(|db| load_options(db).map_err(|e| log::warn!("[island] {e}")).ok())
         .unwrap_or_default();
-    app.manage(WindowOps::new(IslandState { options, view: View::Compact }));
+    app.manage(WindowOps::new(IslandState { options, ..Default::default() }));
     if let Some(db) = &state.db && preference(db)? {
         create(app, options)?;
     }
@@ -253,12 +269,13 @@ pub async fn set_island_options(window: WebviewWindow, options: IslandOptions) -
     let island = app.get_webview_window(ISLAND_WINDOW_LABEL);
     let previous = state.options;
     let view = state.view;
-    let needs_layout = view.dimensions(options) != view.dimensions(previous)
+    let next_view = if view == View::Monitor && !options.monitor.enabled { View::Music } else { view };
+    let needs_layout = next_view.dimensions(options) != view.dimensions(previous)
         || view.ignores_mouse(options) != view.ignores_mouse(previous)
         || (options.x, options.y, options.shape) != (previous.x, previous.y, previous.shape);
     let save = || -> Result<(), String> {
         if let Some(win) = &island && needs_layout {
-            layout(win, options, state.view).map_err(|e| format!("调整灵动岛失败：{e}"))?;
+            layout(win, options, next_view).map_err(|e| format!("调整灵动岛失败：{e}"))?;
         }
         db.with(|conn| set_setting(conn, OPTIONS_KEY, &json))
     };
@@ -268,6 +285,10 @@ pub async fn set_island_options(window: WebviewWindow, options: IslandOptions) -
         }
         return Err(e);
     }
+    if previous.monitor != options.monitor {
+        state.sampler = None;
+    }
+    state.view = next_view;
     state.options = options;
     if let Some(win) = island {
         let _ = win.emit_to(ISLAND_WINDOW_LABEL, "island-options", options);
@@ -305,6 +326,7 @@ async fn change(app: &AppHandle, requested: Option<bool>) -> Result<bool, String
             save(db, previous)?;
             return Err(e);
         }
+        runtime.sampler = None;
         runtime.view = View::Compact;
         tray::sync_island_checked(app, enabled);
         let _ = app.emit_to(MAIN_WINDOW_LABEL, "island-window-changed", enabled);
@@ -340,6 +362,7 @@ pub async fn set_island_expanded(
     expanded: bool,
     lyrics: bool,
     calendar: Option<bool>,
+    monitor: Option<bool>,
 ) -> Result<(), String> {
     if window.label() != ISLAND_WINDOW_LABEL {
         return Err("仅灵动岛可调整自身大小".into());
@@ -348,6 +371,8 @@ pub async fn set_island_expanded(
     let mut state = ops.lock().await;
     let view = if !expanded {
         View::Compact
+    } else if monitor == Some(true) && state.options.monitor.enabled {
+        View::Monitor
     } else if calendar == Some(true) {
         View::Calendar
     } else if lyrics {
@@ -362,8 +387,28 @@ pub async fn set_island_expanded(
         let _ = layout(&window, state.options, state.view);
         return Err(format!("调整灵动岛失败：{e}"));
     }
+    state.sampler = None;
     state.view = view;
     Ok(())
+}
+
+#[tauri::command]
+pub async fn sample_island_monitor(window: WebviewWindow) -> Result<Snapshot, String> {
+    if window.label() != ISLAND_WINDOW_LABEL {
+        return Err("仅限灵动岛读取系统状态".into());
+    }
+    // Native preferences and the actual window view determine the fields. The caller
+    // cannot expand the scope. Release the layout lock before any OS collection.
+    let (plan, mut sampler) = {
+        let ops = window.state::<WindowOps>();
+        let mut state = ops.lock().await;
+        let plan = state.view.monitor_plan(state.options.monitor).ok_or("监控未启用")?;
+        let sampler = state.sampler.get_or_insert_with(Arc::default).clone();
+        (plan, sampler.try_lock_owned().map_err(|_| "正在采样")?)
+    };
+    tauri::async_runtime::spawn_blocking(move || sampler.sample(plan))
+        .await
+        .map_err(|_| "系统状态读取失败".into())
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -402,6 +447,24 @@ mod tests {
         assert!(preference(&db).unwrap());
         save(&db, false).unwrap();
         assert!(!preference(&db).unwrap());
+    }
+
+    #[test]
+    fn only_visible_monitor_fields_are_sampled() {
+        use crate::island_monitor::Compact;
+        let mut options = MonitorOptions { compact: Compact::Network, top: true, gpu: true, ..Default::default() };
+        assert!(View::Monitor.monitor_plan(options).is_none());
+        assert!(View::Compact.monitor_plan(options).is_none());
+        options.enabled = true;
+        assert!(View::Monitor.monitor_plan(options).unwrap().top);
+        let plan = View::Compact.monitor_plan(options).unwrap();
+        assert!(plan.network);
+        assert!(!(plan.app || plan.top || plan.cpu || plan.gpu || plan.memory));
+        for view in [View::Calendar, View::Music, View::Lyrics] {
+            assert!(view.monitor_plan(options).is_none());
+        }
+        options.network = false;
+        assert!(View::Compact.monitor_plan(options.normalized()).is_none());
     }
 
     #[test]

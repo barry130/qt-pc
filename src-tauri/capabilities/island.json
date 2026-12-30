@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "island-capability",
-  "description": "灵动岛只订阅当前播放摘要，窗口和播放命令由原生侧限制。",
+  "description": "灵动岛订阅播放摘要，并按本机偏好读取可见的系统指标。窗口和播放命令由原生侧限制。",
   "platforms": ["windows"],
   "windows": ["island"],
   "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]

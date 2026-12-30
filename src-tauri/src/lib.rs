@@ -26,6 +26,8 @@ pub mod file_assoc;
 pub mod file_logger;
 pub mod ipc_guard;
 #[cfg(target_os = "windows")]
+mod island_monitor;
+#[cfg(target_os = "windows")]
 mod island_window;
 /// 库体检（B11）：丢文件 / 零播放 / 超长未分轨三张清单，只读查询 + 忽略清单
 pub mod library_health;
@@ -970,6 +972,8 @@ pub fn run() {
             island_window::set_island_expanded,
             #[cfg(target_os = "windows")]
             island_window::island_action,
+            #[cfg(target_os = "windows")]
+            island_window::sample_island_monitor,
             cmd_get_file_association_state,
             cmd_register_file_associations,
             cmd_unregister_file_associations,

@@ -1,10 +1,15 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { AudioLines, CalendarDays, MousePointer2, Music2, PanelTop, Type } from "lucide-react";
-import { Button, FormRow, Segmented, Switch } from "@/components/ui";
+import {
+  Activity, ArrowDownUp, AudioLines, CalendarDays, Cpu, Gpu, ListOrdered, MemoryStick,
+  MousePointer2, Music2, PanelTop, Type,
+} from "lucide-react";
+import { Button, FormRow, Segmented, Select, Switch } from "@/components/ui";
 import { useIslandEnabled } from "@/hooks/useIslandEnabled";
 import { useT } from "@/lib/i18n";
 import { errMsg } from "@/lib/utils";
-import { getIslandOptions, islandDefaults, setIslandEnabled, setIslandOptions, type IslandOptions } from "@/services/island";
+import {
+  getIslandOptions, islandDefaults, setIslandEnabled, setIslandOptions, type IslandOptions, type MonitorOptions,
+} from "@/services/island";
 
 type RangeKey = "width" | "x" | "y" | "opacity" | "fontSize";
 type ToggleKey = "showCover" | "showWaveform" | "showTranslation" | "clickThrough" | "hoverExpand" | "idleClock" | "calendarOnIdle" | "sundayFirst";
@@ -46,7 +51,9 @@ function Preview({ options }: { options: IslandOptions }) {
               style={{ height: (options.fontSize - 8) / 2 }} />
           ))}
         </div>
-        {options.showWaveform && <AudioLines size={15} className="shrink-0 text-indigo-200" />}
+        {options.monitor.enabled && options.monitor.compact !== "off"
+          ? <Activity size={15} className="shrink-0 text-emerald-200" />
+          : options.showWaveform && <AudioLines size={15} className="shrink-0 text-indigo-200" />}
       </div>
     </div>
   );
@@ -60,6 +67,79 @@ function Group({ title, icon, children }: { title: string; icon: ReactNode; chil
       </h2>
       <div className="divide-y divide-border/60">{children}</div>
     </section>
+  );
+}
+
+const monitorItems = [
+  ["cpu", "island.monitorCpu", Cpu],
+  ["memory", "island.monitorMemory", MemoryStick],
+  ["gpu", "island.monitorGpu", Gpu],
+  ["network", "island.monitorNetwork", ArrowDownUp],
+  ["app", "island.monitorApp", Music2],
+  ["top", "island.monitorTop", ListOrdered],
+] as const;
+
+function MonitorPreferences({ value, onChange }: {
+  value: MonitorOptions;
+  onChange: (next: MonitorOptions) => void;
+}) {
+  const tr = useT();
+  const selected = monitorItems.filter(([key]) => value[key]);
+  const compactItems = selected.filter(([key]) => key !== "app" && key !== "top");
+
+  function change(patch: Partial<MonitorOptions>) {
+    const next = { ...value, ...patch };
+    if (next.compact !== "off" && !next[next.compact]) next.compact = "off";
+    onChange(next);
+  }
+
+  return (
+    <Group title={tr("island.monitor")} icon={<Activity size={16} />}>
+      <FormRow title={tr("island.monitorEnable")}>
+        <Switch checked={value.enabled} label={tr("island.monitorEnable")}
+          onToggle={() => change({ enabled: !value.enabled })} />
+      </FormRow>
+      {value.enabled && <>
+        <div className="py-3" role="group" aria-label={tr("island.monitorMetrics")}>
+          <div className="mb-2 text-sm">{tr("island.monitorMetrics")}</div>
+          <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,9.5rem),1fr))] gap-2">
+            {monitorItems.map(([key, label, Icon]) => (
+              <label key={key} className="flex cursor-pointer items-center gap-2 rounded-lg border border-border/70 px-3 py-2.5 text-sm hover:bg-muted/60 has-checked:border-primary/35 has-checked:bg-primary/5 has-disabled:cursor-default">
+                <Icon aria-hidden size={15} className={value[key] ? "text-primary" : "text-muted-foreground"} />
+                {tr(label)}
+                <input type="checkbox" className="ml-auto size-4 shrink-0 accent-primary"
+                  checked={value[key]} disabled={value[key] && selected.length === 1}
+                  onChange={() => change({ [key]: !value[key] })} />
+              </label>
+            ))}
+          </div>
+        </div>
+        {value.top && <FormRow title={tr("island.monitorRank")}>
+          <Segmented<MonitorOptions["count"]> value={value.count} label={tr("island.monitorRank")}
+            options={[{ value: 3, label: "Top 3" }, { value: 5, label: "Top 5" }]}
+            onChange={count => change({ count })} />
+        </FormRow>}
+        <FormRow title={tr("island.monitorInterval")}>
+          <Segmented<MonitorOptions["interval"]> value={value.interval} label={tr("island.monitorInterval")}
+            options={([2, 5, 10] as const).map(seconds => ({
+              value: seconds, label: seconds + " " + tr("island.monitorUnit"),
+            }))}
+            onChange={interval => change({ interval })} />
+        </FormRow>
+        <FormRow title={tr("island.monitorCompact")} controlClassName="w-36">
+          <Select aria-label={tr("island.monitorCompact")} value={value.compact}
+            disabled={!compactItems.length}
+            onChange={event => change({ compact: event.target.value as MonitorOptions["compact"] })}>
+            <option value="off">{tr("island.monitorOff")}</option>
+            {compactItems.map(([key, label]) => <option key={key} value={key}>{tr(label)}</option>)}
+          </Select>
+        </FormRow>
+        <FormRow title={tr("island.monitorOpen")}>
+          <Switch label={tr("island.monitorOpen")} checked={value.openFirst}
+            onToggle={() => change({ openFirst: !value.openFirst })} />
+        </FormRow>
+      </>}
+    </Group>
   );
 }
 
@@ -145,7 +225,10 @@ export function IslandPreferences() {
   }
 
   const dirty = draft !== null && saved !== null && (Object.keys(islandDefaults) as (keyof IslandOptions)[])
-    .some(key => draft[key] !== saved[key]);
+    .some(key => key === "monitor"
+      ? (Object.keys(islandDefaults.monitor) as (keyof MonitorOptions)[])
+        .some(field => draft.monitor[field] !== saved.monitor[field])
+      : draft[key] !== saved[key]);
   return (
     <div className="space-y-4">
       <div className="rounded-2xl border border-border/65 bg-card px-4 sm:px-5">
@@ -186,9 +269,10 @@ export function IslandPreferences() {
             {range("opacity", !draft.clickThrough)}
             {toggle("hoverExpand", draft.clickThrough ? tr("island.hoverDisabled") : undefined, draft.clickThrough)}
           </Group>
+          <MonitorPreferences value={draft.monitor} onChange={monitor => update("monitor", monitor)} />
           <Group title={tr("island.widgets")} icon={<CalendarDays size={16} />}>
             {toggle("idleClock")}
-            {toggle("calendarOnIdle")}
+            {toggle("calendarOnIdle", undefined, draft.monitor.enabled && draft.monitor.openFirst)}
             {toggle("sundayFirst")}
             <FormRow title={tr("island.hour12")}>
               <Segmented value={draft.hour12 ? "12" : "24"} label={tr("island.hour12")}
