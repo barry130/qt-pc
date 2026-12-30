@@ -145,7 +145,7 @@ function searchRecording(text: string, version: string = "", query: boolean = fa
   }
   title = (title + text.substring(offset)).trim();
   // 「晴天 Live 周杰伦」允许夹在歌名和歌手之间。保留 Live Forever 等原名的首词。
-  const marker = /\b(?:live|concert|remix|dj|instrumental|karaoke|off[ -]?vocal|acoustic|unplugged|demo|cover|mv|remaster(?:ed)?|re[ -]?record(?:ed)?|medley|radio edit)\b(?: version)?|(?:现场|演唱会|伴奏|翻唱|混音|重制|重录|重新录制|不插电|片段|试听|铃声|串烧|加速|慢速|升调|降调|消音|纯音乐|视频)版?|原声版/gi;
+  const marker = /\b(?:live|concert|remix|dj|instrumental|karaoke|off[ -]?vocal|acoustic|unplugged|demo|cover|mv|remaster(?:ed)?|re[ -]?record(?:ed)?|medley|radio edit)\b(?: version|版)?|(?:现场|演唱会|伴奏|翻唱|混音|重制|重录|重新录制|不插电|片段|试听|铃声|串烧|加速|慢速|升调|降调|消音|纯音乐|视频)版?|原声版/gi;
   let base = "";
   let suffix: string[] = [];
   offset = 0;

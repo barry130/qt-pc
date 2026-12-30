@@ -24,7 +24,7 @@ vi.mock("@/services/ipc", () => ({
 }));
 
 import { runCheck } from "@/hooks/useUpdateCheck";
-import { astralAppUpdate } from "@/services/ipc";
+import { astralAppUpdate, runUpdateBrowser } from "@/services/ipc";
 import { UpdateDialog } from "@/components/update/UpdateDialog";
 import { useUpdateStore } from "@/stores/update";
 import type { AppUpdateInfo } from "@/types";
@@ -150,6 +150,34 @@ describe("更新提醒策略", () => {
     request.mockRejectedValueOnce(new Error("offline"));
     await expect(runCheck(setUpdate)).rejects.toThrow("offline");
     expect(useUpdateStore.getState().info).toEqual(forced);
+  });
+
+  it("Windows 仅有下载页时只显示浏览器入口，空链接不启动安装", async () => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows NT 10.0");
+    request.mockResolvedValueOnce({ ...info(), downloadUrl: null, browserUrl: " https://example.com/download " });
+    await runCheck(setUpdate);
+    render(<UpdateDialog />);
+    expect(screen.queryByText("立即更新")).toBeNull();
+    fireEvent.click(screen.getByText("浏览器下载"));
+    expect(runUpdateBrowser).toHaveBeenCalledWith("https://example.com/download");
+    cleanup();
+
+    request.mockResolvedValueOnce({ ...info(), downloadUrl: "  ", browserUrl: null });
+    await runCheck(setUpdate);
+    render(<UpdateDialog />);
+    expect(screen.queryByText("立即更新")).toBeNull();
+    expect(screen.queryByText("浏览器下载")).toBeNull();
+    expect(screen.getByText(/未提供本平台的下载地址/)).toBeTruthy();
+  });
+
+  it("Windows 仅有安装包时可直接更新，浏览器也使用当前架构直链", async () => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows NT 10.0");
+    request.mockResolvedValueOnce({ ...info(), browserUrl: null });
+    await runCheck(setUpdate);
+    render(<UpdateDialog />);
+    expect(screen.getByText("立即更新")).toBeTruthy();
+    fireEvent.click(screen.getByText("浏览器下载"));
+    expect(runUpdateBrowser).toHaveBeenCalledWith("https://example.com/app.exe");
   });
 
   it("同版与旧版不升级，手动检查与启动检查重叠时总是展示一次", async () => {

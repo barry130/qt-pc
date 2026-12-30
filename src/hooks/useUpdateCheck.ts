@@ -26,6 +26,8 @@ async function fetchUpdate(): Promise<AppUpdateInfo | null> {
     ...update,
     versionCode,
     versionInfo: update.versionInfo ?? "",
+    browserUrl: update.browserUrl?.trim() ?? "",
+    downloadUrl: update.downloadUrl?.trim() ?? "",
     updateType: String(update.updateType ?? "1"),
     isForce: Number(update.isForce) === 1 ? 1 : 0,
   };

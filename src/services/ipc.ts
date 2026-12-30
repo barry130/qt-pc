@@ -2007,7 +2007,13 @@ export async function buildDiagnostics(): Promise<DiagnosticBundle> {
   return invoke("build_diagnostics");
 }
 
-export async function astralAppUpdate(): Promise<AppUpdateInfo | null> {
+/** Astral 可只下发下载页，或暂未提供当前架构的安装包。 */
+type AppUpdateResponse = Omit<AppUpdateInfo, "browserUrl" | "downloadUrl"> & {
+  browserUrl?: string | null;
+  downloadUrl?: string | null;
+};
+
+export async function astralAppUpdate(): Promise<AppUpdateResponse | null> {
   return invoke("astral_app_update");
 }
 

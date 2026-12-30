@@ -62,6 +62,8 @@ it("同一版本的不同写法合并，组合版本、原名括号和未知版�
   const song = (title: string, version = "") => track("1", title, "周杰伦", { version });
   expect(searchSongKey(song("晴天 (Live)", "Acoustic"))).toBe(searchSongKey(song("晴天（不插电）", "演唱会版")));
   expect(searchSongKey(song("晴天 Live"))).toBe(searchSongKey(song("晴天", "Concert")));
+  expect(searchSongKey(song("循环 Live版"))).toBe(searchSongKey(song("循环 (Live版)")));
+  expect(rankSongResults([song("循环", "Live")], "循环 Live版").matched).toBe(true);
   expect(searchSongKey(song("晴天 (Live)"))).not.toBe(searchSongKey(song("晴天", "Live Acoustic")));
   expect(searchSongKey(song("晴天（序）"))).not.toBe(searchSongKey(song("晴天")));
   expect(searchSongKey(song("晴天", "2020限定"))).not.toBe(searchSongKey(song("晴天")));

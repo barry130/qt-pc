@@ -58,9 +58,9 @@ function UpdateContent({ info }: { info: AppUpdateInfo }): React.JSX.Element {
   // （downloadUrl 由后端按本机 type 1103/1104/1105 分别下发，本身就是本平台的包，
   // 所以退回它不会把 Linux 用户送到 Windows 安装包）。两者都为空时不显示按钮，
   // 避免出现点了没反应的死按钮。
-  const browserTarget =
-    info.browserUrl && info.browserUrl.length > 0 ? info.browserUrl : info.downloadUrl;
+  const browserTarget = info.browserUrl || info.downloadUrl;
   const canBrowserDownload = browserTarget.length > 0;
+  const canInstall = supportsInAppUpdate() && info.downloadUrl.length > 0;
 
   const startDownload = async (): Promise<void> => {
     setPhase("downloading");
@@ -87,7 +87,8 @@ function UpdateContent({ info }: { info: AppUpdateInfo }): React.JSX.Element {
 
   const openBrowser = async (): Promise<void> => {
     if (!canBrowserDownload) return;
-    await ipc.runUpdateBrowser(browserTarget).catch(() => {});
+    setError(null);
+    await ipc.runUpdateBrowser(browserTarget).catch((err: unknown) => setError(errMsg(err)));
   };
 
   // 底部按钮区走 Modal 的 footer（固定底边、不随正文滚动）。下载中 / 出错 / 已启动
@@ -114,7 +115,7 @@ function UpdateContent({ info }: { info: AppUpdateInfo }): React.JSX.Element {
             浏览器下载
           </button>
         )}
-        {supportsInAppUpdate() && (
+        {canInstall && (
           <button
             type="button"
             onClick={() => void startDownload()}
@@ -184,7 +185,7 @@ function UpdateContent({ info }: { info: AppUpdateInfo }): React.JSX.Element {
         </p>
       )}
       {error && <p className="mt-3 text-xs text-destructive">{error}</p>}
-      {phase === "idle" && !canBrowserDownload && !supportsInAppUpdate() && (
+      {phase === "idle" && !canBrowserDownload && (
         <p className="mt-3 text-xs text-muted-foreground">
           后端未提供本平台的下载地址，请到官网下载页手动更新。
         </p>
