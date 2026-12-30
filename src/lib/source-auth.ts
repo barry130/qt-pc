@@ -376,7 +376,6 @@ export function refreshAllSourceAccounts(
   reason?: string,
 ): Promise<{ checked: number; rotated: number }> {
   if (keepaliveInFlight !== null) return keepaliveInFlight;
-  bindInjectionHooks();
   const round = (async () => {
     await waitSourcePolicy();
     const accounts = await readSourceAuthAccounts();
@@ -387,6 +386,7 @@ export function refreshAllSourceAccounts(
       const account = accounts[source];
       // 等待上一平台时，用户可能已经退出、更换账号或确认凭据过期。
       if (account.expired || !sourceEnabled(source) || readSourceAuthAccountsSync()[source] !== account) continue;
+      bindInjectionHooks();
       const policyToken = sourcePolicyRevision();
       const epoch = metaInjectionEpoch;
       const current = () => epoch === metaInjectionEpoch && policyToken === sourcePolicyRevision() &&
