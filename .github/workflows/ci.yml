@@ -364,7 +364,9 @@ jobs:
             Click-Ranking '^GPU$'
             Click-Ranking '^CPU$'
             [void](Await-UI { [regex]::Matches(((Text-Runs $island) -join ' '),'PID\s*(\d+)').Count -ge 1 } 'CPU ranked PID')
-            Press (Await-UI {Control $island '^(返回音乐|Back to music)$'} 'return to music')
+            $returnButton=Await-UI {Control $island '^(返回音乐|Back to music)$'} 'return to music'
+            $target=$returnButton.Current.BoundingRectangle
+            Click-At ($target.X + $target.Width/2) ($target.Y + $target.Height/2)
             [void](Await-UI {Control $island '^(系统监控|System monitor)$'} 'music panel')
             Check-Size $island 440 152 'music-after-monitor'
             $script:afterCPU=Measure-App 'music-after'
@@ -467,7 +469,8 @@ jobs:
             }
           } catch {
             Write-Host "::error::$($_.Exception.Message) at $($_.InvocationInfo.ScriptLineNumber) $script:lastTelemetryCounts"
-            if ($script:rowState) { Write-Host "::error::Memory rows $script:rowState tokens=$script:shape" }
+            if ($script:rowState -and $_.Exception.Message -match 'process IDs|ranking') { Write-Host "::error::Memory rows $script:rowState tokens=$script:shape" }
+            if ($island) { Write-Host "::error::Island on failure $($island.Current.BoundingRectangle) cursor=$([System.Windows.Forms.Cursor]::Position)" }
             $diagnostic=Get-ChildItem app -File -Recurse -Filter quietmusic.log | Select-String -Pattern '\[shortcuts\].*(Ctrl\+Alt\+I|island_panel)|\[island\]' | Select-Object -Last 4
             foreach($entry in $diagnostic){Write-Host "::error::Diagnostic: $($entry.Line)"}
             if ($main) {
