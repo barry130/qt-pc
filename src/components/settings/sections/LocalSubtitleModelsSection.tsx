@@ -9,6 +9,8 @@ import { chooseSubtitleModelDirectory, subtitleModelDirectory } from "@/services
 import { errMsg } from "@/lib/utils";
 import { useLiveCaptionStore } from "@/stores/liveSubtitles";
 import { useT } from "@/lib/i18n";
+import { Captions, Mic2, Radio } from "lucide-react";
+import { SettingsGroup } from "../SettingsSurface";
 
 function ModelPathRow(props: {
   label: string;
@@ -21,10 +23,9 @@ function ModelPathRow(props: {
     <SettingRow
       title={<label htmlFor={id}>{props.label}</label>}
       controlClassName="min-w-[min(100%,15rem)] max-w-md flex-[2_1_16rem]"
-      className="py-0 codex:py-0"
     >
-      <div className="flex items-center gap-2">
-        <Input readOnly id={id} value={props.value ?? ""} title={props.value} placeholder={props.placeholder} />
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        <Input className="min-w-[min(100%,10rem)] flex-1" readOnly id={id} value={props.value ?? ""} title={props.value} placeholder={props.placeholder} />
         {props.children}
       </div>
     </SettingRow>
@@ -186,32 +187,34 @@ export function LocalSubtitleModelsSection(): React.JSX.Element {
   const busy = loadingDirectory || directoryBusy || picking || whisperBusy || savingLiveEngine || liveStarting || livePickingEngine || liveRemoving || live?.downloading === true || liveSessionActive;
   const selectDisabled = loadingDirectory || directoryBusy || picking || whisperBusy || savingLiveEngine || liveStarting || livePickingEngine || liveRemoving || live?.downloading === true || liveSessionActive;
 
-  return <div className="divide-y divide-border">
-    <p className="py-3 text-sm leading-relaxed text-muted-foreground">{tr("settings.ai.subtitleIntro")}</p>
-    <SettingRow title={tr("settings.ai.subtitleDirectory")} description={tr("settings.ai.subtitleDirectoryHint")}>
-      <DirPicker path={directory || "…"} busy={busy} onChoose={() => void chooseDirectory(false)} onReset={() => void chooseDirectory(true)} />
-    </SettingRow>
-    <SettingRow title={tr("settings.ai.subtitleLiveEngine")} description={tr("settings.ai.subtitleLiveEngineHint")}>
-      <Select aria-label={tr("settings.ai.subtitleLiveEngine")} value={liveEngine} disabled={selectDisabled} onChange={event => void chooseLiveEngine(event.target.value)}>
-        <option value="auto">{tr("settings.ai.subtitleLiveEngineAuto")}</option>
-        <option value="sensevoice">SenseVoice</option>
-        <option value="whisper">Whisper</option>
-      </Select>
-    </SettingRow>
-    <section aria-labelledby="subtitle-whisper-title" className="space-y-3 py-4">
-      <h2 id="subtitle-whisper-title" className="text-sm font-semibold text-foreground">{tr("settings.ai.subtitleWhisper")}</h2>
-      <WhisperDownload installed={loadingDirectory ? null : offline?.ready === true} disabled={selectDisabled} onInstalled={refreshWhisper} onBusy={onWhisperBusy} />
+  return <div className="space-y-4">
+    <SettingsGroup title={tr("settings.group.subtitle")} icon={Captions}>
+      <p className="py-3 text-xs leading-relaxed text-muted-foreground">{tr("settings.ai.subtitleIntro")}</p>
+      <SettingRow title={tr("settings.ai.subtitleDirectory")} description={tr("settings.ai.subtitleDirectoryHint")}>
+        <DirPicker path={directory || "…"} busy={busy} onChoose={() => void chooseDirectory(false)} onReset={() => void chooseDirectory(true)} />
+      </SettingRow>
+      <SettingRow title={tr("settings.ai.subtitleLiveEngine")} description={tr("settings.ai.subtitleLiveEngineHint")}>
+        <Select wrapperClassName="w-44 max-w-full" aria-label={tr("settings.ai.subtitleLiveEngine")} value={liveEngine} disabled={selectDisabled} onChange={event => void chooseLiveEngine(event.target.value)}>
+          <option value="auto">{tr("settings.ai.subtitleLiveEngineAuto")}</option>
+          <option value="sensevoice">SenseVoice</option>
+          <option value="whisper">Whisper</option>
+        </Select>
+      </SettingRow>
+    </SettingsGroup>
+    <SettingsGroup title={tr("settings.ai.subtitleWhisper")} icon={Mic2}>
+      <div className="py-3">
+        <WhisperDownload installed={loadingDirectory ? null : offline?.ready === true} disabled={selectDisabled} onInstalled={refreshWhisper} onBusy={onWhisperBusy} />
+      </div>
       <ModelPathRow label={tr("settings.ai.subtitleEnginePath")} value={offline?.enginePath} placeholder="whisper-cli">
         <Button size="sm" disabled={selectDisabled} onClick={() => void pickFile("engine")}>{tr("settings.ai.subtitleChooseEngine")}</Button>
       </ModelPathRow>
       <ModelPathRow label={tr("settings.ai.subtitleModelPath")} value={offline?.modelPath} placeholder="ggml-base.bin">
         <Button size="sm" disabled={selectDisabled} onClick={() => void pickFile("model")}>{tr("settings.ai.subtitleChooseModel")}</Button>
       </ModelPathRow>
-      {offline?.problem ? <p role="status" className="text-xs text-muted-foreground">{offline.problem}</p> : null}
-    </section>
-    <section aria-labelledby="subtitle-sensevoice-title" className="space-y-3 py-4">
-      <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
-        <h2 id="subtitle-sensevoice-title" className="text-sm font-semibold text-foreground">{tr("settings.ai.subtitleSenseVoice")}</h2>
+      {offline?.problem ? <p role="status" className="py-3 text-xs text-muted-foreground">{offline.problem}</p> : null}
+    </SettingsGroup>
+    <SettingsGroup title={tr("settings.ai.subtitleSenseVoice")} icon={Radio}>
+      <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1 py-3">
         <p className="text-xs leading-relaxed text-muted-foreground">{tr("settings.ai.subtitleSenseVoiceHint")}</p>
         {live?.installed ? <p role="status" className="text-xs text-muted-foreground">{tr("settings.ai.subtitleSenseVoiceReady")}</p> : null}
       </div>
@@ -219,18 +222,18 @@ export function LocalSubtitleModelsSection(): React.JSX.Element {
         <Button size="sm" disabled={selectDisabled} onClick={() => void chooseLiveEngineFile()}>{tr("settings.ai.subtitleSenseVoiceChooseEngine")}</Button>
         <Button size="sm" variant="ghost" disabled={selectDisabled} onClick={() => void resetLiveEngineFile()}>{tr("settings.ai.subtitleSenseVoiceResetEngine")}</Button>
       </ModelPathRow>
-      {live?.installed && !live.engineReady ? <p role="status" className="text-xs text-destructive">{tr("settings.ai.subtitleSenseVoiceEngineMissing")}</p> : null}
-      {live?.downloading || liveStarting ? <div className="flex flex-wrap items-center gap-2">
+      {live?.installed && !live.engineReady ? <p role="status" className="py-3 text-xs text-destructive">{tr("settings.ai.subtitleSenseVoiceEngineMissing")}</p> : null}
+      {live?.downloading || liveStarting ? <div className="flex flex-wrap items-center gap-2 py-3">
         <p role="status" className="text-xs text-muted-foreground">{tr("settings.ai.subtitleSenseVoiceInstalling")}{live?.totalBytes ? " · " + Math.floor(live.progressBytes / live.totalBytes * 100) + "%" : ""}</p>
         {live?.totalBytes ? <progress className="h-2 min-w-24 flex-1 accent-primary" aria-label={tr("settings.ai.subtitleSenseVoiceInstalling")} max={live.totalBytes} value={live.progressBytes} /> : null}
         <Button size="sm" disabled={liveCancelling} onClick={() => void cancelLive()}>{liveCancelling ? tr("settings.ai.subtitleSelecting") : tr("settings.ai.subtitleSenseVoiceCancel")}</Button>
       </div> : null}
-      {!live?.downloading && !liveStarting ? <div className="flex flex-wrap gap-2">
+      {!live?.downloading && !liveStarting ? <div className="flex flex-wrap gap-2 py-3">
         <Button size="sm" variant="primary" disabled={!live || directoryBusy || picking || whisperBusy || livePickingEngine || liveRemoving || liveSessionActive} loading={liveStarting} onClick={() => void installLive(live?.installed === true)}>{live?.installed ? tr("settings.ai.subtitleSenseVoiceRepair") : tr("settings.ai.subtitleSenseVoiceInstall")}</Button>
         {live?.installed ? <Button size="sm" variant="danger" disabled={selectDisabled} loading={liveRemoving} onClick={() => setConfirmUninstallLive(true)}>{tr("settings.ai.subtitleSenseVoiceUninstall")}</Button> : null}
       </div> : null}
-      {live?.error ? <p role="alert" className="text-xs text-destructive">{live.error}</p> : null}
-    </section>
+      {live?.error ? <p role="alert" className="py-3 text-xs text-destructive">{live.error}</p> : null}
+    </SettingsGroup>
     <ConfirmDialog open={confirmUninstallLive} title={tr("settings.ai.subtitleSenseVoiceUninstall")} description={tr("settings.ai.subtitleSenseVoiceUninstallConfirm")} tone="danger" confirmText={tr("settings.ai.subtitleSenseVoiceUninstallConfirmButton")} cancelText={tr("settings.ai.subtitleSenseVoiceUninstallCancel")} busy={liveRemoving} onConfirm={() => void uninstallLive()} onCancel={() => { if (!liveRemoving) setConfirmUninstallLive(false); }} />
     {error ? <p role="alert" className="py-3 text-xs text-destructive">{error}</p> : null}
   </div>;

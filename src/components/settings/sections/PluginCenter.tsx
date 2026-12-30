@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Ellipsis, FilePlus2, LockKeyhole, Pin, PinOff, Plus, Puzzle, RefreshCw, RotateCcw, Rss, Trash2, X } from "lucide-react";
+import { Compass, Ellipsis, FilePlus2, LockKeyhole, Pin, PinOff, Plus, Puzzle, RefreshCw, RotateCcw, Rss, Trash2, X } from "lucide-react";
 import { useOfficialSiteUrl } from "@/hooks/useOfficialSiteUrl";
 import { useTauriEvent } from "@/hooks/useTauriEvent";
 import { useT } from "@/lib/i18n";
@@ -19,7 +19,8 @@ import { useSourceRegistryStore } from "@/stores/sourceRegistry";
 import { toastError, toastSuccess } from "@/stores/toast";
 import { ContextMenu, type ContextMenuItem } from "@/components/common/ContextMenu";
 import { hasSourceLogo, SourceLogo } from "@/components/common/SourceLogo";
-import { Badge, Button, Card, ConfirmDialog, EmptyState, IconButton, Input, Modal, SectionHeader, Select } from "@/components/ui";
+import { Badge, Button, ConfirmDialog, EmptyState, IconButton, Input, Modal, Select } from "@/components/ui";
+import { SettingsGroup } from "../SettingsSurface";
 import { PluginRoutes } from "./PluginRoutes";
 import { linesOf, withExternalLines } from "@/source-scripts/plugin-routes";
 import { SettingRow } from "../controls";
@@ -45,19 +46,21 @@ function OnlineSourceChoice(): React.JSX.Element | null {
   const available = sources.filter((source) => source.id !== "local");
   if (!localOnly || !available.length) return null;
   return (
-    <SettingRow title={translate("plugin.localMode")} description={translate("plugin.chooseSourceDesc")}>
-      <Select
-        aria-label={translate("plugin.chooseSource")}
-        value=""
-        onChange={(event) => {
-          const selected = available.find((source) => source.id === event.target.value);
-          if (selected) useMusicSourceStore.getState().setActiveSource(selected.id);
-        }}
-      >
-        <option value="" disabled>{translate("plugin.chooseSource")}</option>
-        {available.map((source) => <option key={source.id} value={source.id}>{source.name}</option>)}
-      </Select>
-    </SettingRow>
+    <SettingsGroup>
+      <SettingRow title={translate("plugin.localMode")} description={translate("plugin.chooseSourceDesc")}>
+        <Select
+          aria-label={translate("plugin.chooseSource")}
+          value=""
+          onChange={(event) => {
+            const selected = available.find((source) => source.id === event.target.value);
+            if (selected) useMusicSourceStore.getState().setActiveSource(selected.id);
+          }}
+        >
+          <option value="" disabled>{translate("plugin.chooseSource")}</option>
+          {available.map((source) => <option key={source.id} value={source.id}>{source.name}</option>)}
+        </Select>
+      </SettingRow>
+    </SettingsGroup>
   );
 }
 
@@ -327,7 +330,7 @@ export function PluginCenter(): React.JSX.Element {
     item.repository === null && item.format === "script" && local?.legacyPending?.includes(item.platform));
 
   return (
-    <div className="@container/plugins space-y-6 text-xs">
+    <div className="@container/plugins max-w-4xl space-y-4 text-xs">
       {local?.legacyDetected && <section className="space-y-2 rounded-lg bg-primary/10 p-3">
         {remaining > 0 && <p role="status">{t(migration === "running" ? "plugin.migrating" : "plugin.legacy", { count: remaining })}</p>}
         {waiting && errors.map((message, index) => <p key={index}>{message}</p>)}
@@ -353,34 +356,34 @@ export function PluginCenter(): React.JSX.Element {
         })} />}
       <ContinueAfterInstall />
       <OnlineSourceChoice />
-      <Card as="section" className="space-y-3">
-        <SectionHeader as="h3" title={t("plugin.import")}
-          actions={siteUrl ? <Button variant="link" onClick={() => {
-            void ipc.openExternalUrl(officialSitePath(siteUrl, OFFICIAL_SOURCE_SETUP_PATH)).catch(() => undefined);
-          }}>{t("plugin.manual")}</Button> : undefined} />
-        <form className="flex flex-wrap items-center gap-2" onSubmit={event => {
-          event.preventDefault();
-          if (!busy && url.trim()) stage(url);
-        }}>
-          <Input value={url} aria-label={t("plugin.link")} placeholder="https://…"
-            className="min-w-0 flex-1 basis-40" onChange={event => setUrl(event.target.value)} />
-          <Button type="submit" disabled={busy || !url.trim()} variant="primary">{t("plugin.preview")}</Button>
-          <Button disabled={busy} icon={<FilePlus2 className="size-4" aria-hidden="true" />} onClick={() => stage(null)}>{t("plugin.local")}</Button>
-        </form>
-        <p className="leading-relaxed text-muted-foreground">{t("plugin.formats")}</p>
-      </Card>
+      <SettingsGroup title={t("plugin.import")} icon={FilePlus2}
+        action={siteUrl ? <Button variant="link" onClick={() => {
+          void ipc.openExternalUrl(officialSitePath(siteUrl, OFFICIAL_SOURCE_SETUP_PATH)).catch(() => undefined);
+        }}>{t("plugin.manual")}</Button> : undefined}>
+        <div className="space-y-2.5 py-4">
+          <form className="flex flex-wrap items-center gap-2" onSubmit={event => {
+            event.preventDefault();
+            if (!busy && url.trim()) stage(url);
+          }}>
+            <Input value={url} aria-label={t("plugin.link")} placeholder="https://…"
+              className="min-w-0 flex-1 basis-40" onChange={event => setUrl(event.target.value)} />
+            <Button type="submit" disabled={busy || !url.trim()} variant="primary">{t("plugin.preview")}</Button>
+            <Button disabled={busy} icon={<FilePlus2 className="size-4" aria-hidden="true" />} onClick={() => stage(null)}>{t("plugin.local")}</Button>
+          </form>
+          <p className="leading-relaxed text-muted-foreground">{t("plugin.formats")}</p>
+        </div>
+      </SettingsGroup>
       {openedFeed && subscription(openedFeed, true)}
       {clipTip && !preview && !unlock && <div className="flex items-center gap-2">
-        <span className="flex-1">{t("plugin.clipboard")} · {new URL(clipTip).hostname}</span>
+        <span className="min-w-0 flex-1 wrap-anywhere">{t("plugin.clipboard")} · {new URL(clipTip).hostname}</span>
         <Button disabled={busy} onClick={() => { setUrl(clipTip); stage(clipTip); setClipTip(null); }}>{t("plugin.preview")}</Button>
         <IconButton label={t("plugin.cancel")} onClick={() => setClipTip(null)}><X /></IconButton>
       </div>}
       {error && !unlock && <p role="alert" className="text-destructive">{error}</p>}
-      <section className="space-y-2.5">
-        <SectionHeader as="h3" title={t("plugin.installed")} />
+      <SettingsGroup title={t("plugin.installed")} icon={Puzzle}>
         {local && !local.plugins.length && <EmptyState variant="block" size="sm" icon={Puzzle}
           title={t("plugin.empty")} description={t("plugin.emptyHint")} />}
-        {!!local?.plugins.length && <Card padding="none">
+        {!!local?.plugins.length && (
           <ul className="divide-y divide-border/65">
             {local.plugins.map(slot => {
               const meta = slot.manifest;
@@ -409,12 +412,12 @@ export function PluginCenter(): React.JSX.Element {
                 });
               }
               return (
-                <li key={meta.id} className="flex flex-wrap items-center gap-x-4 gap-y-2.5 p-3.5 sm:px-4">
+                <li key={meta.id} className="flex flex-wrap items-center gap-x-4 gap-y-2.5 py-3.5">
                   <div className="flex min-w-0 flex-1 basis-52 items-start gap-3">
                     <PluginLogo platform={meta.platform} />
                     <div className="min-w-0 flex-1 space-y-1.5">
                       <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
-                        <h4 className="min-w-0 break-words text-sm font-semibold">{meta.name}</h4>
+                        <h3 className="min-w-0 break-words text-sm font-semibold">{meta.name}</h3>
                         <Badge tone={revoked ? "danger" : slot.locked ? "primary" : slot.enabled ? "success" : "outline"}>
                           {t(`plugin.${status}`)}
                         </Badge>
@@ -465,53 +468,55 @@ export function PluginCenter(): React.JSX.Element {
               );
             })}
           </ul>
-        </Card>}
-      </section>
-      <section className="space-y-2.5">
-        <SectionHeader as="h3" title={t("plugin.discover")} actions={
-          <Button variant="ghost" disabled={busy} loading={refreshing} icon={<RefreshCw className="size-3.5" aria-hidden="true" />}
-            onClick={() => void refresh(true)}>{t("plugin.refresh")}</Button>
-        } />
-        {entries.some(item => item.offline) && <p className="text-muted-foreground">{t("plugin.offlineHint")}</p>}
-        {!waiting && errors.map((message, index) => <p key={index} className="text-muted-foreground">{message}</p>)}
-        {savedFeeds.map(feed => subscription(feed))}
-        {!refreshing && !available.length && !savedFeeds.length && !errors.length &&
-          <p className="rounded-lg border border-dashed border-border px-3 py-4 text-muted-foreground">{t("plugin.noResults")}</p>}
-        {!!available.length && <div className="grid gap-2.5 @min-[38rem]/plugins:grid-cols-2">
-          {available.map(entry => (
-            <Card key={entry.sha256} padding="sm" className="flex flex-wrap items-center gap-3">
-              <div className="flex min-w-0 flex-1 basis-28 items-center gap-2.5">
-                <PluginLogo platform={entry.platform} />
-                <div className="min-w-0">
-                  <h4 className="truncate text-sm font-medium" title={entry.name}>{entry.name}</h4>
-                  <p className="truncate text-muted-foreground" title={entry.versionName}>
-                    {entry.versionName} · {entry.repository ? new URL(entry.repository).hostname : t(entry.offline ? "plugin.offline" : "plugin.official")}
-                  </p>
+        )}
+      </SettingsGroup>
+      <SettingsGroup title={t("plugin.discover")} icon={Compass} action={
+        <Button variant="ghost" disabled={busy} loading={refreshing} icon={<RefreshCw className="size-3.5" aria-hidden="true" />}
+          onClick={() => void refresh(true)}>{t("plugin.refresh")}</Button>
+      }>
+        <div className="space-y-3 py-3.5">
+          {entries.some(item => item.offline) && <p className="text-muted-foreground">{t("plugin.offlineHint")}</p>}
+          {!waiting && errors.map((message, index) => <p key={index} className="text-muted-foreground">{message}</p>)}
+          {savedFeeds.map(feed => subscription(feed))}
+          {!refreshing && !available.length && !savedFeeds.length && !errors.length &&
+            <p className="py-2 text-sm text-muted-foreground">{t("plugin.noResults")}</p>}
+          {!!available.length && <div className="grid gap-x-5 gap-y-1 @min-[38rem]/plugins:grid-cols-2">
+            {available.map(entry => (
+              <div key={entry.sha256} className="flex min-w-0 flex-wrap items-center gap-3 py-2">
+                <div className="flex min-w-0 flex-1 basis-28 items-center gap-2.5">
+                  <PluginLogo platform={entry.platform} />
+                  <div className="min-w-0">
+                    <h3 className="truncate text-sm font-medium" title={entry.name}>{entry.name}</h3>
+                    <p className="truncate text-muted-foreground" title={entry.versionName}>
+                      {entry.versionName} · {entry.repository ? new URL(entry.repository).hostname : t(entry.offline ? "plugin.offline" : "plugin.official")}
+                    </p>
+                  </div>
                 </div>
+                <Button className="ml-auto" variant="outline" disabled={busy} onClick={() => stage(entry)}>{t("plugin.preview")}</Button>
               </div>
-              <Button className="ml-auto" variant="outline" disabled={busy} onClick={() => stage(entry)}>{t("plugin.preview")}</Button>
-            </Card>
-          ))}
-        </div>}
-      </section>
-      <Card as="section" className="space-y-3">
-        <SectionHeader as="h3" title={t("plugin.catalog")} />
-        {local?.repositories.map(address => <div key={address} className="flex items-center gap-2 rounded-lg bg-background/60 px-2.5 py-1.5">
-          <Rss className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-          <span title={address} className="min-w-0 flex-1 truncate">{address}</span>
-          <IconButton disabled={busy} label={t("plugin.remove")} onClick={() =>
-            repositories(local, local.repositories.filter(item => item !== address))}><X /></IconButton>
-        </div>)}
-        <form className="flex flex-wrap items-center gap-2" onSubmit={event => {
-          event.preventDefault();
-          if (local && !busy && repo.trim()) repositories(local, [...local.repositories, repo.trim()]);
-        }}>
-          <Input aria-label={t("plugin.catalog")} value={repo} placeholder="https://…/plugins.json"
-            className="min-w-0 flex-1 basis-32" onChange={event => setRepo(event.target.value)} />
-          <Button type="submit" disabled={!local || busy || !repo.trim()}
-            icon={<Plus className="size-4" aria-hidden="true" />}>{t("plugin.addRepo")}</Button>
-        </form>
-      </Card>
+            ))}
+          </div>}
+        </div>
+      </SettingsGroup>
+      <SettingsGroup title={t("plugin.catalog")} icon={Rss}>
+        <div className="space-y-3 py-4">
+          {local?.repositories.map(address => <div key={address} className="flex items-center gap-2 rounded-lg bg-background/60 px-2.5 py-1.5">
+            <Rss className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+            <span title={address} className="min-w-0 flex-1 truncate">{address}</span>
+            <IconButton disabled={busy} label={t("plugin.remove")} onClick={() =>
+              repositories(local, local.repositories.filter(item => item !== address))}><X /></IconButton>
+          </div>)}
+          <form className="flex flex-wrap items-center gap-2" onSubmit={event => {
+            event.preventDefault();
+            if (local && !busy && repo.trim()) repositories(local, [...local.repositories, repo.trim()]);
+          }}>
+            <Input aria-label={t("plugin.catalog")} value={repo} placeholder="https://…/plugins.json"
+              className="min-w-0 flex-1 basis-32" onChange={event => setRepo(event.target.value)} />
+            <Button type="submit" disabled={!local || busy || !repo.trim()}
+              icon={<Plus className="size-4" aria-hidden="true" />}>{t("plugin.addRepo")}</Button>
+          </form>
+        </div>
+      </SettingsGroup>
       {unlock && <Modal open title={t("plugin.unlock")} description={t("plugin.unlockHint")}
         onClose={closeUnlock} dismissible={!busy} footer={<>
           <Button variant="ghost" disabled={busy} onClick={closeUnlock}>{t("plugin.cancel")}</Button>

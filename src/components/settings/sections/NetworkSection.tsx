@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { Activity, Globe2 } from "lucide-react";
+import { SettingsGroup } from "../SettingsSurface";
 import { useT } from "@/lib/i18n";
 import { errMsg } from "@/lib/utils";
 import * as ipc from "@/services/ipc";
@@ -124,136 +126,140 @@ export function NetworkSection(): React.JSX.Element {
   const showTimeoutInput = timeoutCustom || !isPreset;
 
   return (
-    <div className="max-w-4xl divide-y divide-border">
-      <SettingRow
-        title={tr("settings.network.proxyMode.title")}
-        description={tr("settings.network.proxyMode.description")}
-      >
-        {cfg ? (
-          <Segmented
-            value={cfg.proxyMode}
-            options={[
-              { value: "system", label: tr("settings.network.proxyMode.system") },
-              { value: "none", label: tr("settings.network.proxyMode.none") },
-              { value: "custom", label: tr("settings.network.custom") },
-            ]}
-            onChange={(v) => void save({ proxyMode: v })}
-          />
-        ) : (
-          <span className="text-xs text-muted-foreground">…</span>
-        )}
-      </SettingRow>
-      {cfg?.proxyMode === "custom" && (
+    <div className="max-w-4xl space-y-4">
+      <SettingsGroup title={tr("settings.group.proxy")} icon={Globe2}>
         <SettingRow
-          title={tr("settings.network.proxyUrl.title")}
-          description={tr("settings.network.proxyUrl.description")}
+          title={tr("settings.network.proxyMode.title")}
+          description={tr("settings.network.proxyMode.description")}
         >
-          <input
-            type="text"
-            value={urlDraft}
-            placeholder="http://127.0.0.1:7890"
-            onChange={(e) => {
-              setUrlDraft(e.target.value);
-              setSaveError(null);
-            }}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") void applyUrlDraft();
-            }}
-            onBlur={() => void applyUrlDraft()}
-            spellCheck={false}
-            className="w-56 max-w-full rounded-md border border-border bg-transparent px-2 py-1 text-xs outline-none focus:border-primary"
-          />
-        </SettingRow>
-      )}
-      <SettingRow
-        title={tr("settings.network.timeout.title")}
-        description={tr("settings.network.timeout.description")}
-        controlClassName="max-w-full"
-      >
-        {cfg && timeoutSeconds !== null ? (
-          <div className="flex flex-wrap items-center justify-end gap-2">
-            <Segmented
-              value={isPreset && !timeoutCustom ? String(timeoutSeconds) : "custom"}
+          {cfg ? (
+            <Segmented label={tr("settings.network.proxyMode.title")}
+              value={cfg.proxyMode}
               options={[
-                ...SOURCE_TIMEOUT_PRESETS.map((s) => ({
-                  value: String(s),
-                  label: tr("settings.network.timeoutSeconds", { n: s }),
-                })),
+                { value: "system", label: tr("settings.network.proxyMode.system") },
+                { value: "none", label: tr("settings.network.proxyMode.none") },
                 { value: "custom", label: tr("settings.network.custom") },
               ]}
-              onChange={(v) => {
-                if (v === "custom") {
-                  setTimeoutCustom(true);
-                  setTimeoutDraft(String(timeoutSeconds));
-                  return;
-                }
-                setTimeoutCustom(false);
-                void save({ sourceTimeoutMs: Number(v) * 1000 });
-              }}
+              onChange={(v) => void save({ proxyMode: v })}
             />
-            {showTimeoutInput && (
-              <span className="flex items-center gap-1">
-                <input
-                  type="number"
-                  inputMode="numeric"
-                  min={2}
-                  max={60}
-                  value={timeoutDraft}
-                  placeholder="10"
-                  onChange={(e) => {
-                    setTimeoutDraft(e.target.value);
-                    setSaveError(null);
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") void applyTimeoutDraft();
-                  }}
-                  onBlur={() => void applyTimeoutDraft()}
-                  className="w-16 rounded-md border border-border bg-transparent px-2 py-1 text-xs outline-none focus:border-primary"
-                />
-                <span className="text-xs text-muted-foreground">
-                  {tr("settings.network.secondsUnit")}
-                </span>
-              </span>
-            )}
-          </div>
-        ) : (
-          <span className="text-xs text-muted-foreground">…</span>
-        )}
-      </SettingRow>
-      {saveError && <p role="alert" className="py-3 text-xs text-destructive">{saveError}</p>}
-      <SettingRow
-        title={tr("settings.network.test.title")}
-        description={tr("settings.network.test.description")}
-      >
-        <div className="flex flex-wrap items-center justify-end gap-2">
-          {testResult && (
-            <p
-              role="status"
-              className={`text-xs wrap-anywhere ${
-                testResult.ok ? "text-muted-foreground" : "text-destructive"
-              }`}
-            >
-              {testResult.ok
-                ? tr("settings.network.testOk", {
-                    status:
-                      testResult.status !== null ? `HTTP ${testResult.status} · ` : "",
-                    ms: testResult.elapsedMs,
-                  })
-                : tr("settings.network.testFailed", {
-                    error: testResult.error ?? tr("settings.network.unknownError"),
-                  })}
-            </p>
+          ) : (
+            <span className="text-xs text-muted-foreground">…</span>
           )}
-          <Button
-            variant="outline"
-            loading={testing}
-            disabled={testing || !cfg}
-            onClick={() => void runTest()}
+        </SettingRow>
+        {cfg?.proxyMode === "custom" && (
+          <SettingRow
+            title={tr("settings.network.proxyUrl.title")}
+            description={tr("settings.network.proxyUrl.description")}
           >
-            {testing ? tr("settings.network.testing") : tr("settings.network.test")}
-          </Button>
-        </div>
-      </SettingRow>
+            <input
+              type="text" aria-label={tr("settings.network.proxyUrl.title")}
+              value={urlDraft}
+              placeholder="http://127.0.0.1:7890"
+              onChange={(e) => {
+                setUrlDraft(e.target.value);
+                setSaveError(null);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") void applyUrlDraft();
+              }}
+              onBlur={() => void applyUrlDraft()}
+              spellCheck={false}
+              className="w-56 max-w-full rounded-md border border-border bg-transparent px-2 py-1 text-xs outline-none focus:border-primary"
+            />
+          </SettingRow>
+        )}
+      </SettingsGroup>
+      <SettingsGroup title={tr("settings.group.connection")} icon={Activity}>
+        <SettingRow
+          title={tr("settings.network.timeout.title")}
+          description={tr("settings.network.timeout.description")}
+          controlClassName="max-w-full"
+        >
+          {cfg && timeoutSeconds !== null ? (
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <Segmented label={tr("settings.network.timeout.title")}
+                value={isPreset && !timeoutCustom ? String(timeoutSeconds) : "custom"}
+                options={[
+                  ...SOURCE_TIMEOUT_PRESETS.map((s) => ({
+                    value: String(s),
+                    label: tr("settings.network.timeoutSeconds", { n: s }),
+                  })),
+                  { value: "custom", label: tr("settings.network.custom") },
+                ]}
+                onChange={(v) => {
+                  if (v === "custom") {
+                    setTimeoutCustom(true);
+                    setTimeoutDraft(String(timeoutSeconds));
+                    return;
+                  }
+                  setTimeoutCustom(false);
+                  void save({ sourceTimeoutMs: Number(v) * 1000 });
+                }}
+              />
+              {showTimeoutInput && (
+                <span className="flex items-center gap-1">
+                  <input
+                    type="number"
+                    inputMode="numeric"
+                    min={2}
+                    max={60}
+                    value={timeoutDraft}
+                    placeholder="10"
+                    onChange={(e) => {
+                      setTimeoutDraft(e.target.value);
+                      setSaveError(null);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") void applyTimeoutDraft();
+                    }}
+                    onBlur={() => void applyTimeoutDraft()}
+                    className="w-16 rounded-md border border-border bg-transparent px-2 py-1 text-xs outline-none focus:border-primary"
+                  />
+                  <span className="text-xs text-muted-foreground">
+                    {tr("settings.network.secondsUnit")}
+                  </span>
+                </span>
+              )}
+            </div>
+          ) : (
+            <span className="text-xs text-muted-foreground">…</span>
+          )}
+        </SettingRow>
+        {saveError && <p role="alert" className="py-3 text-xs text-destructive">{saveError}</p>}
+        <SettingRow
+          title={tr("settings.network.test.title")}
+          description={tr("settings.network.test.description")}
+        >
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            {testResult && (
+              <p
+                role="status"
+                className={`text-xs wrap-anywhere ${
+                  testResult.ok ? "text-muted-foreground" : "text-destructive"
+                }`}
+              >
+                {testResult.ok
+                  ? tr("settings.network.testOk", {
+                      status:
+                        testResult.status !== null ? `HTTP ${testResult.status} · ` : "",
+                      ms: testResult.elapsedMs,
+                    })
+                  : tr("settings.network.testFailed", {
+                      error: testResult.error ?? tr("settings.network.unknownError"),
+                    })}
+              </p>
+            )}
+            <Button
+              variant="outline"
+              loading={testing}
+              disabled={testing || !cfg}
+              onClick={() => void runTest()}
+            >
+              {testing ? tr("settings.network.testing") : tr("settings.network.test")}
+            </Button>
+          </div>
+        </SettingRow>
+      </SettingsGroup>
     </div>
   );
 }

@@ -106,6 +106,35 @@ export function SettingsPage(props: { section: string; focus?: string; locationK
   const contentRef = useRef<HTMLDivElement>(null);
   const row = section?.rows?.find(([key]) => key === props.focus);
   const target = row && tr(row[0]);
+  const content = sectionId === "general" ? (
+    <GeneralSection />
+  ) : sectionId === "desktop-lyric" ? (
+    <DesktopLyricSection />
+  ) : sectionId === "island" ? (
+    <IslandPreferences />
+  ) : sectionId === "playback" ? (
+    <PlaybackSection />
+  ) : sectionId === "player-bar" ? (
+    <PlayerBarSection />
+  ) : sectionId === "sound" ? (
+    <SoundSection />
+  ) : sectionId === "download" ? (
+    <DownloadSection />
+  ) : sectionId === "network" ? (
+    <NetworkSection />
+  ) : sectionId === "ai" ? (
+    <AiSection />
+  ) : sectionId === "dislike" ? (
+    <DislikeSection />
+  ) : sectionId === "source-package" ? (
+    <PluginCenter />
+  ) : sectionId === "shortcut" ? (
+    <ShortcutSection />
+  ) : sectionId === "about" ? (
+    <AboutSection />
+  ) : (
+    <GenericSection hint={title} />
+  );
   useLayoutEffect(() => {
     const content = contentRef.current;
     if (!content) return;
@@ -140,39 +169,7 @@ export function SettingsPage(props: { section: string; focus?: string; locationK
       // 所有主题统一：正文够宽（42rem）时分区导航竖排在左栏，窄时回到顶部横排
       headerLayout="side"
     >
-      <div ref={contentRef}>
-      {sectionId === "general" ? (
-        <GeneralSection />
-      ) : sectionId === "desktop-lyric" ? (
-        // 桌面歌词独立成一个标签页（配置够多，塞在外观里太挤）
-        <DesktopLyricSection />
-      ) : sectionId === "island" ? (
-        <IslandPreferences />
-      ) : sectionId === "playback" ? (
-        <PlaybackSection />
-      ) : sectionId === "player-bar" ? (
-        <PlayerBarSection />
-      ) : sectionId === "sound" ? (
-        <SoundSection />
-      ) : sectionId === "download" ? (
-        <DownloadSection />
-      ) : sectionId === "network" ? (
-        <NetworkSection />
-      ) : sectionId === "ai" ? (
-        // 两步一页：AI 引擎 + （仅本地模型精选时展开的）模型配置，详见 AiSection
-        <AiSection />
-      ) : sectionId === "dislike" ? (
-        <DislikeSection />
-      ) : sectionId === "source-package" ? (
-        <PluginCenter />
-      ) : sectionId === "shortcut" ? (
-        <ShortcutSection />
-      ) : sectionId === "about" ? (
-        <AboutSection />
-      ) : (
-        <GenericSection hint={title} />
-      )}
-      </div>
+      <div ref={contentRef} className="min-w-0">{content}</div>
     </PageContainer>
   );
 }

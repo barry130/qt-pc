@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import * as ipc from "@/services/ipc";
+import { messages as groupMessages } from "@/lib/i18n-fragments/settings-groups";
 import { messages as generalMessages } from "@/lib/i18n-fragments/settings-general";
 import { messages as playbackMessages } from "@/lib/i18n-fragments/settings-playback";
 import { messages as playerBarMessages } from "@/lib/i18n-fragments/settings-player-bar";
@@ -244,6 +245,7 @@ export type BaseMessageKey = keyof typeof zhCN;
  * 分片见 `lib/i18n-fragments/settings-*.ts`，这里只做类型串联与运行时合并。
  */
 type FragmentMessageKey =
+  | keyof (typeof groupMessages)["zh"]
   | keyof (typeof generalMessages)["zh"]
   | keyof (typeof playbackMessages)["zh"]
   | keyof (typeof playerBarMessages)["zh"]
@@ -463,6 +465,7 @@ const enUS: Record<BaseMessageKey, string> = {
 };
 
 const FRAGMENTS = [
+  groupMessages,
   generalMessages,
   playbackMessages,
   playerBarMessages,

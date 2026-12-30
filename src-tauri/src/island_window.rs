@@ -135,6 +135,7 @@ struct IslandState {
     options: IslandOptions,
     view: View,
     sampler: Option<Arc<tokio::sync::Mutex<Sampler>>>,
+    saved: IslandOptions,
 }
 
 type WindowOps = tokio::sync::Mutex<IslandState>;
@@ -239,7 +240,7 @@ pub fn restore(app: &AppHandle) -> Result<(), String> {
     let options = state.db.as_deref()
         .and_then(|db| load_options(db).map_err(|e| log::warn!("[island] {e}")).ok())
         .unwrap_or_default();
-    app.manage(WindowOps::new(IslandState { options, ..Default::default() }));
+    app.manage(WindowOps::new(IslandState { options, saved: options, ..Default::default() }));
     if let Some(db) = &state.db && preference(db)? {
         create(app, options)?;
     }
@@ -252,7 +253,16 @@ pub async fn get_island_options(app: AppHandle) -> IslandOptions {
 }
 
 #[tauri::command]
+pub async fn preview_island_options(window: WebviewWindow, options: IslandOptions) -> Result<(), String> {
+    apply_options(window, options, false).await
+}
+
+#[tauri::command]
 pub async fn set_island_options(window: WebviewWindow, options: IslandOptions) -> Result<(), String> {
+    apply_options(window, options, true).await
+}
+
+async fn apply_options(window: WebviewWindow, options: IslandOptions, persist: bool) -> Result<(), String> {
     if window.label() != MAIN_WINDOW_LABEL {
         return Err("请在主窗口设置灵动岛".into());
     }
@@ -260,37 +270,48 @@ pub async fn set_island_options(window: WebviewWindow, options: IslandOptions) -
     let ops = app.state::<WindowOps>();
     let mut state = ops.lock().await;
     let options = options.normalized();
-    let app_state = app.state::<AppState>();
-    let db = app_state.db.as_deref().ok_or("无法保存灵动岛设置")?;
-    if options == state.options {
+    let previous = state.options;
+    let changed = previous != options;
+    let write = persist && options != state.saved;
+    if !changed && !write {
         return Ok(());
     }
-    let json = serde_json::to_string(&options).map_err(|e| format!("{e}"))?;
-    let island = app.get_webview_window(ISLAND_WINDOW_LABEL);
-    let previous = state.options;
+
     let view = state.view;
     let next_view = if view == View::Monitor && !options.monitor.enabled { View::Music } else { view };
     let needs_layout = next_view.dimensions(options) != view.dimensions(previous)
-        || view.ignores_mouse(options) != view.ignores_mouse(previous)
+        || next_view.ignores_mouse(options) != view.ignores_mouse(previous)
         || (options.x, options.y, options.shape) != (previous.x, previous.y, previous.shape);
-    let save = || -> Result<(), String> {
+    let island = app.get_webview_window(ISLAND_WINDOW_LABEL);
+    let apply = || -> Result<(), String> {
         if let Some(win) = &island && needs_layout {
             layout(win, options, next_view).map_err(|e| format!("调整灵动岛失败：{e}"))?;
         }
-        db.with(|conn| set_setting(conn, OPTIONS_KEY, &json))
+        if write {
+            let app_state = app.state::<AppState>();
+            let db = app_state.db.as_deref().ok_or("无法保存灵动岛设置")?;
+            let json = serde_json::to_string(&options).map_err(|e| format!("{e}"))?;
+            db.with(|conn| set_setting(conn, OPTIONS_KEY, &json))?;
+        }
+        Ok(())
     };
-    if let Err(e) = save() {
+    if let Err(e) = apply() {
         if let Some(win) = &island && needs_layout {
             let _ = layout(win, previous, view);
         }
         return Err(e);
     }
-    if previous.monitor != options.monitor {
+
+    if write {
+        state.saved = options;
+    }
+    if view.monitor_plan(previous.monitor) != next_view.monitor_plan(options.monitor) {
         state.sampler = None;
     }
     state.view = next_view;
     state.options = options;
-    if let Some(win) = island {
+    // 封面、时钟和监控入口等只改变网页内容，仍需通知小窗。预览落盘时无需重发。
+    if changed && let Some(win) = island {
         let _ = win.emit_to(ISLAND_WINDOW_LABEL, "island-options", options);
     }
     Ok(())

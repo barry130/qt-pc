@@ -65,6 +65,10 @@ export function getIslandOptions(): Promise<IslandOptions> {
   return invoke("get_island_options");
 }
 
+export function previewIslandOptions(options: IslandOptions): Promise<void> {
+  return invoke("preview_island_options", { options });
+}
+
 export function setIslandOptions(options: IslandOptions): Promise<void> {
   return invoke("set_island_options", { options });
 }

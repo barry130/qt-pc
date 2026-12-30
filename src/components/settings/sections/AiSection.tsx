@@ -11,6 +11,8 @@ import { Segmented, SettingRow } from "../controls";
 import { useT, type MessageKey } from "@/lib/i18n";
 import { Button } from "@/components/ui/button";
 import { Tabs } from "@/components/ui/tabs";
+import { BrainCircuit, Sparkles } from "lucide-react";
+import { SettingsGroup } from "../SettingsSurface";
 
 // ---------- AI 设置（全局 AI 模式 + 客户端直连模型） ----------
 
@@ -193,79 +195,78 @@ export function AiSection(): React.JSX.Element {
         panelId={(key) => `ai-panel-${key}`}
       />
       {settingsTab === "general" ? (
-        <div id="ai-panel-general" role="tabpanel" aria-labelledby="ai-tab-general" tabIndex={0} className="focus-visible:outline-none">
-          <div className="divide-y divide-border">
-      <SettingRow
-        title={tr("settings.ai.engineTitle")}
-        description={tr("settings.ai.engineHint")}
-      >
-        {mode === null ? (
-          <span className="text-xs text-muted-foreground">{tr("settings.ai.loading")}</span>
-        ) : (
-          // 非管理员只看到 rule/local：服务端 AI 的入口从设置页就藏掉，
-          // 执行层再各自降级一次（见 lib/ai-mode.ts 的 resolveAiMode）
-          <div className="flex flex-wrap items-center justify-end gap-2">
-            <span className="text-xs text-muted-foreground">
-              {tr(MODE_HINT_KEY[mode])}
-              {mode === "server" && !loggedIn ? tr("settings.ai.notLoggedIn") : ""}
-              {storedServer && !canUseServer ? tr("settings.ai.adminOnly") : ""}
-            </span>
-            <Segmented value={mode} options={modeOptions} onChange={pickMode} />
-          </div>
-        )}
-      </SettingRow>
+        <div id="ai-panel-general" role="tabpanel" aria-labelledby="ai-tab-general" tabIndex={0} className="space-y-4 focus-visible:outline-none">
+          <SettingsGroup title={tr("settings.group.engine")} icon={BrainCircuit}>
+            <SettingRow
+              title={tr("settings.ai.engineTitle")}
+              description={tr("settings.ai.engineHint")}
+            >
+              {mode === null ? (
+                <span className="text-xs text-muted-foreground">{tr("settings.ai.loading")}</span>
+              ) : (
+                // 非管理员只看到 rule/local：服务端 AI 的入口从设置页就藏掉，
+                // 执行层再各自降级一次（见 lib/ai-mode.ts 的 resolveAiMode）
+                <div className="flex flex-wrap items-center justify-end gap-2">
+                  <span className="text-xs text-muted-foreground">
+                    {tr(MODE_HINT_KEY[mode])}
+                    {mode === "server" && !loggedIn ? tr("settings.ai.notLoggedIn") : ""}
+                    {storedServer && !canUseServer ? tr("settings.ai.adminOnly") : ""}
+                  </span>
+                  <Segmented label={tr("settings.ai.engineTitle")} value={mode} options={modeOptions} onChange={pickMode} />
+                </div>
+              )}
+            </SettingRow>
 
-      {/* 第 2 步只在「本地模型精选」下展开：其余引擎根本用不到接口地址与 Key，
-          常显会让人以为这两行是并列的两件事（用户 2026-10-30 反馈）。 */}
-      {mode === "local" ? (
-        <SettingRow
-          title={tr("settings.ai.modelsTitle")}
-          description={tr("settings.ai.modelsHint")}
-        >
-          <Button
-            variant="outline"
-            onClick={() => setProvidersOpen(true)}
-          >
-            {tr("settings.ai.manageModels")}
-          </Button>
-        </SettingRow>
-      ) : (
-        <SettingRow
-          title={tr("settings.ai.modelsTitle")}
-          description={
-            mode === null
-              ? tr("settings.ai.modelsHintPending")
-              : tr("settings.ai.modelsHintUnused", { mode: tr(MODE_LABEL_KEY[mode]) })
-          }
-        >
-          <Button
-            variant="outline"
-            onClick={() => pickMode("local")}
-          >
-            {tr("settings.ai.switchToLocal")}
-          </Button>
-        </SettingRow>
-      )}
-
-      <SettingRow
-        title={tr("settings.ai.tasteTitle")}
-        description={tr("settings.ai.tasteHint")}
-      >
-        {taste === null ? (
-          <span className="text-xs text-muted-foreground">{tr("settings.ai.loading")}</span>
-        ) : (
-          <Segmented value={taste} options={tasteOptions} onChange={pickTaste} />
-        )}
-      </SettingRow>
-
-      {providersOpen ? <AiProvidersDialog onClose={() => setProvidersOpen(false)} /> : null}
-
-      <p className="py-3 text-xs text-muted-foreground">
-        {tr("settings.ai.footnote")}
-        {mode !== null ? tr("settings.ai.footnoteMode", { mode: tr(MODE_LABEL_KEY[mode]) }) : ""}
-        {taste !== null ? tr("settings.ai.footnoteTaste", { taste: tr(TASTE_LABEL_KEY[taste]) }) : ""}
-      </p>
-          </div>
+            {/* 第 2 步只在「本地模型精选」下展开：其余引擎根本用不到接口地址与 Key，
+                常显会让人以为这两行是并列的两件事（用户 2026-10-30 反馈）。 */}
+            {mode === "local" ? (
+              <SettingRow
+                title={tr("settings.ai.modelsTitle")}
+                description={tr("settings.ai.modelsHint")}
+              >
+                <Button
+                  variant="outline"
+                  onClick={() => setProvidersOpen(true)}
+                >
+                  {tr("settings.ai.manageModels")}
+                </Button>
+              </SettingRow>
+            ) : (
+              <SettingRow
+                title={tr("settings.ai.modelsTitle")}
+                description={
+                  mode === null
+                    ? tr("settings.ai.modelsHintPending")
+                    : tr("settings.ai.modelsHintUnused", { mode: tr(MODE_LABEL_KEY[mode]) })
+                }
+              >
+                <Button
+                  variant="outline"
+                  onClick={() => pickMode("local")}
+                >
+                  {tr("settings.ai.switchToLocal")}
+                </Button>
+              </SettingRow>
+            )}
+          </SettingsGroup>
+          <SettingsGroup title={tr("settings.group.taste")} icon={Sparkles}>
+            <SettingRow
+              title={tr("settings.ai.tasteTitle")}
+              description={tr("settings.ai.tasteHint")}
+            >
+              {taste === null ? (
+                <span className="text-xs text-muted-foreground">{tr("settings.ai.loading")}</span>
+              ) : (
+                <Segmented label={tr("settings.ai.tasteTitle")} value={taste} options={tasteOptions} onChange={pickTaste} />
+              )}
+            </SettingRow>
+            <p className="py-3 text-xs leading-relaxed text-muted-foreground">
+              {tr("settings.ai.footnote")}
+              {mode !== null ? tr("settings.ai.footnoteMode", { mode: tr(MODE_LABEL_KEY[mode]) }) : ""}
+              {taste !== null ? tr("settings.ai.footnoteTaste", { taste: tr(TASTE_LABEL_KEY[taste]) }) : ""}
+            </p>
+          </SettingsGroup>
+          {providersOpen ? <AiProvidersDialog onClose={() => setProvidersOpen(false)} /> : null}
         </div>
       ) : (
         <div id="ai-panel-subtitle" role="tabpanel" aria-labelledby="ai-tab-subtitle" tabIndex={0} className="focus-visible:outline-none">
