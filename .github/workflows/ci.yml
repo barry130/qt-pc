@@ -11,7 +11,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          fetch-depth: 3
+          fetch-depth: 6
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
         with:
@@ -23,6 +23,10 @@ jobs:
           mkdir -p .rate-check/src
           cp -r src-tauri/src/island_monitor .rate-check/src/
           cp src-tauri/src/island_monitor.rs .rate-check/src/
+          mkdir -p .rate-check/src/legacy
+          git show db974f737c8a1f4e9ad4f5b089d2064f6ff273bb:src-tauri/src/island_monitor/system.rs > .rate-check/src/legacy/system.rs
+          git show db974f737c8a1f4e9ad4f5b089d2064f6ff273bb:src-tauri/src/island_monitor.rs > .rate-check/src/legacy.rs
+          git show db974f737c8a1f4e9ad4f5b089d2064f6ff273bb:src-tauri/src/island_monitor/counters.rs > .rate-check/src/legacy/counters.rs
           cd .rate-check
           cat >Cargo.toml <<'TOML'
           [package]
@@ -36,6 +40,8 @@ jobs:
           TOML
           cat >src/main.rs <<'RS'
           mod island_monitor;
+          #[allow(dead_code)]
+          mod legacy;
           use island_monitor::{Compact, MonitorOptions, Sampler};
           use std::time::{Duration, Instant};
           use std::process::Command;
@@ -45,6 +51,10 @@ jobs:
                   ..Default::default()
               }.normalized().compact_plan().unwrap();
               let mut sampler = Sampler::default();
+              let mut full = Sampler::default();
+              let full_plan = MonitorOptions { enabled: true, top: true, gpu: true, interval: 2, ..Default::default() }.normalized();
+              let mut old = legacy::Sampler::default();
+              let old_plan = legacy::MonitorOptions { enabled: true, interval: 2, compact: legacy::Compact::Network, ..Default::default() }.normalized().compact_plan().unwrap();
               let mut totals = [0.0_f64; 2];
               let mut overhead = Duration::ZERO;
               for i in 0..=3 {
@@ -64,6 +74,8 @@ jobs:
                   let value = sampler.sample(plan);
                   overhead += start.elapsed();
                   let json = serde_json::to_value(value).unwrap();
+                  let full_result = serde_json::to_value(full.sample(full_plan)).unwrap();
+                  let old_result = serde_json::to_value(old.sample(old_plan)).unwrap();
                   assert!(json["top"].is_null() && json["gpu"].is_null() && json["app"].is_null());
                   if i == 0 {
                       assert!(json["network"].is_null() && json["warming"] == true);
@@ -72,6 +84,10 @@ jobs:
                   let down = json["network"]["down"].as_f64().expect("missing inbound rate");
                   let up = json["network"]["up"].as_f64().expect("missing outbound rate");
                   println!("Window {i} download={down:.0} B/s upload={up:.0} B/s");
+                  let full_down = full_result["network"]["down"].as_f64().unwrap();
+                  let full_up = full_result["network"]["up"].as_f64().unwrap();
+                  println!("Window {i} expanded download={full_down:.0} B/s upload={full_up:.0} B/s, legacy download={} B/s upload={} B/s",old_result["network"]["down"],old_result["network"]["up"]);
+                  assert!(down>10000.0 && up>10.0 && full_down>10000.0 && full_up>10.0);
                   totals[0] += down;
                   totals[1] += up;
               }
@@ -80,7 +96,7 @@ jobs:
           }
           RS
           {
-            cargo test
+            cargo test &&
             cargo run --quiet
           } 2>&1 | tee out.txt || { tail -n 30 out.txt | sed 's/^/::error::/'; exit 1; }
           grep -E '^test result|^Transfer |^Window |^Read time' out.txt | tee -a "$GITHUB_STEP_SUMMARY" | sed 's/^/::notice::/'

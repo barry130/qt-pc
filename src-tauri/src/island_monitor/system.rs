@@ -109,13 +109,13 @@ impl Network {
         }
         let mut hardware = (0_u64, 0_u64);
         let mut virtual_peak = (0_u64, 0_u64);
-        let mut comparable = false;
+        let mut comparable = 0;
         for (id, now) in &self.interfaces {
             let Some(prev) = before.interfaces.get(id) else { continue };
             let (Some(rx), Some(tx)) = (now.rx.checked_sub(prev.rx), now.tx.checked_sub(prev.tx)) else {
                 continue;
             };
-            comparable = true;
+            comparable += 1;
             if now.hardware {
                 hardware.0 = hardware.0.saturating_add(rx);
                 hardware.1 = hardware.1.saturating_add(tx);
@@ -125,8 +125,10 @@ impl Network {
                 virtual_peak.1 = virtual_peak.1.max(tx);
             }
         }
-        // A newly connected adapter needs a baseline. A measured idle link is zero.
-        if !comparable {
+        // Don't report an idle link just because a virtual switch stayed up
+        // while the active adapter reconnected or reset its counters.
+        let changed = comparable != self.interfaces.len() || comparable != before.interfaces.len();
+        if comparable == 0 || (changed && hardware == (0, 0) && virtual_peak == (0, 0)) {
             return None;
         }
         // A driver may account for only one direction on the physical adapter.
@@ -182,6 +184,16 @@ mod tests {
         assert_eq!(rates(&[], &after), None);
         assert_eq!(rates(&before, &[]), None);
         assert_eq!(rates(&before, &after[1..]), None);
+    }
+
+    #[test]
+    fn network_waits_for_a_new_baseline_when_only_an_idle_switch_remains() {
+        let before = [adapter(1, true, 500, 300), adapter(2, false, 0, 0)];
+        let after = [adapter(3, true, 600, 350), before[1]];
+        assert_eq!(rates(&before, &after), None);
+        assert_eq!(rates(&before, &before[1..]), None);
+        assert_eq!(rates(&before, &[adapter(1, true, 0, 0), before[1]]), None);
+        assert_eq!(rates(&after, &after), Some((0.0, 0.0)));
     }
 
     #[test]
