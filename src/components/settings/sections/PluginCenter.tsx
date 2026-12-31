@@ -443,7 +443,15 @@ export function PluginCenter(): React.JSX.Element {
                     </Button>}
                     {slot.locked && <Button variant="primary" disabled={busy || revoked} onClick={() => {
                       setError("");
-                      setUnlock({ id: meta.id, revision: local.revision });
+                      if (slot.managed && meta.format === "script") {
+                        void run(async () => {
+                          await unlockPlugin(meta.id, local.revision, "");
+                          await refresh(false);
+                          toastSuccess(t("plugin.changed"));
+                        });
+                      } else {
+                        setUnlock({ id: meta.id, revision: local.revision });
+                      }
                     }}>{t("plugin.unlock")}</Button>}
                     {!slot.locked && meta.format !== "lx" && <Button disabled={busy} onClick={() => configure(local, meta)}>
                       {t("plugin.configure")}

@@ -1473,6 +1473,7 @@ impl AstralClient {
         self.get(
             "app/source/plugins",
             &[
+                ("grantVersion", "1"),
                 ("platform", &crate::app_config::PLATFORM_CODE.to_string()),
                 ("hostApiVersion", &crate::app_config::HOST_API_VERSION.to_string()),
                 ("appVersionCode", &version_code().to_string()),
@@ -1480,6 +1481,21 @@ impl AstralClient {
             self.has_token(),
         )
         .await
+    }
+
+    /// Only a native, short-lived public key crosses the plugin authorization boundary.
+    pub(crate) async fn plugin_grant(
+        &self, id: &str, code: u64, hash: &str, public_key: &str,
+    ) -> Result<Value, String> {
+        if !self.base_url().starts_with("https://") || !crate::runtime_config::backend_configured() {
+            return Err("官方插件授权需要已配置的 HTTPS 服务".into());
+        }
+        let request = json!({
+            "pluginId": id, "sourceVersionCode": code, "sha256": hash, "publicKey": public_key,
+            "platform": crate::app_config::PLATFORM_CODE, "appVersionCode": version_code(),
+            "hostApiVersion": crate::app_config::HOST_API_VERSION,
+        });
+        self.post_json("app/source/authorize", request, &[], self.has_token()).await
     }
 
     /// 免认证 POST（平台插件加载结果上报等公开端点）
