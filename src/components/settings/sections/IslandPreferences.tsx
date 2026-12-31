@@ -42,16 +42,16 @@ function Preview({ options, expanded }: { options: IslandOptions; expanded: bool
           <div className="h-1.5 w-3/5 rounded-full bg-muted-foreground/10" />
         </div>
       </div>
-      <div className="absolute flex min-w-24 flex-col gap-2 bg-[#111221] px-3 py-2 text-white shadow-lg ring-1 ring-white/15"
+      <div className="absolute flex min-w-24 flex-col gap-2 bg-[#111221] px-3 py-2 text-white shadow-lg ring-1 ring-white/5"
         style={{
           width: width / 10 + "%",
           left: options.x + "%", top: y + "%",
           transform: "translate(-" + options.x + "%, -" + y + "%)",
-          borderRadius: notch ? "0 0 14px 14px" : expanded ? "14px" : "999px",
+          borderRadius: notch ? "0 0 11px 11px" : expanded ? "12px" : "999px",
           opacity: options.clickThrough && !expanded ? options.opacity / 100 : 1,
         }}>
         <div className="flex items-center gap-2">
-          {options.showCover && <span className="grid size-6 shrink-0 place-items-center rounded-full bg-indigo-400/25 text-indigo-100"><Music2 size={12} /></span>}
+          {options.showCover && <span className={`grid size-6 shrink-0 place-items-center bg-indigo-400/25 text-indigo-100 ${expanded ? "rounded-[7px]" : "rounded-full"}`}><Music2 size={12} /></span>}
           {expanded ? <div className="h-1 w-1/3 rounded-full bg-white/80" /> : <PreviewLines count={lines} size={options.fontSize} />}
           {!expanded && options.monitor.enabled && options.monitor.compact !== "off"
             ? <Activity size={15} className="shrink-0 text-emerald-200" />

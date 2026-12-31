@@ -59,7 +59,7 @@ function LyricLine({ text, current, scroll, remainingMs, translation }: {
   } as CSSProperties : undefined;
   return (
     <span ref={outerRef} className={translation ? "island-verse island-translation" : "island-verse"}
-      title={text} data-scroll={overflow > 0} style={style}>
+      data-scroll={overflow > 0} style={style}>
       <Text key={text} ref={textRef}>{text}</Text>
     </span>
   );
@@ -200,6 +200,7 @@ export function DynamicIsland() {
   const idle = !snapshot?.title && !live && (!status || status === "stopped");
   const showClock = idle && options.idleClock;
   const hover = options.hoverExpand && !options.clickThrough;
+  const hasIndicator = options.monitor.enabled && options.monitor.compact !== "off";
   const openPage = options.monitor.enabled && options.monitor.openFirst ? "monitor"
     : idle && options.calendarOnIdle ? "calendar" : "music";
   const togglePanel = () => resize(!expanded, 0, expanded ? "music" : openPage);
@@ -243,7 +244,7 @@ export function DynamicIsland() {
     >
       <div className="island-head">
         <button type="button" className="island-summary" aria-label={expandLabel}
-          aria-expanded={expanded} title={title + " · " + subtitle}
+          aria-expanded={expanded} aria-description={title + " · " + subtitle}
           onClick={togglePanel}>
           {showClock && !expanded && options.showCover
             ? <span className="island-art"><CalendarDays size={17} /></span>
@@ -255,9 +256,8 @@ export function DynamicIsland() {
                 : <span className="island-title">{expanded ? title : compactTitle}</span>}
             {expanded && <span className="island-artist">{subtitle}</span>}
           </span>
-          {!expanded && options.monitor.enabled && options.monitor.compact !== "off" ? (
-            <IslandMonitor options={options.monitor} compact />
-          ) : (
+          {hasIndicator && <IslandMonitor options={options.monitor} compact visible={!expanded} />}
+          {(expanded || !hasIndicator) && (
             <span className="island-signal" aria-hidden="true">
               {loading ? <LoaderCircle size={16} className="island-spinner" />
                 : playing ? options.showWaveform ? <span className="island-bars"><i /><i /><i /><i /><i /></span> : null
@@ -269,21 +269,21 @@ export function DynamicIsland() {
           {expanded && <ChevronUp size={16} aria-hidden="true" />}
         </button>
         {expanded && options.monitor.enabled && (
-          <button type="button" className="island-page" aria-label={monitorLabel} title={monitorLabel}
+          <button type="button" className="island-page" aria-label={monitorLabel}
             onClick={() => resize(true, 0, monitoring ? "music" : "monitor")}>
             {monitoring ? <Music2 size={17} /> : <Activity size={17} />}
           </button>
         )}
         {expanded && (
-          <button type="button" className="island-page" aria-label={pageLabel} title={pageLabel}
+          <button type="button" className="island-page" aria-label={pageLabel}
             onClick={() => resize(true, 0, calendar ? "music" : "calendar")}>
             {calendar ? <Music2 size={17} /> : <CalendarDays size={17} />}
           </button>
         )}
       </div>
-      {expanded && (
-        <div className="island-panel">
-          {monitoring && <IslandMonitor options={options.monitor} />}
+      <div className="island-panel" hidden={!expanded}>
+        {options.monitor.enabled && <IslandMonitor options={options.monitor} visible={expanded && monitoring} />}
+        {expanded && <>
           {calendar && <IslandCalendar sundayFirst={options.sundayFirst} hour12={options.hour12} />}
           {!calendar && !monitoring && line?.current && (
             <Lyrics key={lyricKey} line={line} count={options.matchCompact ? options.lines : options.expandedLines}
@@ -313,8 +313,8 @@ export function DynamicIsland() {
             <button type="button" aria-label={closeLabel} title={closeLabel}
               onClick={() => run(setIslandEnabled(false))}><X size={18} /></button>
           </div>
-        </div>
-      )}
+        </>}
+      </div>
     </main>
   );
 }

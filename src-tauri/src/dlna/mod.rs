@@ -539,8 +539,9 @@ impl Connection {
             // per load if we already have the URI.
             let need_duration = known_duration_ms == 0 && duration_ms.unwrap_or(0) == 0
                 && self.duration_probe_pending.swap(false, Ordering::AcqRel);
+            let limit = duration_ms.filter(|&ms| ms > 0).unwrap_or(known_duration_ms);
             let need_uri = uri.is_empty()
-                && (!relative.is_empty() || known_duration_ms > 0 || duration_ms.unwrap_or(0) > 0);
+                && (!relative.is_empty() || raw_position.is_some_and(|ms| ms <= limit));
             if need_duration || need_uri {
                 let media = protocol::transport(&self.client, &self.device, "GetMediaInfo", &[]);
                 self.qualify(generation)?;

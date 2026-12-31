@@ -21,7 +21,7 @@ import { isComposingEnter } from "@/lib/keyboard";
 import { supportsIsland } from "@/lib/island-support";
 import { requestFocus } from "@/lib/search-params";
 import { searchSettings, SETTINGS_SECTIONS, type SettingsMatch } from "@/lib/settings-search";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 
 function SettingsTabs(props: { active: string }): React.JSX.Element {
   const navigate = useNavigate();
@@ -33,7 +33,7 @@ function SettingsTabs(props: { active: string }): React.JSX.Element {
     void navigate({ to: "/settings/$section", params: { section }, search: focus ? { focus } : {}, state: focus ? requestFocus : undefined });
   };
   const navigationRef = useRef<HTMLElement>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const navigation = navigationRef.current;
     if (!navigation) return;
     const current = navigation.querySelector<HTMLElement>('[aria-current="page"]');

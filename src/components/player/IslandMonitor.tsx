@@ -8,9 +8,10 @@ import "./island-monitor.css";
 const gauges = ["cpu", "memory", "gpu"] as const;
 const labels = { cpu: "island.monitorCpu", memory: "island.monitorMemory", gpu: "island.monitorGpu" } as const;
 
-function useMonitorSnapshot(interval: 1 | MonitorOptions["interval"]) {
+function useMonitorSnapshot(compact: boolean, interval: number, active: boolean) {
   const [sample, setSample] = useState<MonitorSnapshot | null>();
   useEffect(() => {
+    if (!active) return;
     let disposed = false;
     let pending = false;
     let timer: number | undefined;
@@ -18,7 +19,7 @@ function useMonitorSnapshot(interval: 1 | MonitorOptions["interval"]) {
     async function refresh() {
       if (disposed || pending || document.hidden) return;
       pending = true;
-      const next = await sampleIslandMonitor().catch(() => null);
+      const next = await sampleIslandMonitor(compact).catch(() => null);
       pending = false;
       if (disposed || document.hidden) return;
       setSample(next);
@@ -38,7 +39,7 @@ function useMonitorSnapshot(interval: 1 | MonitorOptions["interval"]) {
       window.clearTimeout(timer);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [interval]);
+  }, [compact, interval, active]);
   return sample;
 }
 
@@ -101,11 +102,15 @@ function ProcessRanking({ sample, options, missing }: {
 interface MonitorProps {
   options: MonitorOptions;
   compact?: boolean;
+  visible: boolean;
 }
 
-function MonitorContent({ options, compact }: MonitorProps) {
+function MonitorContent({ options, compact = false, visible }: MonitorProps) {
   const tr = useT();
-  const sample = useMonitorSnapshot(compact ? 1 : options.interval);
+  // The compact counter stays live when the island expands. The expensive
+  // process panel only polls while visible and can reuse its last snapshot.
+  const sample = useMonitorSnapshot(compact, compact ? 1 : options.interval, compact || visible);
+  if (!visible) return null;
   const missing = tr(sample === undefined || sample?.warming ? "island.monitorLoading" : "island.monitorMissing");
   const memory = sample?.memory;
   const values = {
@@ -171,8 +176,7 @@ function MonitorContent({ options, compact }: MonitorProps) {
   );
 }
 
-// Remount on a collection plan change so data from the previous view cannot flash
-// or be restored by a slow result. Playback ticks and lyric updates do not poll.
+// Only a change to the collected fields or cadence invalidates a snapshot.
 export const IslandMonitor = memo(function IslandMonitor(props: MonitorProps) {
   const { interval, compact, cpu, memory, gpu, network, app, top, count } = props.options;
   const plan = props.compact

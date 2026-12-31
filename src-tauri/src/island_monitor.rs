@@ -1,5 +1,5 @@
-//! Pull-only Windows telemetry for the island. A visible view owns one sampler;
-//! leaving the view drops its baselines and PDH handles. No polling thread or log.
+//! Pull-only Windows telemetry. Compact and panel counters keep independent
+//! baselines. Hidden panels do not poll; no sampling thread or history log.
 mod counters;
 mod system;
 
@@ -274,7 +274,7 @@ impl Sampler {
             }
             // After sleep or a hidden window, restart the live counter instead
             // of showing an average over the entire time away.
-            if plan.compact != Compact::Off && elapsed > interval * 3 {
+            if elapsed > interval * 3 {
                 *self = Self::default();
             }
         }

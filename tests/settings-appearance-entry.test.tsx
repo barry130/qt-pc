@@ -81,6 +81,24 @@ describe("设置页页签", () => {
     expect(tabLabels(view.container)).toHaveLength(12);
   });
 
+  it("切换分区只重置内容滚动，保留导航、搜索框和当前焦点", () => {
+    const view = render(<SettingsPage section="general" />);
+    const nav = view.getByRole("navigation");
+    const search = view.getByRole("searchbox");
+    const pane = view.getByText("通用内容").closest(".overflow-y-auto")!;
+    pane.scrollTop = 200;
+    const playback = view.getByRole("button", { name: "播放" });
+    playback.focus();
+    fireEvent.click(playback);
+    view.rerender(<SettingsPage section="playback" />);
+    expect(view.getByRole("navigation")).toBe(nav);
+    expect(view.getByRole("searchbox")).toBe(search);
+    expect(document.activeElement).toBe(playback);
+    expect(playback.getAttribute("aria-current")).toBe("page");
+    expect(view.getByText("播放内容").closest(".overflow-y-auto")).toBe(pane);
+    expect(pane.scrollTop).toBe(0);
+  });
+
   it("异步出现的设置项也能定位，切到别的分区后移除提示", async () => {
     const view = render(<SettingsPage section="playback" focus="settings.playback.outputDevice.title" />);
     const target = document.createElement("div");

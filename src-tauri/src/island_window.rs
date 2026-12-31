@@ -146,13 +146,43 @@ impl View {
     }
 }
 
+type SharedSampler = Arc<tokio::sync::Mutex<Sampler>>;
+
 // 只在后台任务中等待窗口操作。启动恢复在主线程注册状态，展开与换页无需读库。
 #[derive(Default)]
 struct IslandState {
     options: IslandOptions,
     view: View,
-    sampler: Option<Arc<tokio::sync::Mutex<Sampler>>>,
+    compact_sampler: Option<SharedSampler>,
+    panel_sampler: Option<SharedSampler>,
     saved: IslandOptions,
+}
+
+impl IslandState {
+    // Only invalidate counters whose inputs changed. Resizing and navigating
+    // between music, calendar and monitor do not change either collection plan.
+    fn update_options(&mut self, options: IslandOptions) {
+        let previous = self.options.monitor;
+        if previous.compact_plan() != options.monitor.compact_plan() {
+            self.compact_sampler = None;
+        }
+        if View::Monitor.monitor_plan(previous) != View::Monitor.monitor_plan(options.monitor) {
+            self.panel_sampler = None;
+        }
+        self.options = options;
+    }
+
+    fn monitor_sampler(&mut self, compact: bool) -> Option<(MonitorOptions, SharedSampler)> {
+        let (view, slot) = if compact {
+            (View::Compact, &mut self.compact_sampler)
+        } else if self.view == View::Monitor {
+            (View::Monitor, &mut self.panel_sampler)
+        } else {
+            return None;
+        };
+        let plan = view.monitor_plan(self.options.monitor)?;
+        Some((plan, slot.get_or_insert_with(Arc::default).clone()))
+    }
 }
 
 type WindowOps = tokio::sync::Mutex<IslandState>;
@@ -322,11 +352,8 @@ async fn apply_options(window: WebviewWindow, options: IslandOptions, persist: b
     if write {
         state.saved = options;
     }
-    if view.monitor_plan(previous.monitor) != next_view.monitor_plan(options.monitor) {
-        state.sampler = None;
-    }
+    state.update_options(options);
     state.view = next_view;
-    state.options = options;
     // 封面、时钟和监控入口等只改变网页内容，仍需通知小窗。预览落盘时无需重发。
     if changed && let Some(win) = island {
         let _ = win.emit_to(ISLAND_WINDOW_LABEL, "island-options", options);
@@ -364,7 +391,8 @@ async fn change(app: &AppHandle, requested: Option<bool>) -> Result<bool, String
             save(db, previous)?;
             return Err(e);
         }
-        runtime.sampler = None;
+        runtime.compact_sampler = None;
+        runtime.panel_sampler = None;
         runtime.view = View::Compact;
         tray::sync_island_checked(app, enabled);
         let _ = app.emit_to(MAIN_WINDOW_LABEL, "island-window-changed", enabled);
@@ -425,13 +453,12 @@ pub async fn set_island_expanded(
         let _ = layout(&window, state.options, state.view);
         return Err(format!("调整灵动岛失败：{e}"));
     }
-    state.sampler = None;
     state.view = view;
     Ok(())
 }
 
 #[tauri::command]
-pub async fn sample_island_monitor(window: WebviewWindow) -> Result<Snapshot, String> {
+pub async fn sample_island_monitor(window: WebviewWindow, compact: bool) -> Result<Snapshot, String> {
     if window.label() != ISLAND_WINDOW_LABEL {
         return Err("仅限灵动岛读取系统状态".into());
     }
@@ -440,8 +467,7 @@ pub async fn sample_island_monitor(window: WebviewWindow) -> Result<Snapshot, St
     let (plan, mut sampler) = {
         let ops = window.state::<WindowOps>();
         let mut state = ops.lock().await;
-        let plan = state.view.monitor_plan(state.options.monitor).ok_or("监控未启用")?;
-        let sampler = state.sampler.get_or_insert_with(Arc::default).clone();
+        let (plan, sampler) = state.monitor_sampler(compact).ok_or("监控未启用")?;
         (plan, sampler.try_lock_owned().map_err(|_| "正在采样")?)
     };
     tauri::async_runtime::spawn_blocking(move || sampler.sample(plan))
@@ -509,6 +535,42 @@ mod tests {
         }
         options.network = false;
         assert!(View::Compact.monitor_plan(options.normalized()).is_none());
+    }
+
+    #[test]
+    fn compact_baseline_survives_view_changes_but_never_grants_access_to_processes() {
+        use crate::island_monitor::Compact;
+        let mut state = IslandState::default();
+        let monitor = MonitorOptions {
+            enabled: true, compact: Compact::Network, top: true, ..Default::default()
+        };
+        state.update_options(IslandOptions { monitor, ..Default::default() });
+        let (_, compact) = state.monitor_sampler(true).unwrap();
+        for view in [View::Lyrics, View::Monitor, View::Calendar, View::Music, View::Compact] {
+            state.view = view;
+            let (plan, current) = state.monitor_sampler(true).unwrap();
+            assert!(Arc::ptr_eq(&compact, &current));
+            assert!(plan.network && !plan.top && !plan.app);
+            assert_eq!(state.monitor_sampler(false).is_some(), view == View::Monitor);
+        }
+        let panel = state.panel_sampler.clone().unwrap();
+        state.view = View::Monitor;
+        assert!(Arc::ptr_eq(&panel, &state.monitor_sampler(false).unwrap().1));
+        assert!(!Arc::ptr_eq(&compact, &panel));
+        let mut options = state.options;
+        options.monitor.interval = 10;
+        state.update_options(options);
+        assert!(state.panel_sampler.is_none());
+        assert!(Arc::ptr_eq(&compact, &state.monitor_sampler(true).unwrap().1));
+        options.monitor.compact = Compact::Cpu;
+        state.update_options(options);
+        assert!(state.compact_sampler.is_none());
+        assert!(state.monitor_sampler(true).unwrap().0.cpu);
+        assert!(state.monitor_sampler(false).is_some());
+        options.monitor.enabled = false;
+        state.update_options(options);
+        assert!(state.compact_sampler.is_none() && state.panel_sampler.is_none());
+        assert!(state.monitor_sampler(true).is_none() && state.monitor_sampler(false).is_none());
     }
 
     #[test]

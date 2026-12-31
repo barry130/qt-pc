@@ -36,7 +36,7 @@ const bus = vi.hoisted(() => {
     getOptions: vi.fn(async (): Promise<IslandOptions> => islandDefaults),
     setOptions: vi.fn(async (_options: IslandOptions) => {}),
     previewOptions: vi.fn(async (_options: IslandOptions) => {}),
-    sample: vi.fn<() => Promise<MonitorSnapshot>>(),
+    sample: vi.fn<(compact: boolean) => Promise<MonitorSnapshot>>(),
     resize: vi.fn(async (_expanded: boolean, _lyrics: boolean, _calendar?: boolean, _monitor?: boolean) => {}),
     action: vi.fn(async (name: string) => send("island-control", name)),
     emitTo: vi.fn(async (_label: string, name: string, payload: unknown) => send(name, payload)),
@@ -472,7 +472,7 @@ it("监控只在选中的页面采样，区分零和缺失，切换排行复用�
     ...islandDefaults.monitor, enabled: true, gpu: true, top: true, compact: "cpu", openFirst: true,
   } }));
   expect(button("GPU").getAttribute("aria-pressed")).toBe("true");
-  expect(bus.sample).toHaveBeenCalledTimes(1);
+  expect(bus.sample.mock.calls.filter(([compact]) => !compact)).toHaveLength(1);
   act(() => bus.send("island-options", islandDefaults));
   expect(screen.queryByRole("region", { name: "系统监控" })).toBeNull();
   expect(screen.queryByRole("button", { name: "系统监控" })).toBeNull();
@@ -504,7 +504,7 @@ it("面板设为十秒时，收起网速仍每秒刷新，首次采样和缺失�
   }
 });
 
-it("收起和展开切换刷新节奏，面板十秒内复用结果，关闭常驻项即停止", async () => {
+it("展开后常驻项继续每秒采样，面板按十秒刷新，关闭常驻项即停止", async () => {
   const monitor: MonitorOptions = {
     ...islandDefaults.monitor, enabled: true, compact: "network", interval: 10, openFirst: true,
   };
@@ -517,17 +517,59 @@ it("收起和展开切换刷新节奏，面板十秒内复用结果，关闭常�
     await act(() => vi.advanceTimersByTimeAsync(1000));
     expect(bus.sample).toHaveBeenCalledTimes(2);
     await act(async () => { fireEvent.click(button("展开灵动岛")); });
+    const calls = (compact: boolean) => bus.sample.mock.calls.filter(([micro]) => micro === compact).length;
     await act(() => vi.advanceTimersByTimeAsync(9999));
     expect(screen.getByRole("region", { name: "系统监控" })).toBeTruthy();
-    expect(bus.sample).toHaveBeenCalledTimes(3);
+    expect(calls(false)).toBe(1);
+    expect(calls(true)).toBe(11);
     await act(() => vi.advanceTimersByTimeAsync(1));
-    expect(bus.sample).toHaveBeenCalledTimes(4);
+    expect(calls(false)).toBe(2);
+    expect(calls(true)).toBe(12);
     await act(async () => { fireEvent.click(button("收起灵动岛")); });
+    expect(screen.getByText("1.0 KB/s")).toBeTruthy();
+    expect(screen.queryByText("采样中")).toBeNull();
     await act(() => vi.advanceTimersByTimeAsync(2000));
-    expect(bus.sample).toHaveBeenCalledTimes(7);
+    expect(calls(true)).toBe(14);
     act(() => bus.send("island-options", { ...islandDefaults, monitor: { ...monitor, compact: "off" } }));
     await act(() => vi.advanceTimersByTimeAsync(12000));
-    expect(bus.sample).toHaveBeenCalledTimes(7);
+    expect(calls(false)).toBe(2);
+    expect(calls(true)).toBe(14);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("展开音乐、日历和监控后立即收起仍是最新网速，切换指标后不会显示旧值", async () => {
+  const monitor: MonitorOptions = { ...islandDefaults.monitor, enabled: true, compact: "network", top: true };
+  let down = 1024;
+  bus.sample.mockImplementation(async compact => compact ? { ...sample, network: { down, up: 0 } } : sample);
+  render(<DynamicIsland />);
+  await waitFor(() => expect(bus.getOptions).toHaveBeenCalled());
+  vi.useFakeTimers();
+  try {
+    act(() => bus.send("island-options", { ...islandDefaults, monitor }));
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(screen.getByText("1.0 KB/s")).toBeTruthy();
+    await act(async () => { fireEvent.click(button("展开灵动岛")); });
+    expect(button("系统监控").hasAttribute("title")).toBe(false);
+    expect(screen.queryByText("1.0 KB/s")).toBeNull();
+    await act(() => vi.advanceTimersByTimeAsync(4500));
+    await act(async () => { fireEvent.click(button("日历")); });
+    await act(() => vi.advanceTimersByTimeAsync(1500));
+    expect(bus.sample.mock.calls.every(([compact]) => compact)).toBe(true);
+    await act(async () => { fireEvent.click(button("系统监控")); });
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(screen.getByText("worker")).toBeTruthy();
+    down = 4096;
+    await act(() => vi.advanceTimersByTimeAsync(1000));
+    await act(async () => { fireEvent.click(button("收起灵动岛")); });
+    expect(screen.getByText("4.0 KB/s")).toBeTruthy();
+    expect(screen.queryByText("采样中")).toBeNull();
+    expect(screen.queryByText("worker")).toBeNull();
+    act(() => bus.send("island-options", { ...islandDefaults, monitor: { ...monitor, compact: "memory" } }));
+    expect(screen.queryByText("4.0 KB/s")).toBeNull();
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(screen.getByText("50%")).toBeTruthy();
   } finally {
     vi.useRealTimers();
   }

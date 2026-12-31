@@ -115,8 +115,8 @@ export function setIslandExpanded(expanded: boolean, lyrics = false, calendar = 
   return invoke("set_island_expanded", { expanded, lyrics, calendar, monitor });
 }
 
-export function sampleIslandMonitor(): Promise<MonitorSnapshot> {
-  return invoke("sample_island_monitor");
+export function sampleIslandMonitor(compact: boolean): Promise<MonitorSnapshot> {
+  return invoke("sample_island_monitor", { compact });
 }
 
 export function islandAction(action: IslandControl | "main"): Promise<void> {

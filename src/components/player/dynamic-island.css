@@ -17,7 +17,7 @@ body.island-window {
   border-radius: 999px;
   background: radial-gradient(ellipse at top left, #26243e, transparent 65%),
     radial-gradient(ellipse at bottom right, #16182b, transparent 60%), #0c0d15;
-  box-shadow: inset 0 0 0 1px #ffffff1f;
+  box-shadow: inset 0 0 0 1px #ffffff0d;
   color: var(--island-ink);
   font: 500 13px/1.35 var(--app-font-family);
 }
@@ -117,31 +117,59 @@ body.island-window {
 .island-spinner { animation: island-spin 1s linear infinite; }
 
 .island[data-expanded="true"] {
-  border-radius: 26px;
+  border-radius: 22px;
   padding: 12px 16px 10px;
-  animation: island-open var(--motion-base) var(--motion-ease-out-soft);
-  transform-origin: top center;
   overflow-y: auto;
 }
 
 .island[data-shape="notch"] {
-  border-radius: 0 0 22px 22px;
-  box-shadow: inset 1px -1px #ffffff14, inset -1px 0 #ffffff14;
+  border-radius: 0 0 20px 20px;
+  box-shadow: inset 1px -1px #ffffff0d, inset -1px 0 #ffffff0d;
 }
 
 .island[data-expanded="true"] .island-head { min-height: 44px; }
 .island[data-expanded="true"] .island-summary { height: 44px; border-radius: 11px; }
-.island-page {
+.island button.island-page {
+  position: relative;
   flex: none;
   justify-content: center;
-  color: #d1d4ff;
-  background: #ffffff10;
-  width: 33px;
-  height: 33px;
+  border-radius: 11px;
+  color: #dbdcf8;
+  background: #ffffff0e;
+  width: 32px;
+  height: 32px;
 }
-.island-page:hover, .island-month button:hover { background: #ffffff20; color: white; }
+
+.island-page:is(:hover, :focus-visible)::after {
+  content: attr(aria-label);
+  position: absolute;
+  z-index: 2;
+  top: calc(100% + 5px);
+  right: 0;
+  width: max-content;
+  padding: 4px 8px;
+  border-radius: 8px;
+  color: var(--island-ink);
+  background: #303142;
+  box-shadow: 0 3px 9px #0002;
+  font-size: 11px;
+  pointer-events: none;
+  animation: island-hint 100ms ease-out 500ms backwards;
+}
+
+@keyframes island-hint {
+  from { opacity: 0; }
+}
+.island button.island-page:hover, .island-month button:hover { background: #ffffff20; color: white; }
 .island[data-expanded="true"] .island-title { font-size: 15px; }
-.island[data-expanded="true"] .island-art { width: 44px; height: 44px; border-radius: 11px; }
+.island[data-expanded="true"] .island-art { width: 44px; height: 44px; border-radius: 12px; }
+
+@supports (corner-shape: squircle) {
+  .island[data-expanded="true"], .island[data-shape="notch"],
+  .island[data-expanded="true"] .island-art, .island button.island-page {
+    corner-shape: superellipse(1.45);
+  }
+}
 
 /* 收起、展开可独立窄至 260px，为标题和日历保留空间。 */
 @media (max-width: 359px) {
@@ -149,11 +177,12 @@ body.island-window {
   .island[data-expanded="true"] :is(.island-summary, .island-head) { gap: 6px; }
   .island[data-expanded="true"] .island-art { width: 32px; height: 32px; }
   .island[data-expanded="true"] .island-signal { display: none; }
-  .island-page { width: 29px; height: 29px; }
+  .island button.island-page { width: 29px; height: 29px; }
 }
 
-.island-panel {
+.island-panel:not([hidden]) {
   display: flex;
+  animation: island-open var(--motion-base) var(--motion-ease-out-soft);
   flex: 1;
   flex-direction: column;
   min-height: 0;
@@ -358,7 +387,7 @@ body.island-window {
 .island-actions .island-toggle:enabled:hover { background: var(--island-light); color: #0c0c10; }
 
 @keyframes island-open {
-  from { transform: scale(0.86, 0.72); opacity: 0.85; }
+  from { transform: translateY(-2px); opacity: 0.88; }
   to { transform: none; opacity: 1; }
 }
 
@@ -370,11 +399,12 @@ body.island-window {
 @keyframes island-spin { to { transform: rotate(360deg); } }
 
 .island[data-expanded][data-motion="off"],
-.island[data-motion="off"] * {
+.island[data-expanded][data-motion="off"] *,
+.island[data-motion="off"] .island-page::after {
   transition: none;
   animation: none;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .island[data-expanded], .island * { transition: none; animation: none; }
+  .island[data-expanded], .island[data-expanded][data-motion] *, .island[data-expanded] .island-page::after { transition: none; animation: none; }
 }
