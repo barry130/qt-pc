@@ -58,7 +58,6 @@ jobs:
           }
           '@
           $env:QUIETMUSIC_PORTABLE='1'
-          $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS='--remote-debugging-port=9222 --remote-debugging-address=127.0.0.1'
           $env:WEBVIEW2_USER_DATA_FOLDER="$env:RUNNER_TEMP/webview-profile"
           $root=[Windows.Automation.AutomationElement]::RootElement
           $any=[Windows.Automation.Condition]::TrueCondition
@@ -117,31 +116,15 @@ jobs:
           function Close-App {
             if ($script:app -and !$script:app.HasExited) { $script:app.Kill(); $script:app.WaitForExit(); Start-Sleep -Seconds 2 }
           }
-          function Open-IslandReader {
-            $target=Await-UI { (Invoke-RestMethod -Uri 'http://127.0.0.1:9222/json/list' -NoProxy -TimeoutSec 2) | Where-Object { $_.type -eq 'page' -and $_.url -match '/island.html' } | Select-Object -First 1 } 'test island WebView'
-            $script:reader=[Net.WebSockets.ClientWebSocket]::new()
-            $script:reader.Options.Proxy=$null
-            $token=[Threading.CancellationTokenSource]::new(5000)
-            try { [void]$script:reader.ConnectAsync([Uri]$target.webSocketDebuggerUrl,$token.Token).GetAwaiter().GetResult() } finally { $token.Dispose() }
-          }
-          function Read-IslandDOM {
-            $expression="(() => { const el=document.querySelector('.island-summary'); if(!el || el.getAttribute('aria-expanded') !== 'false') return ''; const rows=[...el.querySelectorAll('.island-micro .island-rates > span')]; return el.getAttribute('aria-label')+' '+(rows.length ? rows.map(x => x.textContent).join(' ') : el.querySelector('.island-micro')?.textContent || 'empty'); })()"
-            $req=(@{id=1;method='Runtime.evaluate';params=@{expression=$expression;returnByValue=$true}}|ConvertTo-Json -Compress)
-            $bytes=[Text.Encoding]::UTF8.GetBytes($req)
-            $cancel=[Threading.CancellationTokenSource]::new(4000)
-            try {
-              [void]$script:reader.SendAsync([ArraySegment[byte]]::new($bytes),[Net.WebSockets.WebSocketMessageType]::Text,$true,$cancel.Token).GetAwaiter().GetResult()
-              $buf=[byte[]]::new(32768)
-              do {
-                $msg=$script:reader.ReceiveAsync([ArraySegment[byte]]::new($buf),$cancel.Token).GetAwaiter().GetResult()
-                if (!$msg.EndOfMessage -or $msg.Count -eq 0) {throw 'unexpected WebView response'}
-                $reply=[Text.Encoding]::UTF8.GetString($buf,0,$msg.Count) | ConvertFrom-Json
-              } while ($reply.id -ne 1)
-              return [string]$reply.result.result.value
-            } finally { $cancel.Dispose() }
+          function Read-Island {
+            $item=Control $island '^(展开灵动岛|Expand Dynamic Island)$'
+            if (!$item) { return '' }
+            $doc=Items $island | Where-Object { $_.Current.ControlType -eq [Windows.Automation.ControlType]::Document } | Select-Object -First 1
+            $tp=$doc.GetCurrentPattern([Windows.Automation.TextPattern]::Pattern)
+            return $item.Current.Name+' '+$tp.DocumentRange.GetText(-1)
           }
           function Read-Rates {
-            $names=Read-IslandDOM
+            $names=Read-Island
             $rates=[regex]::Matches($names,'(?<speed>\d+(?:\.\d+)?)\s*(?<unit>[KMGT]?)B/s')
             if ($rates.Count -lt 2) { return $null }
             $script:lastRates=$rates[0].Value + ' / ' + $rates[1].Value
@@ -193,8 +176,8 @@ jobs:
             [Windows.Forms.SendKeys]::SendWait('{ENTER}')
             [void][WinUI]::SetCursorPos(7,400)
             Start-Sleep -Milliseconds 1450
-            Open-IslandReader
-            Report "Compact initial: $(Read-IslandDOM)"
+            Report "Compact initial: $(Read-Island)"
+            Save-Island 'compact-pre'
             [void](Await-UI { $v=Read-Rates; $v.Count -ge 2 } 'compact network baseline')
             Report "Before transfer: $script:lastRates"
             $archive=Join-Path $env:RUNNER_TEMP "net-check.crate"
@@ -223,7 +206,7 @@ jobs:
               $seen=0
               $first=''
               while ($clock.ElapsedMilliseconds -lt 1300) {
-                $labels=Read-IslandDOM
+                $labels=Read-Island
                 if ($labels -match '展开灵动岛|Expand Dynamic Island') {
                   if ($labels -match '采样中|Sampling') {throw "${mode}: sampling placeholder"}
                   $speeds=[regex]::Matches($labels,'\d+(?:\.\d+)?\s*[KMGT]?B/s')
@@ -247,7 +230,6 @@ jobs:
             exit 1
           } finally {
             if($transfer -and !$transfer.HasExited){$transfer.Kill()}
-            if ($script:reader) { $script:reader.Dispose() }
             Close-App
           }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
