@@ -157,38 +157,8 @@ jobs:
             Press (Await-UI {Control $main '^(开启灵动岛|Enable Dynamic Island)$'} 'island switch')
             $island=Await-UI {Island} 'island'
             Press (Await-UI {Control $main '^(开启系统监控|Enable system monitor)$'} 'system monitor switch')
-            Press (Await-UI {Control $main '^10 (秒|s)
-          } catch {
-            Write-Host "::error::$($_.Exception.Message) at $($_.InvocationInfo.ScriptLineNumber) rates=$script:lastRates"
-            if ($island) { Save-Island }
-            exit 1
-          } finally {
-            if($transfer -and !$transfer.HasExited){$transfer.Kill()}
-            Close-App
-          }
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always()
-        with:
-          name: windows-network-labels
-          path: smoke/*.png
-          retention-days: 7
-          if-no-files-found: warn} '10 second panel interval')
-            $choice=Await-UI {Control $main '^(收起时显示|When collapsed)
-          } catch {
-            Write-Host "::error::$($_.Exception.Message) at $($_.InvocationInfo.ScriptLineNumber) rates=$script:lastRates"
-            if ($island) { Save-Island }
-            exit 1
-          } finally {
-            if($transfer -and !$transfer.HasExited){$transfer.Kill()}
-            Close-App
-          }
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always()
-        with:
-          name: windows-network-labels
-          path: smoke/*.png
-          retention-days: 7
-          if-no-files-found: warn} 'compact metric'
+            Press (Await-UI {Control $main '^10 (秒|s)$'} '10 second panel interval')
+            $choice=Await-UI {Control $main '^(收起时显示|When collapsed)$'} 'compact metric'
             [void][WinUI]::SetForegroundWindow($main.Current.NativeWindowHandle)
             $choice.SetFocus()
             Start-Sleep -Milliseconds 130
@@ -214,72 +184,12 @@ jobs:
             foreach ($mode in @('music','monitor','calendar','music-again')) {
               $rect=$island.Current.BoundingRectangle
               [void][WinUI]::SetCursorPos($rect.Left+$rect.Width/2,$rect.Top+20)
-              [void](Await-UI {Control $island '^(收起灵动岛|Collapse Dynamic Island)
-          } catch {
-            Write-Host "::error::$($_.Exception.Message) at $($_.InvocationInfo.ScriptLineNumber) rates=$script:lastRates"
-            if ($island) { Save-Island }
-            exit 1
-          } finally {
-            if($transfer -and !$transfer.HasExited){$transfer.Kill()}
-            Close-App
-          }
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always()
-        with:
-          name: windows-network-labels
-          path: smoke/*.png
-          retention-days: 7
-          if-no-files-found: warn} 'hover expanded')
+              [void](Await-UI {Control $island '^(收起灵动岛|Collapse Dynamic Island)$'} 'hover expanded')
               if ($mode -eq 'monitor' -or $mode -eq 'calendar') {
-                $target=if ($mode -eq 'monitor') {'^(系统监控|System monitor)
-          } catch {
-            Write-Host "::error::$($_.Exception.Message) at $($_.InvocationInfo.ScriptLineNumber) rates=$script:lastRates"
-            if ($island) { Save-Island }
-            exit 1
-          } finally {
-            if($transfer -and !$transfer.HasExited){$transfer.Kill()}
-            Close-App
-          }
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always()
-        with:
-          name: windows-network-labels
-          path: smoke/*.png
-          retention-days: 7
-          if-no-files-found: warn} else {'^(日历|Calendar)
-          } catch {
-            Write-Host "::error::$($_.Exception.Message) at $($_.InvocationInfo.ScriptLineNumber) rates=$script:lastRates"
-            if ($island) { Save-Island }
-            exit 1
-          } finally {
-            if($transfer -and !$transfer.HasExited){$transfer.Kill()}
-            Close-App
-          }
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always()
-        with:
-          name: windows-network-labels
-          path: smoke/*.png
-          retention-days: 7
-          if-no-files-found: warn}
+                $target=if ($mode -eq 'monitor') {'^(系统监控|System monitor)$'} else {'^(日历|Calendar)$'}
                 $btn=Await-UI {Control $island $target} "$mode page"
                 $btn.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
-                [void](Await-UI {Control $island '^(返回音乐|Back to music)
-          } catch {
-            Write-Host "::error::$($_.Exception.Message) at $($_.InvocationInfo.ScriptLineNumber) rates=$script:lastRates"
-            if ($island) { Save-Island }
-            exit 1
-          } finally {
-            if($transfer -and !$transfer.HasExited){$transfer.Kill()}
-            Close-App
-          }
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always()
-        with:
-          name: windows-network-labels
-          path: smoke/*.png
-          retention-days: 7
-          if-no-files-found: warn} "$mode ready")
+                [void](Await-UI {Control $island '^(返回音乐|Back to music)$'} "$mode ready")
               }
               Start-Sleep -Milliseconds 1320
               Save-Island $mode
