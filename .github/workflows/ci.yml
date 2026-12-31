@@ -80,6 +80,7 @@ jobs:
                   if (command === 'plugin:event|listen') { listeners.set(++id, params); return id; }
                   if (command === 'plugin:event|unlisten') { listeners.delete(params.eventId); return; }
                   window.ipc.push([command, params]);
+                  if (command==='get_fx_state') return {eq:{enabled:false,preampDb:0,gainsDb:new Array(10).fill(0)},loudnorm:false,fade:{enabled:false,durationMs:300},spectrum:false,replayGain:'off',pitchSemitones:0};
                   if (command==='get_setting' && params.key==='onboarded') return '1';
                   if (command==='plugin:window|scale_factor') return 1;
                   if (command==='plugin:window|inner_size') return {width:1260,height:800};
