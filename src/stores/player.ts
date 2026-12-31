@@ -232,18 +232,9 @@ export function currentLiveRevision(): number {
   return liveRevision;
 }
 
-/**
- * 后端报 0 的流内时长用**当前曲目声明的时长**兜底：B 站 DASH 音轨是分片 MP4
- * （fMP4），mvhd 不带总时长，symphonia 拿不到 total_duration → duration_ms
- * 恒 0，表现为结束时间恒 00:00、进度条与拖动 seek 一起失效。声明时长来自
- * 包元数据（搜索结果解析，秒）；音乐榜条目源接口不下发时长，仍为 0（诚实未知）。
- */
-function effectiveDurationMs(incoming: number): number {
-  if (incoming > 0) return incoming;
-  const { queue, queueIndex } = usePlayerStore.getState();
-  const track = queueIndex === null ? undefined : queue[queueIndex];
-  const declared = Math.round((track?.duration ?? 0) * 1000);
-  return declared > 0 ? declared : 0;
+/** 播放边界只来自本次挂载的媒体，目录中的版本和实际音轨可能不同。 */
+function mediaDurationMs(value: number): number {
+  return Number.isFinite(value) && value > 0 ? value : 0;
 }
 
 /**
@@ -461,7 +452,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
       positionAnchorMs: performance.now(),
       // 进度标量跟随快照：暂停/停止之后不再有 tick，进度条得靠它显示
       positionMs: anchorMs,
-      durationMs: effectiveDurationMs(incoming.durationMs),
+      durationMs: mediaDurationMs(incoming.durationMs),
       bufferedMs: incoming.bufferedMs,
     });
   },
@@ -478,7 +469,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
       if (!confirmed && !expired) {
         // 位置冻结在乐观目标，但时长/缓冲照常跟随，进度条信息不失真
         set({
-          durationMs: effectiveDurationMs(t.durationMs),
+          durationMs: mediaDurationMs(t.durationMs),
           bufferedMs: t.bufferedMs,
         });
         return;
@@ -492,7 +483,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
       positionAnchorValue: t.positionMs,
       positionAnchorMs: performance.now(),
       positionMs: t.positionMs,
-      durationMs: effectiveDurationMs(t.durationMs),
+      durationMs: mediaDurationMs(t.durationMs),
       bufferedMs: t.bufferedMs,
     });
   },

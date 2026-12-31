@@ -72,6 +72,20 @@ beforeEach(() => {
   invokeMock.mockResolvedValue({});
 });
 
+it("目录标记 200 秒时，等实际媒体报告时长，并在重新挂载时清除旧值", () => {
+  usePlayerStore.setState({ queue: [track], queueIndex: 0 });
+  const store = usePlayerStore.getState();
+  store.applySnapshot({ ...playingSnapshot(0), durationMs: 0 });
+  expect(usePlayerStore.getState().durationMs).toBe(0);
+  store.applyTick({ ...tick(500), durationMs: 180_000 });
+  expect(usePlayerStore.getState().durationMs).toBe(180_000);
+  store.applySnapshot({ ...playingSnapshot(1000), durationMs: 235_000 });
+  expect(usePlayerStore.getState().durationMs).toBe(235_000);
+  store.applyTick({ ...tick(1200), durationMs: 0 });
+  expect(usePlayerStore.getState().durationMs).toBe(0);
+  expect(track.duration).toBe(200);
+});
+
 describe("乐观 seek", () => {
   it("seekTo 同步落点：IPC 尚未返回时进度已在目标位置", async () => {
     usePlayerStore.getState().applySnapshot(playingSnapshot(60_000));

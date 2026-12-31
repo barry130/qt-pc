@@ -394,7 +394,7 @@ pub(super) fn route(inner: &mut EngineInner, cmd: AudioCmd) -> Option<AudioCmd> 
                     clear_local(inner);
                     inner.current_progress = Some(port.progress());
                     inner.current_mount = Some(port.clone());
-                    let duration_ms = meta_duration_ms(&request.track);
+                    let duration_ms = loaded.duration_ms;
                     let mut snapshot = inner.owner.snapshot();
                     snapshot.status = if loaded.playing {
                         PlaybackStatus::Playing
@@ -520,10 +520,12 @@ pub(super) fn route(inner: &mut EngineInner, cmd: AudioCmd) -> Option<AudioCmd> 
                             return None;
                         }
                     }
-                    let duration_ms = poll
-                        .duration_ms
-                        .filter(|duration| *duration > 0)
-                        .unwrap_or(remote.duration_ms);
+                    // A terminal poll can already describe a cleared or different resource.
+                    let duration_ms = if poll.uri == remote.uri && !remote.uri.is_empty() {
+                        poll.duration_ms.filter(|&ms| ms > 0).unwrap_or(remote.duration_ms)
+                    } else {
+                        remote.duration_ms
+                    };
                     // An empty URI is compatible, not proof of EOF. The tracker also
                     // requires a recent, owned PLAYING sample from this control revision.
                     let ended = remote.natural_end.observe(
@@ -548,7 +550,10 @@ pub(super) fn route(inner: &mut EngineInner, cmd: AudioCmd) -> Option<AudioCmd> 
                         poll.position_ms.unwrap_or(remote.last_position_ms)
                     };
                     remote.last_position_ms = position_ms;
-                    remote.duration_ms = duration_ms;
+                    if remote.duration_ms != duration_ms {
+                        remote.duration_ms = duration_ms;
+                        inner.listen.update_duration(duration_ms);
+                    }
                     remote.was_playing = poll.phase == "PLAYING";
                     let status = if ended {
                         PlaybackStatus::Playing
@@ -1535,6 +1540,47 @@ mod tests {
     }
 
     #[test]
+    fn busy_renderer_retries_only_the_rejected_action_and_uses_the_file_length() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/self-authored-silence.wav");
+        let mut song = track(path.to_str().unwrap());
+        song.duration = 191.0;
+        let (url, renderer) = scripted_renderer(vec![
+            soap_ok("Stop", ""),
+            transport_state("STOPPED"),
+            soap_fault("SetAVTransportURI", 701),
+            soap_ok("SetAVTransportURI", ""),
+            ("Play", 503, String::new()),
+            soap_ok("Play", ""),
+        ]);
+        let (connection, _run) = dlna::loopback_test_connection(true, url);
+        connection.begin_load(1, true);
+        let loaded = connection.load(
+            1, PlaySource::Local { path: song.id.clone() }, &song, 0,
+        ).unwrap();
+        assert!(loaded.playing);
+        assert_eq!(loaded.duration_ms, 384);
+        let requests = renderer.join().unwrap();
+        assert_eq!(requests.len(), 6);
+        assert_eq!(requests[2], requests[3]);
+        assert!(requests[3].contains("00:00:00.384"));
+        assert!(!requests[3].contains("00:03:11"));
+    }
+
+    #[test]
+    fn permanent_or_persistent_transport_faults_are_bounded() {
+        for (code, attempts) in [(704, 1), (701, 3)] {
+            let (url, renderer) = scripted_renderer(vec![soap_fault("Play", code); attempts]);
+            let (connection, _run) = dlna::loopback_test_connection(true, url);
+            connection.begin_load(1, true);
+            let revision = connection.effect_revision(Action::Play);
+            let error = connection.action(1, revision, Action::Play).unwrap_err();
+            assert!(error.contains(&format!("{code}")));
+            assert_eq!(renderer.join().unwrap().len(), attempts);
+        }
+    }
+
+    #[test]
     fn dlna_empty_receiver_can_reject_stop_before_accepting_a_new_song() {
         let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/self-authored-silence.wav");
@@ -1655,6 +1701,27 @@ mod tests {
             soap_fault("GetTransportInfo", 702)
         ])
         .is_err());
+    }
+
+    #[test]
+    fn dlna_media_duration_must_belong_to_the_current_item() {
+        let uri = "http://127.0.0.1/media/music";
+        for (current, duration) in [(uri, Some(180_000)), ("another", None)] {
+            let (url, renderer) = scripted_renderer(vec![
+                soap_ok("GetPositionInfo", &format!("<TrackURI>{uri}</TrackURI><AbsTime>00:00:12</AbsTime>")),
+                soap_ok("GetMediaInfo", &format!("<CurrentURI>{current}</CurrentURI><MediaDuration>00:03:00</MediaDuration>")),
+                transport_state("PLAYING"),
+                soap_ok("GetPositionInfo", &format!("<TrackURI>{uri}</TrackURI><RelTime>00:00:13</RelTime>")),
+                transport_state("PLAYING"),
+            ]);
+            let (connection, _run) = dlna::loopback_test_connection(true, url);
+            connection.begin_load(1, true);
+            let poll = connection.poll(1, 0).unwrap();
+            assert_eq!(poll.duration_ms, duration);
+            assert_eq!(poll.position_ms, duration.map(|_| 12_000));
+            assert_eq!(connection.poll(1, 0).unwrap().position_ms, Some(13_000));
+            assert_eq!(renderer.join().unwrap().len(), 5);
+        }
     }
 
     #[test]

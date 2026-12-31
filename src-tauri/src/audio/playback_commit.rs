@@ -121,7 +121,9 @@ impl PlaybackCommitter {
             (PlayTarget::new(original.generation.checked_add(1)?, track), load_gen.wrapping_add(1))
         } else {
             snapshot.status = PlaybackStatus::Stopped;
-            snapshot.position_ms = snapshot.duration_ms;
+            if snapshot.duration_ms > 0 {
+                snapshot.position_ms = snapshot.duration_ms;
+            }
             if sleep_fired {
                 snapshot.sleep_after_track = false;
                 snapshot.sleep_timer_ms = None;
@@ -237,11 +239,8 @@ impl PlaybackCommitter {
         let mut prepared = self.prepare(
             generation, queue, autoplay, session.position_ms, Some(session.quality),
         );
-        if let Some(track) = &prepared.track
-            && !autoplay
-        {
+        if prepared.track.is_some() && !autoplay {
             prepared.snapshot.status = PlaybackStatus::Paused;
-            prepared.snapshot.duration_ms = (track.duration.max(0.0) * 1000.0) as u64;
         }
         prepared.snapshot.play_mode = session.play_mode;
         prepared.snapshot.volume = session.volume.clamp(0.0, 1.0);

@@ -19,7 +19,7 @@ export function ContinueListButton({ tracks, list }: { tracks: Track[]; list: st
   const index = useMemo(() => resumeSong ? tracks.findIndex((track) => trackSelectionKey(track) === resumeSong) : -1, [tracks, resumeSong]);
   if (saved && index >= 0) {
     const track = tracks[index];
-    const position = track.duration > 0 && saved.position >= track.duration * 1000 ? 0 : saved.position;
+    const position = saved.position;
     const resume = async () => {
       const pause = capturePauseGeneration();
       const valid = () => listOwner(useAuthStore.getState()) === owner && capturePauseGeneration() === pause;

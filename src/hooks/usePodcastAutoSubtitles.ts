@@ -35,7 +35,7 @@ export function startPodcastAutoSubtitles(): () => void {
       return;
     }
     if (task || !enabled || !next || attempted || player.state?.status !== "playing") return;
-    if (!(player.durationMs > 0 || (track?.duration ?? 0) > 0)) return;
+    if (!(player.durationMs > 0)) return;
     attempted = true;
     const ticket = generation;
     void store.followPlayback(next, () => {
@@ -45,7 +45,7 @@ export function startPodcastAutoSubtitles(): () => void {
         valid: !disposed && ticket === generation && currentTrack?.platform === "podcast" && currentTrack.id === next,
         playing: current.state?.status === "playing",
         positionMs: current.interpolatedPositionMs(),
-        durationMs: current.durationMs || (currentTrack?.duration ?? 0) * 1000,
+        durationMs: current.durationMs,
       };
     }, true);
   };

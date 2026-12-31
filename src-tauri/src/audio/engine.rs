@@ -4106,7 +4106,14 @@ const EARLY_EOF_RETRY_LIMIT: u32 = 2;
 /// 下载线程失败（重试打满 / 连接被掐断）时解码器读到错误就结束迭代，
 /// 在 rodio 看来和正常播完一模一样，所以这里要拿位置和时长再核对一次。
 fn ended_too_early(pos_ms: u64, duration_ms: u64, stream_failed: bool) -> bool {
-    if duration_ms <= EARLY_EOF_MIN_TRACK_MS || pos_ms == 0 {
+    if pos_ms == 0 {
+        return false;
+    }
+    if duration_ms == 0 {
+        // 无总时长的流只有明确的下载错误才允许从断点重试。
+        return stream_failed;
+    }
+    if duration_ms <= EARLY_EOF_MIN_TRACK_MS {
         return false;
     }
     pos_ms.saturating_add(EARLY_EOF_GAP_MS) < duration_ms
@@ -4193,10 +4200,12 @@ mod early_eof_tests {
     }
 
     #[test]
-    fn short_unknown_or_unstarted_tracks_are_ignored() {
+    fn unstarted_or_short_tracks_are_ignored_and_unknown_streams_need_a_failure() {
         assert!(!ended_too_early(5_000, 25_000, true));
         assert!(!ended_too_early(0, 240_000, true));
         assert!(!ended_too_early(10_000, 0, false));
+        assert!(ended_too_early(10_000, 0, true));
+        assert!(!ended_too_early(0, 0, true));
     }
 }
 
@@ -5490,7 +5499,9 @@ fn advance(inner: &mut EngineInner, auto: bool) {
         drop(previous_stream);
         inner.mutate(|st| {
             st.status = PlaybackStatus::Stopped;
-            st.position_ms = st.duration_ms;
+            if st.duration_ms > 0 {
+                st.position_ms = st.duration_ms;
+            }
             st.sleep_timer_ms = None;
             st.sleep_timer_end_at_ms = None;
             st.sleep_after_track = false;
@@ -5539,7 +5550,9 @@ fn advance(inner: &mut EngineInner, auto: bool) {
                 drop(previous_stream);
                 inner.mutate(|st| {
                     st.status = PlaybackStatus::Stopped;
-                    st.position_ms = st.duration_ms;
+                    if st.duration_ms > 0 {
+                        st.position_ms = st.duration_ms;
+                    }
                 });
             } else {
                 // 手动 next 无下一首（空队列）：保持现状继续播。会话在上面结算过，
@@ -7494,38 +7507,6 @@ struct BuiltDecoder {
     physical_duration_ms: u64,
 }
 
-/// 播放总时长（毫秒）：以解码器为准 —— 它才是真正在播的那条流。
-/// 解码器拿不到时长（流式 / 缺头部信息）时才回落到曲目元数据；
-/// 元数据单位在部分平台不可靠（酷狗曾出现毫秒被当秒用 → 时长暴涨成几十小时），
-/// 超过 6 小时的一律当脏数据丢弃：宁可显示 0（进度条按未知处理）也不让时长爆表。
-fn resolve_duration_ms(decoder: &Decoder, track: &Track) -> u64 {
-    let decoded = decoder
-        .total_duration()
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0);
-    if decoded > 0 {
-        return decoded;
-    }
-    // CUE metadata duration is relative to the interval, not the physical file.
-    if track.start_ms.is_some() || track.end_ms.is_some() {
-        0
-    } else {
-        meta_duration_ms(track)
-    }
-}
-
-/// 元数据兜底时长（毫秒）。曲目元数据的单位在部分平台不可靠
-/// （酷狗曾把毫秒当秒 → 197s 的曲子算出 197098s），超过 6 小时一律丢弃。
-fn meta_duration_ms(track: &Track) -> u64 {
-    const MAX_REASONABLE_MS: u64 = 6 * 60 * 60 * 1000;
-    let meta = (track.duration * 1000.0) as u64;
-    if meta > MAX_REASONABLE_MS {
-        0
-    } else {
-        meta
-    }
-}
-
 /// 实测码率（kbps）= 总字节数 × 8 ÷ 时长。任一输入缺失/为 0 一律返回 None：
 /// 显示 "0 kbps" 会被读成"码率极低"，那是假消息；不显示才是诚实的。
 ///
@@ -7555,8 +7536,7 @@ pub fn decode_local_file(path: &Path) -> Result<Decoder, String> {
 
 fn build_local_decoder(path: &Path, track: &Track) -> Result<BuiltDecoder, String> {
     let decoder = decode_local_file(path)?;
-    let duration = resolve_duration_ms(&decoder, track);
-    track_interval(maybe_downmix(Box::new(decoder)), None, duration, track)
+    track_interval(maybe_downmix(Box::new(decoder)), None, track)
 }
 
 /// 本地直接 File::open。返回 (boxed source, range_shared, duration_ms)。
@@ -7576,13 +7556,7 @@ fn build_decoder(
                 let _ = sender.send(AudioCmd::StreamCacheComplete(stream));
             }).map_err(|error| error.to_string())?;
             let decoder = Decoder::online(reader).map_err(|e| format!("解码失败: {e}"))?;
-            let duration = resolve_duration_ms(&decoder, track);
-            track_interval(
-                maybe_downmix(Box::new(decoder)),
-                Some(shared),
-                duration,
-                track,
-            )
+            track_interval(maybe_downmix(Box::new(decoder)), Some(shared), track)
         }
     }
 }
@@ -7604,9 +7578,10 @@ fn maybe_downmix(source: Box<dyn Source + Send>) -> Box<dyn Source + Send> {
 fn track_interval(
     decoder: Box<dyn Source + Send>,
     shared: Option<Arc<RangeShared>>,
-    physical_duration_ms: u64,
     track: &Track,
 ) -> Result<BuiltDecoder, String> {
+    // 曲目可能匹配了另一平台、版本或试听文件。只有实际挂载的音轨能决定播放边界。
+    let physical_duration_ms = decoder.total_duration().map_or(0, |time| time.as_millis() as u64);
     if track.start_ms.is_none() && track.end_ms.is_none() {
         return Ok(BuiltDecoder {
             source: decoder,
@@ -7700,7 +7675,8 @@ fn emit_position_tick(inner: &mut EngineInner) {
 
 #[cfg(test)]
 mod duration_tests {
-    use super::meta_duration_ms;
+    use super::{build_local_decoder, track_interval};
+    use rodio::source::Zero;
     use crate::provider::types::{SourceId, Track};
 
     fn track_with_duration(seconds: f64) -> Track {
@@ -7720,21 +7696,26 @@ mod duration_tests {
     }
 
     #[test]
-    fn metadata_duration_uses_seconds() {
-        assert_eq!(meta_duration_ms(&track_with_duration(197.0)), 197_000);
+    fn file_controls_playback_length_and_cue_bounds_regardless_of_catalog() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/self-authored-silence.wav");
+        let mut track = track_with_duration(197.0);
+        let media = build_local_decoder(&path, &track).unwrap();
+        assert!(media.duration_ms > 0);
+        assert_ne!(media.duration_ms, 197_000);
+        track.duration = 0.001;
+        assert_eq!(build_local_decoder(&path, &track).unwrap().duration_ms, media.duration_ms);
+        track.start_ms = Some(10);
+        track.end_ms = Some(media.duration_ms + 1000);
+        assert_eq!(build_local_decoder(&path, &track).unwrap().duration_ms, media.duration_ms - 10);
     }
 
-    /// 单位错的脏数据（毫秒被当秒）不能进进度条：曾显示成 3284:58
     #[test]
-    fn metadata_duration_drops_absurd_values() {
-        assert_eq!(meta_duration_ms(&track_with_duration(197_098.0)), 0);
-        assert_eq!(meta_duration_ms(&track_with_duration(274_285.0)), 0);
-    }
-
-    #[test]
-    fn metadata_duration_keeps_long_tracks() {
-        // 3 小时的现场集：仍在合理范围内，保留
-        assert_eq!(meta_duration_ms(&track_with_duration(10_800.0)), 10_800_000);
+    fn unbounded_source_does_not_inherit_catalog_duration() {
+        let audio = Zero::new(rodio::ChannelCount::MIN, rodio::SampleRate::MIN);
+        let media = track_interval(Box::new(audio), None, &track_with_duration(191.0)).unwrap();
+        assert_eq!(media.duration_ms, 0);
+        assert_eq!(media.physical_duration_ms, 0);
     }
 }
 
@@ -13176,7 +13157,7 @@ mod command_channel_tests {
             "the production actor dispatch seam started a loader at startup"
         );
         assert_eq!(engine.snapshot().status, PlaybackStatus::Paused);
-        assert_eq!(engine.snapshot().duration_ms, 120_000);
+        assert_eq!(engine.snapshot().duration_ms, 0, "no media has been mounted yet");
         assert_eq!(engine.snapshot().position_ms, 8_123);
         assert!(engine.snapshot().error.is_none());
         assert!(engine.current_source_mount().is_none());
