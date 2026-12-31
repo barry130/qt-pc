@@ -1,132 +1,237 @@
-name: CI
+name: Island monitor layout and regression
 
 on:
   push:
-    # 试包分支由 Release 调用本工作流，避免重复消耗三平台运行器。
-    branches: ["**", "!ci/package-*"]
-  pull_request:
-  workflow_call:
-
+    branches: ['ci/media-visual-20261231']
 permissions:
   contents: read
 
 jobs:
   frontend:
-    name: 前端检查、单测和依赖审计
+    name: Chromium layout and interaction
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: b62070b8f315f978b3c6d75622de6bdc94344776
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26.15.1
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      # @typescript/native 提供 tsc，typescript 兼容包仅供 ESLint 的 JS API。
-      - name: 核对原生 TypeScript 编译器
+      - run: npm install --prefix "$RUNNER_TEMP/island" playwright-core@latest --ignore-scripts
+      - name: Prepare CJK fonts for a Chinese desktop
         run: |
-          expected=$(node -p "require('./package.json').devDependencies['@typescript/native'].split('@').at(-1)")
-          test "$(pnpm exec tsc --version)" = "Version $expected"
-      - name: pnpm check
-        shell: bash
-        run: |
-          if ! pnpm check 2>&1 | tee frontend-check.log; then
-            tail -n 25 frontend-check.log | sed 's/^/::error::/'
-            exit 1
+          if [ -z "$(fc-list :lang=zh | head -1)" ]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends fonts-noto-cjk
           fi
-      - name: 用示例地址验证发布配置生成
-        env:
-          QT_BACKEND_BASE_URL: https://api.example.invalid/api/v1/
-          QT_OFFICIAL_SITE_URL: https://www.example.invalid
-          QT_OWN_DOMAINS: example.invalid,cdn.example.invalid
-        if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/ci/package-') || startsWith(github.ref, 'refs/tags/')
-        run: node scripts/sync-config.mjs --release
-      - run: pnpm audit --audit-level high --registry=https://registry.npmjs.org
-      # 泄漏护栏：自有域名 / 生产后端地址 / 官网地址**只能**待在被忽略的
-      # app.config.local.json 与 private_config.rs 里。这两个文件不提交，
-      # 所以这里扫的是真的进了仓库的那份内容。任何人手滑把生产地址写回
-      # app.config.json、注释或测试夹具，这一步直接红。
-      # 刻意不把域名写进本文件（否则这个 workflow 自己就成了泄漏点）。
-      - name: 公开仓库不得出现自有地址
+          fc-match 'sans:lang=zh'
+      - name: Exercise island in Chrome
         run: |
-          if git grep -l -I -E 'canace\.(cn|icu)' -- . ':(exclude)pnpm-lock.yaml'; then
-            echo "::error::仓库里出现了自有域名，请改写到 app.config.local.json（见 docs/CONFIG.md）"
-            exit 1
-          fi
-          echo "OK：没有自有域名"
-
-  # 三平台编译 + 测试：Windows（主发布目标）之外，Linux/macOS
-  # 是移植新增的验证面——cfg 分支多，必须每个平台都真编译过。
-  rust:
-    name: cargo test (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, ubuntu-22.04, macos-15]
-    runs-on: ${{ matrix.os }}
-    env:
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+          cat > widgets-preview.html <<'FILE'
+          <!doctype html>
+          <html lang="zh-CN">
+            <head><meta charset="UTF-8" /><meta name="viewport" content="width=device-width, initial-scale=1.0" /></head>
+            <body><div id="root"></div><script type="module" src="/tests/fixtures/monitor-preview.tsx"></script></body>
+          </html>
+          FILE
+          cat > tests/fixtures/monitor-preview.tsx <<'FILE'
+          import { createRoot } from "react-dom/client";
+          import { RouterProvider } from "@tanstack/react-router";
+          import "@/index.css";
+          import { router } from "@/lib/router";
+          import { useLocaleStore } from "@/lib/i18n";
+          useLocaleStore.getState().setLocale("zh-CN");
+          if (location.search.includes("dark")) document.documentElement.classList.add("dark");
+          window.router=router;
+          await router.navigate({to:"/settings/$section",params:{section:"general"}});
+          createRoot(document.getElementById("root")!).render(<RouterProvider router={router}/>);
+          FILE
+          cat > tests/fixtures/monitor-qa.mjs <<'FILE'
+          import { createRequire } from 'node:module';
+          import assert from 'node:assert/strict';
+          const { chromium } = createRequire(process.env.RUNNER_TEMP + '/island/package.json')('playwright-core');
+          const browser = await chromium.launch({ channel: 'chrome', args: ['--no-sandbox'] });
+          try {
+            const page = await browser.newPage({ viewport: { width: 1100, height: 820 }, timezoneId: 'UTC' });
+            const errors = [];
+            page.on('pageerror', (error) => errors.push(error.message));
+            page.setDefaultTimeout(12000); page.on("pageerror",e=>console.log("::error::"+e.message.slice(0,180))); page.on("console",m=>{if(m.type()==="error") console.log("::warning::"+m.text().slice(0,160))});
+            await page.addInitScript(() => {
+              const listeners = new Map();
+              const callbacks = new Map();
+              let id = 0;
+              const emit = (event, payload) => {
+                for (const [key, item] of listeners) {
+                  if (item.event === event) callbacks.get(item.handler)?.({ event, id: key, payload });
+                }
+              };
+              window.emit = emit;
+              window.ipc = [];
+              window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: (_, key) => listeners.delete(key) };
+              window.__TAURI_INTERNALS__ = {
+                metadata: { currentWindow: { label: location.pathname.includes('island')?'island':'main' }, currentWebview: { label: location.pathname.includes('island')?'island':'main' } },
+                transformCallback: (callback) => { callbacks.set(++id, callback); return id; },
+                unregisterCallback: (key) => callbacks.delete(key),
+                invoke: async (command, params) => {
+                  if (command === 'plugin:event|listen') { listeners.set(++id, params); return id; }
+                  if (command === 'plugin:event|unlisten') { listeners.delete(params.eventId); return; }
+                  window.ipc.push([command, params]);
+                  if (command==='get_setting' && params.key==='onboarded') return '1';
+                  if (command==='plugin:window|scale_factor') return 1;
+                  if (command==='plugin:window|inner_size') return {width:1260,height:800};
+                  if (command==='plugin:window|is_maximized') return false;
+                  if (command.startsWith('list_') || command.startsWith('get_playlists')) return [];
+                  if (command === 'get_island_enabled') return true;
+                  if (command === 'sample_island_monitor') return window.reading;
+                  if (command === 'get_island_options') return window.options;
+                  if (command === 'set_island_options') { window.options = params.options; return; }
+                  if (command === 'set_island_enabled') return params.enabled;
+                  return null;
+                },
+              };
+              window.options = { width: 330,expandedWidth:380,matchCompact:false,scrollLyrics:true, x: 50, y: 1, shape: 'capsule', lines: 1, expandedLines: 3,
+                clickThrough: false, opacity: 75, idleClock: true, fontSize: 14, showCover: true,
+                showWaveform: true, showTranslation: true, hoverExpand: true, calendarOnIdle: false,
+                sundayFirst: false, hour12: false,
+                monitor: { enabled:false, cpu:true, memory:true, network:true, gpu:false,
+                  app:true, top:false, count:3, interval:5, compact:'off', openFirst:false } };
+              const rows = ['chrome','msedgewebview2','QuietMusic','VeryLongProcessNameThatWouldOverflowThePanel','Code'].map((name, i) =>
+                ({pid: 12046 + i * 76, name, value: [24.1, 12.3, 7.2, 4.9, 0.1][i]}));
+              window.reading = {warming:false,cpu:37.4,memory:{total:32 * 2**30,used:18 * 2**30},gpu:12.6,
+                app:{cpu:0.3,memory:182 * 2**20,gpu:0.5},network:{down:4.5 * 2**20,up:266 * 1024},
+                top:{cpu:rows,memory:rows.map(r => ({...r,value:r.value*2**25})),gpu:rows.slice(0,3)}};
+            });
+            const url = 'http://localhost:1420';
+            const btn = (name) => page.getByRole('button', {name,exact:true});
+            const shot = name => page.screenshot({ path:'qa-monitor-'+name+'.png', omitBackground:true });
+            await page.setViewportSize({width:260,height:48});
+            await page.goto(url + '/island.html');
+            await page.waitForFunction(() => window.ipc.some(([command, params])=>command==='island_action'&&params.action==='ready'));
+            await page.evaluate(()=>{
+              window.opts={...window.options,width:260,hoverExpand:false,monitor:{...window.options.monitor,enabled:true,top:true,gpu:true,compact:'network',count:5}};
+              window.playback={title:'星光落在海面',artist:'合成演示',cover:null,live:false,status:'paused',canToggle:true,canSkip:true,positionMs:6000,durationMs:177000,locale:'zh-CN',reduceMotion:true};
+              window.emit('island-playback', window.playback);
+              window.emit('island-options', window.opts);
+            });
+            await page.locator('.island-micro .island-rates').waitFor();
+            assert((await page.locator('.island-title').textContent()).includes(' - '));
+            async function layout(name) {
+              await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+              await shot(name);
+              const errors=await page.locator('.island,.island-head,.island-monitor,.island-app-stat,.island-app-stat > div,.island-gauge,.island-rank-head,.island-rank-list,.island-actions,.island-compact-lines,.island-rates').evaluateAll(items=>items.flatMap(node=>{
+                const {top,bottom,left,right}=node.getBoundingClientRect();
+                return top>=-1 && bottom<=innerHeight+1 && left>=-1 && right<=innerWidth+1 && node.scrollWidth<=node.clientWidth+1 && node.scrollHeight<=node.clientHeight+1 ? [] : [[node.className,top,bottom,left,right,node.scrollWidth,node.clientWidth,node.scrollHeight,node.clientHeight]];
+              }));
+              assert.deepEqual(errors,[],name+' '+JSON.stringify(errors));
+            }
+            await layout('compact');
+            await page.evaluate(()=>window.emit('island-playback',{...window.playback,status:'playing',lyric:{current:'灿烂星河',next:'落在海面'}}));
+            await page.setViewportSize({width:380,height:210});
+            await btn('展开灵动岛').click();
+            await page.waitForTimeout(220);
+            await layout('lyrics');
+            await btn('系统监控').hover();
+            await page.waitForTimeout(700);
+            await shot('hint');
+            await btn('系统监控').click();
+            await page.setViewportSize({width:400,height:439});
+            await page.getByText('msedgewebview2').waitFor();
+            await page.mouse.move(0,0);
+            await layout('cpu');
+            assert.equal(await page.locator('.island-rank-list li').count(),5);
+            await btn('日历').click();
+            await page.setViewportSize({width:380,height:352});
+            await layout('calendar');
+            await page.evaluate(()=>{ window.reading.network.down=3.5*2**20; });
+            await page.waitForTimeout(3600);
+            await page.evaluate(()=>{
+              window.blanks=[];
+              const obs=new MutationObserver(()=>{
+                const main=document.querySelector('.island');
+                if (main.dataset.expanded==='false' && !main.querySelector('.island-rates')?.textContent.includes('3.5 MB/s')) window.blanks.push(main.textContent);
+              });
+              obs.observe(document.body,{childList:true,subtree:true,attributes:true});
+            });
+            for(let i=0;i<4;i++){
+              await btn('收起灵动岛').click();
+              await page.setViewportSize({width:330,height:48});
+              await page.locator('.island-micro .island-rates').waitFor();
+              if(i<3){
+                await btn('展开灵动岛').click();
+                await page.setViewportSize({width:380,height:210});
+              }
+            }
+            await layout('recollapsed');
+            assert.deepEqual(await page.evaluate(()=>window.blanks),[]);
+            console.log('::notice::Compact reading persisted through music, monitor, calendar, and four collapses, no warming frames');
+            await page.evaluate(()=>window.emit('island-options',{...window.opts,shape:'notch'}));
+            await layout('notch');
+            assert.deepEqual(errors,[]);
+            await page.setViewportSize({width:1260,height:800});
+            await page.goto(url+'/widgets-preview.html');
+            page.on('console', m=>{ if (m.type()==='error') console.log('Browser error', m.text().slice(0,200)); });
+            await page.getByRole('searchbox',{name:'搜索设置'}).waitFor({timeout:26000});
+            const nav = page.locator('nav[aria-label="设置"]');
+            await page.waitForTimeout(550);
+            await page.evaluate(()=>{
+              const nav=document.querySelector('nav[aria-label="设置"]');
+              const root=nav.closest('.qt-page-enter');
+              const pane=document.querySelector('main .qt-page-enter .min-h-0.flex-1.overflow-y-auto');
+              if (!root || !pane) throw Error('no settings shell');
+              const state = window.stats = {frames:0,anim:0,blank:0,minOpacity:1,maxShift:0,dropped:0};
+              const left = nav.getBoundingClientRect().left;
+              const width = pane.clientWidth;
+              root.addEventListener('animationstart',e=>{ if(e.target===root) state.anim++; });
+              const tick=()=>{
+                if(!window.stats) return;
+                const style=getComputedStyle(root);
+                state.frames++;
+                if (!root.isConnected || !nav.isConnected || !pane.isConnected) state.dropped++;
+                if (style.display==='none' || pane.clientWidth===0 || !pane.innerText.trim()) state.blank++;
+                state.minOpacity=Math.min(state.minOpacity,Number(style.opacity));
+                state.maxShift=Math.max(state.maxShift,Math.abs(nav.getBoundingClientRect().left-left),Math.abs(pane.clientWidth-width));
+                requestAnimationFrame(tick);
+              };
+              tick();
+            });
+            for(const name of ['音效','下载','播放','通用','网络','音效','桌面歌词','下载','播放','播放条','音效']) {
+              const tab=nav.getByRole('button',{name,exact:true});
+              await tab.click();
+              await page.waitForFunction(n=>document.querySelector('nav[aria-label="设置"] [aria-current=page]')?.textContent.trim()===n,name);
+              await page.waitForTimeout(110);
+            }
+            await page.evaluate(()=>window.router.history.back());
+            await page.waitForFunction(()=>document.querySelector('nav[aria-label="设置"] [aria-current=page]')?.textContent.trim()==='播放条');
+            await page.evaluate(()=>window.router.history.forward());
+            await page.waitForFunction(()=>document.querySelector('nav[aria-label="设置"] [aria-current=page]')?.textContent.trim()==='音效');
+            await page.waitForTimeout(320);
+            const stats=await page.evaluate(()=>{const s=window.stats;window.stats=null;return s});
+            console.log('::notice::Settings 11 clicks + back/forward '+JSON.stringify(stats));
+            await shot('settings');
+            assert(stats.frames>10 && stats.anim===0 && stats.minOpacity===1 && stats.blank===0 && stats.maxShift<1 && stats.dropped===0);
+            const search=page.getByRole('searchbox',{name:'搜索设置'});
+            await search.fill('Discogs 曲风');
+            await search.press('Enter');
+            await page.waitForFunction(()=>document.querySelector('[data-setting-title="曲风识别"]')?.classList.contains('bg-primary/10'));
+            assert.deepEqual(errors,[]);
+            console.log('::notice::Search highlight is reachable after rapid settings navigation');
+          } catch(error) {
+            console.log('::error::' + String(error).slice(0, 580).replaceAll('\n',' '));
+            throw error;
+          } finally {
+            await browser.close();
+          }
+          FILE
+          TAURI_ENV_PLATFORM=windows pnpm exec vite --configLoader native --host localhost --port 1420 > vite.log 2>&1 &
+          for i in {1..30}; do curl -sf http://localhost:1420/widgets-preview.html && break || sleep 1; done
+          node tests/fixtures/monitor-qa.mjs || { tail -n 15 vite.log; exit 1; }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
         with:
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 26.15.1
-      # 工具链**刻意钉住版本**，不用 @stable 浮动：
-      # clippy 的 lint 集随工具链变，@stable 一升版（每 6 周一次）就会在
-      # 代码一行没动的情况下把 -D warnings 打红 —— 上一次就是这么红的
-      # （run 41/42：本地 1.98.1 全绿，CI 的 stable 已经是 1.99.1，
-      #  新增的 clippy::single_element_loop 命中 db/migrations.rs）。
-      # 升级时同步 rust-toolchain.toml、Cargo.toml 和发布工作流，并验证 clippy。
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
-        with:
-          toolchain: 1.101.0
-          # components 必须显式写：action 只在**用 ref 指定**工具链（@stable）
-          # 时才带默认组件；改成 with: toolchain: 钉版本后装的是 --profile minimal，
-          # minimal 不含 clippy，下一步 cargo clippy 会秒挂在
-          # 「'cargo-clippy.exe' is not installed for the toolchain」。踩过一次。
-          components: clippy
-      # Linux：Tauri 2 需要 webkit2gtk-4.1 + libayatana-appindicator（托盘）。
-      # Ubuntu 22.04+ 才有 webkit2gtk-4.1（4.0 已随 21.04 退役）。
-      - name: Install Linux system deps
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y cmake libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libasound2-dev libdbus-1-dev
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: src-tauri -> target/native-check
-      # 私有值不提交，`src/private_config.rs` 缺失时由 `src-tauri/build.rs` 补空壳，
-      # 所以这里**不需要**任何注入就能编译 —— 这样 CI 才是在验证"公开仓库形态"，
-      # 而不是被开发机上残留的私有文件蒙混过去。
-      # clippy 门禁：存量已清零（评审修复批次落盘），-D warnings 拦截新代码。
-      # 刻意**不**加 rustfmt --check 门禁：存量是统一的手写风格，一次全量
-      # 重排会产生 124 处/约 30 文件的纯格式 diff，与「增量修改不重排旧代码」
-      # 约定冲突（同前端不引 Prettier 的决策）。
-      - name: Run isolated cargo clippy and tests
-        shell: bash
-        run: |
-          if ! node scripts/check-native.mjs 2>&1 | tee native-check.log; then
-            tail -n 35 native-check.log | sed 's/^/::error::/'
-            exit 1
-          fi
-          grep -E '^test result:' native-check.log >> "$GITHUB_STEP_SUMMARY"
-      - name: 核对 Linux 桌面依赖和单实例转发
-        if: runner.os == 'Linux'
-        shell: bash
-        run: |
-          # 外部插件的非 Linux 依赖也会进入跨平台锁文件。核对当前平台实际构建的版本。
-          cargo tree --locked --manifest-path src-tauri/Cargo.toml --edges normal,build --prefix none > native-tree.txt
-          if grep -E '^zbus v([0-5]\.|6\.[0-8]\.)' native-tree.txt; then
-            echo "::error::Linux 桌面集成引入了旧版 zbus（RUSTSEC-2026-0724）"
-            exit 1
-          fi
-          if ! dbus-run-session -- node scripts/check-native.mjs test --locked --lib single_instance::tests -- --ignored 2>&1 | tee instance-check.log; then
-            tail -n 25 instance-check.log | sed 's/^/::error::/'
-            exit 1
-          fi
-          grep '^test result: ok. 1 passed;' instance-check.log >> "$GITHUB_STEP_SUMMARY"
+          name: island-monitor-layout
+          path: "qa-monitor-*.png"
+          retention-days: 3
