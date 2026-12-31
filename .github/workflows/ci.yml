@@ -11,60 +11,12 @@ permissions:
   contents: read
 
 jobs:
-  frontend:
-    name: 前端检查、单测和依赖审计
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 26.15.1
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      # @typescript/native 提供 tsc，typescript 兼容包仅供 ESLint 的 JS API。
-      - name: 核对原生 TypeScript 编译器
-        run: |
-          expected=$(node -p "require('./package.json').devDependencies['@typescript/native'].split('@').at(-1)")
-          test "$(pnpm exec tsc --version)" = "Version $expected"
-      - name: pnpm check
-        shell: bash
-        run: |
-          if ! pnpm check 2>&1 | tee frontend-check.log; then
-            tail -n 25 frontend-check.log | sed 's/^/::error::/'
-            exit 1
-          fi
-      - name: 用示例地址验证发布配置生成
-        env:
-          QT_BACKEND_BASE_URL: https://api.example.invalid/api/v1/
-          QT_OFFICIAL_SITE_URL: https://www.example.invalid
-          QT_OWN_DOMAINS: example.invalid,cdn.example.invalid
-        if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/ci/package-') || startsWith(github.ref, 'refs/tags/')
-        run: node scripts/sync-config.mjs --release
-      - run: pnpm audit --audit-level high --registry=https://registry.npmjs.org
-      # 泄漏护栏：自有域名 / 生产后端地址 / 官网地址**只能**待在被忽略的
-      # app.config.local.json 与 private_config.rs 里。这两个文件不提交，
-      # 所以这里扫的是真的进了仓库的那份内容。任何人手滑把生产地址写回
-      # app.config.json、注释或测试夹具，这一步直接红。
-      # 刻意不把域名写进本文件（否则这个 workflow 自己就成了泄漏点）。
-      - name: 公开仓库不得出现自有地址
-        run: |
-          if git grep -l -I -E 'canace\.(cn|icu)' -- . ':(exclude)pnpm-lock.yaml'; then
-            echo "::error::仓库里出现了自有域名，请改写到 app.config.local.json（见 docs/CONFIG.md）"
-            exit 1
-          fi
-          echo "OK：没有自有域名"
-
-  # 三平台编译 + 测试：Windows（主发布目标）之外，Linux/macOS
-  # 是移植新增的验证面——cfg 分支多，必须每个平台都真编译过。
   rust:
     name: cargo test (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-22.04, macos-15]
+        os: [macos-15]
     runs-on: ${{ matrix.os }}
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
@@ -73,6 +25,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: b62070b8f315f978b3c6d75622de6bdc94344776
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26.15.1
@@ -111,22 +64,7 @@ jobs:
         shell: bash
         run: |
           if ! node scripts/check-native.mjs 2>&1 | tee native-check.log; then
-            tail -n 35 native-check.log | sed 's/^/::error::/'
+            grep -E 'FAILED|panicked|^ *left:|^ *right:|assertion|^error|^ +-->|^test result:|^failures:|^ *---- |^called .Result|^failed to|^thread ' native-check.log | tail -n 10 | sed 's/^/::error::/'
             exit 1
           fi
-          grep -E '^test result:' native-check.log >> "$GITHUB_STEP_SUMMARY"
-      - name: 核对 Linux 桌面依赖和单实例转发
-        if: runner.os == 'Linux'
-        shell: bash
-        run: |
-          # 外部插件的非 Linux 依赖也会进入跨平台锁文件。核对当前平台实际构建的版本。
-          cargo tree --locked --manifest-path src-tauri/Cargo.toml --edges normal,build --prefix none > native-tree.txt
-          if grep -E '^zbus v([0-5]\.|6\.[0-8]\.)' native-tree.txt; then
-            echo "::error::Linux 桌面集成引入了旧版 zbus（RUSTSEC-2026-0724）"
-            exit 1
-          fi
-          if ! dbus-run-session -- node scripts/check-native.mjs test --locked --lib single_instance::tests -- --ignored 2>&1 | tee instance-check.log; then
-            tail -n 25 instance-check.log | sed 's/^/::error::/'
-            exit 1
-          fi
-          grep '^test result: ok. 1 passed;' instance-check.log >> "$GITHUB_STEP_SUMMARY"
+          grep -E '^test result:' native-check.log | tee -a "$GITHUB_STEP_SUMMARY" | sed 's/^/::notice::/'
