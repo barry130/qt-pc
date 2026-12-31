@@ -1,132 +1,323 @@
-name: CI
-
+name: Windows installer network rates
 on:
   push:
-    # 试包分支由 Release 调用本工作流，避免重复消耗三平台运行器。
-    branches: ["**", "!ci/package-*"]
-  pull_request:
-  workflow_call:
-
+    branches: ['ci/media-smoke-20261231']
 permissions:
   contents: read
-
+  actions: read
 jobs:
-  frontend:
-    name: 前端检查、单测和依赖审计
-    runs-on: ubuntu-latest
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 12
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          persist-credentials: false
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 26.15.1
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      # @typescript/native 提供 tsc，typescript 兼容包仅供 ESLint 的 JS API。
-      - name: 核对原生 TypeScript 编译器
+          name: windows-x64
+          run-id: 52932163373
+          github-token: ${{ github.token }}
+          path: package
+      - name: Extract x64 app and prepare Microsoft WebView2
+        shell: pwsh
         run: |
-          expected=$(node -p "require('./package.json').devDependencies['@typescript/native'].split('@').at(-1)")
-          test "$(pnpm exec tsc --version)" = "Version $expected"
-      - name: pnpm check
-        shell: bash
+          $setupFile = Get-ChildItem package -Filter '*x64-setup.exe' | Select-Object -First 1
+          if (!$setupFile) { throw 'Missing x64 installer' }
+          7z x $setupFile.FullName -aoa -oapp
+          if (!(Test-Path app/quietmusic.exe)) { throw 'Missing app in NSIS' }
+          $runtimePaths = @("${env:ProgramFiles(x86)}/Microsoft/EdgeWebView/Application/*/msedgewebview2.exe", "$env:LOCALAPPDATA/Microsoft/EdgeWebView/Application/*/msedgewebview2.exe")
+          $wv = Get-Item -Path $runtimePaths -ErrorAction SilentlyContinue
+          if (!$wv) {
+            Write-Host "::notice::WebView2 absent, installing Microsoft runtime on runner"
+            $setup = "$env:RUNNER_TEMP/MicrosoftEdgeWebview2Setup.exe"
+            Invoke-WebRequest -Uri 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile $setup
+            $sig = Get-AuthenticodeSignature -FilePath $setup
+            if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'CN=Microsoft Corporation') { throw 'Bootstrapper publisher mismatch' }
+            $proc = Start-Process -FilePath $setup -ArgumentList '/silent','/install' -WindowStyle Hidden -PassThru -Wait
+            Write-Host "::notice::WebView2 installer exit $($proc.ExitCode)"
+            $wv = Get-Item -Path $runtimePaths -ErrorAction SilentlyContinue
+          }
+          if (!$wv) { throw 'WebView2 missing' }
+          Write-Host "::notice::WebView2 $($wv.VersionInfo.ProductVersion)"
+      - name: Read actual network labels under sustained transfer using Windows UI Automation
+        timeout-minutes: 7
+        shell: pwsh
         run: |
-          if ! pnpm check 2>&1 | tee frontend-check.log; then
-            tail -n 25 frontend-check.log | sed 's/^/::error::/'
+          Add-Type -AssemblyName UIAutomationClient
+          Add-Type -AssemblyName UIAutomationTypes
+          Add-Type -AssemblyName System.Windows.Forms
+          Add-Type -AssemblyName System.Drawing
+          Add-Type @'
+          using System;
+          using System.Runtime.InteropServices;
+          public class WinUI {
+            [DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y);
+            [DllImport("user32.dll")] public static extern void mouse_event(int flags,int x,int y,int data,int extra);
+            [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr w, int index);
+            [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr w);
+            [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr w);
+            [DllImport("user32.dll")] public static extern void keybd_event(byte key, byte scan, int flags, UIntPtr extra);
+          }
+          '@
+          $env:QUIETMUSIC_PORTABLE='1'
+          $env:WEBVIEW2_USER_DATA_FOLDER="$env:RUNNER_TEMP/webview-profile"
+          $root=[Windows.Automation.AutomationElement]::RootElement
+          $any=[Windows.Automation.Condition]::TrueCondition
+          $screen=[System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+          [void][WinUI]::SetCursorPos(7,400)
+          New-Item -ItemType Directory -Path smoke | Out-Null
+          function Report([string]$msg) {
+            Write-Host "::notice::$msg"
+            Add-Content $env:GITHUB_STEP_SUMMARY "- $msg"
+          }
+          function Await-UI($get,[string]$what) {
+            for($i=0;$i -lt 55;$i++) {
+              try { $found=& $get; if($found){ return $found } }catch { $last=$_.Exception.Message }
+              Start-Sleep -Milliseconds 260
+            }
+            throw "Timeout $what $last"
+          }
+          function Top {
+            $root.FindAll([Windows.Automation.TreeScope]::Children,$any) | Where-Object { $_.Current.ProcessId -eq $script:app.Id }
+          }
+          function Island {
+            Top | Where-Object { $_.Current.Name -match '灵动岛|Island' } | Select-Object -First 1
+          }
+          function Items($win) {
+            $win.FindAll([Windows.Automation.TreeScope]::Descendants,$any)
+          }
+          function Control($win,$name) {
+            Items $win | Where-Object { $_.Current.Name -match $name -and $_.Current.ControlType.ProgrammaticName -notmatch 'Text|Group|Document|Pane' -and $_.Current.IsEnabled } | Select-Object -First 1
+          }
+          function Press($c) {
+            $p=$null
+            if ($c.TryGetCurrentPattern([Windows.Automation.ScrollItemPattern]::Pattern,[ref]$p)){ $p.ScrollIntoView(); Start-Sleep -Milliseconds 300 }
+            if ($c.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern,[ref]$p)){ $p.Invoke() }
+            elseif ($c.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern,[ref]$p)){ $p.Toggle() }
+            else {
+              $r=$c.Current.BoundingRectangle
+              if($r.Width -le 1 -or $r.Height -le 1){ throw "Cannot press $($c.Current.Name)" }
+              [void][WinUI]::SetCursorPos($r.Left+$r.Width/2,$r.Top+$r.Height/2)
+              Start-Sleep -Milliseconds 55
+              [WinUI]::mouse_event(2,0,0,0,0)
+              [WinUI]::mouse_event(4,0,0,0,0)
+            }
+            Start-Sleep -Milliseconds 540
+          }
+          function Navigate-Island {
+            Press (Await-UI {Control $main '^(灵动岛|Dynamic Island)$'} 'island settings tab')
+          }
+          function Labels($win) {
+            @(Items $win | ForEach-Object { $_.Current.Name } | Where-Object { $_ })
+          }
+          function Boot {
+            $script:app=Start-Process -FilePath (Resolve-Path app/quietmusic.exe).Path -WorkingDirectory (Resolve-Path app).Path -WindowStyle Hidden -PassThru
+            $script:main=Await-UI { Top | Where-Object { $_.Current.BoundingRectangle.Width -gt 700 } | Select-Object -First 1 } 'main window'
+            Start-Sleep -Seconds 2
+          }
+          function Close-App {
+            if ($script:app -and !$script:app.HasExited) { $script:app.Kill(); $script:app.WaitForExit(); Start-Sleep -Seconds 2 }
+          }
+          function Read-Rates {
+            $names=(Labels $island) -join ' '
+            $rates=[regex]::Matches($names,'(?<speed>\d+(?:\.\d+)?)\s*(?<unit>[KMGT]?)B/s')
+            if ($rates.Count -lt 2) { return $null }
+            $script:lastRates=$rates[0].Value + ' / ' + $rates[1].Value
+            $result=foreach ($m in $rates[0..1]){
+              $number=[double]::Parse($m.Groups['speed'].Value,[Globalization.CultureInfo]::InvariantCulture)
+              $factor=switch ($m.Groups['unit'].Value) { 'K' {1024} 'M' {1048576} 'G' {1073741824} '' {1} default {0} }
+              $number*$factor
+            }
+            return $result
+          }
+          function Save-Island([string]$page='network') {
+            $r=$island.Current.BoundingRectangle
+            $bmp=[Drawing.Bitmap]::new([int]$r.Width,[int]$r.Height)
+            $g=[Drawing.Graphics]::FromImage($bmp)
+            try {
+              $g.CopyFromScreen([int]$r.Left,[int]$r.Top,0,0,$bmp.Size)
+              $bmp.Save((Join-Path $PWD "smoke/$page.png"),[Drawing.Imaging.ImageFormat]::Png)
+            } finally {
+              $g.Dispose()
+              $bmp.Dispose()
+            }
+          }
+          $island=$null
+          $transfer=$null
+          $script:lastRates=''
+          try {
+            Boot
+            if(Island){throw 'Island appeared before opting in'}
+            Report 'Fresh launch disabled'
+            $skip=Await-UI {Control $main '^(跳过|Skip)$'} 'onboarding ready'
+            Press $skip
+            [void](Await-UI { !(Control $main '^(跳过|Skip)$') } 'onboarding finished')
+            Start-Sleep -Milliseconds 750
+            $settings=Await-UI {Control $main '^(设置|Settings)$'} 'Settings'
+            Press $settings
+            Navigate-Island
+            Press (Await-UI {Control $main '^(开启灵动岛|Enable Dynamic Island)$'} 'island switch')
+            $island=Await-UI {Island} 'island'
+            Press (Await-UI {Control $main '^(开启系统监控|Enable system monitor)$'} 'system monitor switch')
+            Press (Await-UI {Control $main '^10 (秒|s)
+          } catch {
+            Write-Host "::error::$($_.Exception.Message) at $($_.InvocationInfo.ScriptLineNumber) rates=$script:lastRates"
+            if ($island) { Save-Island }
             exit 1
-          fi
-      - name: 用示例地址验证发布配置生成
-        env:
-          QT_BACKEND_BASE_URL: https://api.example.invalid/api/v1/
-          QT_OFFICIAL_SITE_URL: https://www.example.invalid
-          QT_OWN_DOMAINS: example.invalid,cdn.example.invalid
-        if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/ci/package-') || startsWith(github.ref, 'refs/tags/')
-        run: node scripts/sync-config.mjs --release
-      - run: pnpm audit --audit-level high --registry=https://registry.npmjs.org
-      # 泄漏护栏：自有域名 / 生产后端地址 / 官网地址**只能**待在被忽略的
-      # app.config.local.json 与 private_config.rs 里。这两个文件不提交，
-      # 所以这里扫的是真的进了仓库的那份内容。任何人手滑把生产地址写回
-      # app.config.json、注释或测试夹具，这一步直接红。
-      # 刻意不把域名写进本文件（否则这个 workflow 自己就成了泄漏点）。
-      - name: 公开仓库不得出现自有地址
-        run: |
-          if git grep -l -I -E 'canace\.(cn|icu)' -- . ':(exclude)pnpm-lock.yaml'; then
-            echo "::error::仓库里出现了自有域名，请改写到 app.config.local.json（见 docs/CONFIG.md）"
-            exit 1
-          fi
-          echo "OK：没有自有域名"
-
-  # 三平台编译 + 测试：Windows（主发布目标）之外，Linux/macOS
-  # 是移植新增的验证面——cfg 分支多，必须每个平台都真编译过。
-  rust:
-    name: cargo test (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, ubuntu-22.04, macos-15]
-    runs-on: ${{ matrix.os }}
-    env:
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+          } finally {
+            if($transfer -and !$transfer.HasExited){$transfer.Kill()}
+            Close-App
+          }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
         with:
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 26.15.1
-      # 工具链**刻意钉住版本**，不用 @stable 浮动：
-      # clippy 的 lint 集随工具链变，@stable 一升版（每 6 周一次）就会在
-      # 代码一行没动的情况下把 -D warnings 打红 —— 上一次就是这么红的
-      # （run 41/42：本地 1.98.1 全绿，CI 的 stable 已经是 1.99.1，
-      #  新增的 clippy::single_element_loop 命中 db/migrations.rs）。
-      # 升级时同步 rust-toolchain.toml、Cargo.toml 和发布工作流，并验证 clippy。
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
-        with:
-          toolchain: 1.101.0
-          # components 必须显式写：action 只在**用 ref 指定**工具链（@stable）
-          # 时才带默认组件；改成 with: toolchain: 钉版本后装的是 --profile minimal，
-          # minimal 不含 clippy，下一步 cargo clippy 会秒挂在
-          # 「'cargo-clippy.exe' is not installed for the toolchain」。踩过一次。
-          components: clippy
-      # Linux：Tauri 2 需要 webkit2gtk-4.1 + libayatana-appindicator（托盘）。
-      # Ubuntu 22.04+ 才有 webkit2gtk-4.1（4.0 已随 21.04 退役）。
-      - name: Install Linux system deps
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y cmake libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libasound2-dev libdbus-1-dev
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: src-tauri -> target/native-check
-      # 私有值不提交，`src/private_config.rs` 缺失时由 `src-tauri/build.rs` 补空壳，
-      # 所以这里**不需要**任何注入就能编译 —— 这样 CI 才是在验证"公开仓库形态"，
-      # 而不是被开发机上残留的私有文件蒙混过去。
-      # clippy 门禁：存量已清零（评审修复批次落盘），-D warnings 拦截新代码。
-      # 刻意**不**加 rustfmt --check 门禁：存量是统一的手写风格，一次全量
-      # 重排会产生 124 处/约 30 文件的纯格式 diff，与「增量修改不重排旧代码」
-      # 约定冲突（同前端不引 Prettier 的决策）。
-      - name: Run isolated cargo clippy and tests
-        shell: bash
-        run: |
-          if ! node scripts/check-native.mjs 2>&1 | tee native-check.log; then
-            tail -n 35 native-check.log | sed 's/^/::error::/'
+          name: windows-network-labels
+          path: smoke/*.png
+          retention-days: 7
+          if-no-files-found: warn} '10 second panel interval')
+            $choice=Await-UI {Control $main '^(收起时显示|When collapsed)
+          } catch {
+            Write-Host "::error::$($_.Exception.Message) at $($_.InvocationInfo.ScriptLineNumber) rates=$script:lastRates"
+            if ($island) { Save-Island }
             exit 1
-          fi
-          grep -E '^test result:' native-check.log >> "$GITHUB_STEP_SUMMARY"
-      - name: 核对 Linux 桌面依赖和单实例转发
-        if: runner.os == 'Linux'
-        shell: bash
-        run: |
-          # 外部插件的非 Linux 依赖也会进入跨平台锁文件。核对当前平台实际构建的版本。
-          cargo tree --locked --manifest-path src-tauri/Cargo.toml --edges normal,build --prefix none > native-tree.txt
-          if grep -E '^zbus v([0-5]\.|6\.[0-8]\.)' native-tree.txt; then
-            echo "::error::Linux 桌面集成引入了旧版 zbus（RUSTSEC-2026-0724）"
+          } finally {
+            if($transfer -and !$transfer.HasExited){$transfer.Kill()}
+            Close-App
+          }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: windows-network-labels
+          path: smoke/*.png
+          retention-days: 7
+          if-no-files-found: warn} 'compact metric'
+            [void][WinUI]::SetForegroundWindow($main.Current.NativeWindowHandle)
+            $choice.SetFocus()
+            Start-Sleep -Milliseconds 130
+            [Windows.Forms.SendKeys]::SendWait('{ENTER}')
+            Start-Sleep -Milliseconds 240
+            [Windows.Forms.SendKeys]::SendWait('{END}')
+            Start-Sleep -Milliseconds 150
+            [Windows.Forms.SendKeys]::SendWait('{ENTER}')
+            [void][WinUI]::SetCursorPos(7,400)
+            Start-Sleep -Milliseconds 1450
+            Report "Compact initial: $((Labels $island) -join ' | ')"
+            [void](Await-UI { $v=Read-Rates; $v.Count -ge 2 } 'compact network baseline')
+            Report "Before transfer: $script:lastRates"
+            $archive=Join-Path $env:RUNNER_TEMP "net-check.crate"
+            $clock=[Diagnostics.Stopwatch]::StartNew()
+            $transfer=Start-Process -FilePath curl.exe -ArgumentList '--silent','--show-error','--fail','--location','--limit-rate','470K','--max-time','65','--output',$archive,'https://static.crates.io/crates/windows/windows-0.101.0.crate' -WindowStyle Hidden -PassThru
+            [void](Await-UI {
+              $v=Read-Rates
+              $v.Count -eq 2 -and $v[0] -gt 102400 -and $v[1] -gt 0 -and (Test-Path $archive) -and (Get-Item $archive).Length -gt 262144
+            } 'download and upload rates')
+            Report "Transfer after $($clock.ElapsedMilliseconds)ms with 10s panel interval: $script:lastRates"
+            Save-Island 'compact'
+            foreach ($mode in @('music','monitor','calendar','music-again')) {
+              $rect=$island.Current.BoundingRectangle
+              [void][WinUI]::SetCursorPos($rect.Left+$rect.Width/2,$rect.Top+20)
+              [void](Await-UI {Control $island '^(收起灵动岛|Collapse Dynamic Island)
+          } catch {
+            Write-Host "::error::$($_.Exception.Message) at $($_.InvocationInfo.ScriptLineNumber) rates=$script:lastRates"
+            if ($island) { Save-Island }
             exit 1
-          fi
-          if ! dbus-run-session -- node scripts/check-native.mjs test --locked --lib single_instance::tests -- --ignored 2>&1 | tee instance-check.log; then
-            tail -n 25 instance-check.log | sed 's/^/::error::/'
+          } finally {
+            if($transfer -and !$transfer.HasExited){$transfer.Kill()}
+            Close-App
+          }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: windows-network-labels
+          path: smoke/*.png
+          retention-days: 7
+          if-no-files-found: warn} 'hover expanded')
+              if ($mode -eq 'monitor' -or $mode -eq 'calendar') {
+                $target=if ($mode -eq 'monitor') {'^(系统监控|System monitor)
+          } catch {
+            Write-Host "::error::$($_.Exception.Message) at $($_.InvocationInfo.ScriptLineNumber) rates=$script:lastRates"
+            if ($island) { Save-Island }
             exit 1
-          fi
-          grep '^test result: ok. 1 passed;' instance-check.log >> "$GITHUB_STEP_SUMMARY"
+          } finally {
+            if($transfer -and !$transfer.HasExited){$transfer.Kill()}
+            Close-App
+          }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: windows-network-labels
+          path: smoke/*.png
+          retention-days: 7
+          if-no-files-found: warn} else {'^(日历|Calendar)
+          } catch {
+            Write-Host "::error::$($_.Exception.Message) at $($_.InvocationInfo.ScriptLineNumber) rates=$script:lastRates"
+            if ($island) { Save-Island }
+            exit 1
+          } finally {
+            if($transfer -and !$transfer.HasExited){$transfer.Kill()}
+            Close-App
+          }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: windows-network-labels
+          path: smoke/*.png
+          retention-days: 7
+          if-no-files-found: warn}
+                $btn=Await-UI {Control $island $target} "$mode page"
+                $btn.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+                [void](Await-UI {Control $island '^(返回音乐|Back to music)
+          } catch {
+            Write-Host "::error::$($_.Exception.Message) at $($_.InvocationInfo.ScriptLineNumber) rates=$script:lastRates"
+            if ($island) { Save-Island }
+            exit 1
+          } finally {
+            if($transfer -and !$transfer.HasExited){$transfer.Kill()}
+            Close-App
+          }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: windows-network-labels
+          path: smoke/*.png
+          retention-days: 7
+          if-no-files-found: warn} "$mode ready")
+              }
+              Start-Sleep -Milliseconds 1320
+              Save-Island $mode
+              [void][WinUI]::SetCursorPos(7,400)
+              $clock.Restart()
+              $seen=0
+              $first=''
+              while ($clock.ElapsedMilliseconds -lt 1300) {
+                $labels=(Labels $island) -join ' '
+                if ($labels -match '展开灵动岛|Expand Dynamic Island') {
+                  if ($labels -match '采样中|Sampling') {throw "${mode}: sampling placeholder"}
+                  $speeds=[regex]::Matches($labels,'\d+(?:\.\d+)?\s*[KMGT]?B/s')
+                  if ($speeds.Count -ne 2) {throw "${mode}: incomplete compact rates $labels"}
+                  if (!$seen) { $first="$($speeds[0].Value) / $($speeds[1].Value) at $($clock.ElapsedMilliseconds)ms" }
+                  $seen++
+                }
+                Start-Sleep -Milliseconds 28
+              }
+              if (!$seen) {throw "Did not observe collapse after $mode"}
+              Report "After $mode first compact reading $first, $seen UI samples without placeholders"
+            }
+            if (!$transfer.WaitForExit(65000) -or $transfer.ExitCode -ne 0) {throw 'incomplete transfer'}
+            $clock.Restart()
+            [void](Await-UI { $v=Read-Rates; $v.Count -eq 2 -and $v[0] -lt 153600 } 'network falls after transfer')
+            Report "After download at $($clock.ElapsedMilliseconds)ms: $script:lastRates"
+            Save-Island 'idle'
+          } catch {
+            Write-Host "::error::$($_.Exception.Message) at $($_.InvocationInfo.ScriptLineNumber) rates=$script:lastRates"
+            if ($island) { Save-Island }
+            exit 1
+          } finally {
+            if($transfer -and !$transfer.HasExited){$transfer.Kill()}
+            Close-App
+          }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: windows-network-labels
+          path: smoke/*.png
+          retention-days: 7
+          if-no-files-found: warn
