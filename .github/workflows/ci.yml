@@ -280,7 +280,16 @@ jobs:
             if ($a.Top -lt $frame.Top+45 -or $a.Top -gt $frame.Bottom-110) { throw 'Home card not in viewport' }
             $cx=[int]($a.Left+$a.Width/2)
             $cy=[int]($a.Top+32)
-            Spin $cx $cy 120
+            Spin $cx $cy -240
+            $edge=Bounds $card
+            $edgeHeading=Bounds (RowHeading)
+            Report "Two wheel ticks at page bottom: card X $($a.Left) -> $($edge.Left), row Y $($h.Top) -> $($edgeHeading.Top)"
+            Snapshot 'bottom'
+            if ($edgeHeading.Top -ne $h.Top) { throw 'Home must start at vertical bottom' }
+            if ($fixed -and $a.Left -ne $edge.Left) { throw 'Vertical input moved the card at the bottom' }
+            if (!$fixed -and $a.Left -eq $edge.Left) { throw 'Two ticks did not reproduce the old behavior at the bottom' }
+            $upDelta=if($fixed){120}else{240}
+            Spin $cx $cy $upDelta
             $b=Bounds $card
             $k=Bounds (RowHeading)
             Report "Wheel up: card X $($a.Left) -> $($b.Left), row Y $($h.Top) -> $($k.Top)"
@@ -297,6 +306,7 @@ jobs:
               $d=Bounds $card
               Report "Horizontal wheel: card X $($c.Left) -> $($d.Left)"
               Snapshot 'horizontal'
+              if ($d.Left -ge $c.Left -or (Bounds (RowHeading)).Top -ne $z.Top) { throw 'Horizontal wheel failed to move cards independently' }
               $left=Await-UI { Control $main '^向左滚动$' } 'left arrow enabled'
               Press $left
               Start-Sleep -Milliseconds 430
@@ -304,14 +314,14 @@ jobs:
               Report "Left arrow: card X $($d.Left) -> $($e.Left)"
               Snapshot 'left'
               if ($e.Left -eq $d.Left) { throw 'Left arrow did not move cards' }
-            } elseif ($a.Left -eq $b.Left -or $k.Top -ne $h.Top) {
+            } elseif ($edge.Left -eq $b.Left -or $k.Top -ne $h.Top) {
               throw 'Original wheel conversion was not reproduced'
             }
           } catch {
             Write-Host "::error::$($_.Exception.Message) at $($_.InvocationInfo.ScriptLineNumber)"
             if ($main -and $script:app -and !$script:app.HasExited) {
               Snapshot 'failure'
-              Report "UI $(((Labels $main) -join ' ').Substring(0,[math]::Min(760,((Labels $main) -join ' ').Length)))"
+              Report "UI $(((Labels $main) | Select-Object -First 18) -join ' ')"
             }
             exit 1
           } finally {
