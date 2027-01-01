@@ -275,7 +275,9 @@ pub async fn ask_frontend(
     // A caller after a policy edit must never join a flight using the old policy.
     let route = purpose.key(track.platform.as_str(), &track.id, crate::quality_str(&quality));
     let key = match manual_route {
-        Some(selection) => format!("{generation}:#manual:{}:{route}", selection.play_intent),
+        Some(selection) => format!(
+            "{generation}:#manual:{}:{}:{route}", selection.play_intent, selection.quality_override,
+        ),
         None => format!("{generation}:{route}"),
     };
     let (tx, rx) = tokio::sync::oneshot::channel::<BridgeReply>();

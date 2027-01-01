@@ -387,10 +387,14 @@ pub async fn cmd_set_resolved_play_url(
     };
     let platform = track.platform.as_str();
     let stored = if let Some(play_intent) = play_intent {
+        if !state.engine.can_stage_source_choice(play_intent) {
+            return Err(ProviderError::ResolveStalled);
+        }
         let route = crate::provider::url_cache::ManualRoute {
             play_intent,
             preferred: preferred.ok_or(ProviderError::NoPlayableUrl)?,
             original_quality: quality,
+            quality_override: false,
         };
         state.url_cache.stage_manual(platform, &track.id, route, resolved, cache_epoch)
     } else {
@@ -1202,9 +1206,13 @@ pub async fn cmd_clear_play_url_cache(
     if auth_updating == Some(true) {
         state.engine.send(AudioCmd::SourceAuthChanged { updating: true });
     }
-    let cleared = match auth_updating {
-        Some(_) => state.url_cache.clear(),
-        None => state.url_cache.clear_except_intent(keep_play_intent),
+    let cleared = match (auth_updating, keep_play_intent) {
+        (None, Some(intent)) => state.url_cache.clear_except_intent(Some(intent)),
+        (None, None) => {
+            state.engine.cancel_source_choice();
+            state.url_cache.clear()
+        }
+        (Some(_), _) => state.url_cache.clear(),
     };
     if auth_updating == Some(false) {
         state.engine.send(AudioCmd::SourceAuthChanged { updating: false });

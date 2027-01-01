@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { PreferredLineError } from "@/source-scripts";
 import { waitForMigratingPlatform } from "@/source-scripts/plugin-migration";
 import { clearPlayUrlLines, stagePreloadLine } from "@/source-scripts/playurl-line";
 import { clearSourceSwitchCache } from "@/lib/source-switch";
@@ -37,7 +38,7 @@ interface PlayUrlRequest {
   track: Track;
   quality: Quality;
   purpose?: "play" | "preload" | "download";
-  manualRoute?: { playIntent: number; preferred: PreferredLine; originalQuality: Quality };
+  manualRoute?: { playIntent: number; preferred: PreferredLine; qualityOverride: boolean };
 }
 
 async function answer(req: PlayUrlRequest): Promise<void> {
@@ -74,7 +75,7 @@ async function answer(req: PlayUrlRequest): Promise<void> {
       purpose: req.purpose ?? "play", refresh: true,
       ...(req.manualRoute && {
         preferred: { ...req.manualRoute.preferred, strict: true },
-        manualReload: { originalQuality: req.manualRoute.originalQuality },
+        manualReload: { qualityOverride: req.manualRoute.qualityOverride },
       }),
     });
     url = res.url;
@@ -95,11 +96,10 @@ async function answer(req: PlayUrlRequest): Promise<void> {
     }
   } catch (error) {
     url = "";
-    stalled = true;
+    stalled = error instanceof PreferredLineError ? error.stalled : true;
     referer = "";
     size = null;
     actualQuality = "";
-    if (req.manualRoute && error instanceof Error && !/网络|超时/.test(error.message)) stalled = false;
     if (isSourcePolicyError(error)) {
       policyError = error instanceof Error ? error.message : String(error);
       stalled = false;

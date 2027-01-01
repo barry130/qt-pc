@@ -153,7 +153,7 @@ export function SourceSwitchPanel(props: {
     try {
       const handle = await reservation;
       if (token !== generation.current || !handle || !isPreparedPlayActionCurrent(handle)) return;
-      const ticket = preferred ? await resolvePreparedLine(handle, original, preferred) : undefined;
+      const ticket = await resolvePreparedLine(handle, original, preferred);
       if (token !== generation.current || !isPreparedPlayActionCurrent(handle)) return;
       if (!preferred) await clearPreferredSource(original);
       else if (remember) {

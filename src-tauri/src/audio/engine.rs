@@ -1206,6 +1206,15 @@ impl AudioEngine {
         self.core.gate().begin_source_choice()
     }
 
+    pub fn can_stage_source_choice(&self, intent: u64) -> bool {
+        self.core.gate().is_source_choice(intent)
+            && !self.source_mounts.lock().unwrap_or_else(|e| e.into_inner()).updating_auth
+    }
+
+    pub fn cancel_source_choice(&self) {
+        self.core.gate().cancel_source_choice();
+    }
+
     /// Keep Gate and Queue locked through conditional reservation; never replace pending B.
     pub fn begin_play_intent_if_queue_current(&self, expected_revision: u64) -> Option<u64> {
         self.core.gate().begin_if_no_pending(|| {
@@ -2461,6 +2470,7 @@ impl AudioEngine {
 
     pub fn send(&self, cmd: AudioCmd) {
         if matches!(&cmd, AudioCmd::SourcePolicyChanged | AudioCmd::SourceAuthChanged { .. }) {
+            self.cancel_source_choice();
             // 与渲染线程首帧竞争同一个 CAS。即使音频线程尚未收命令，
             // 旧授权下已排队的解码器也不能接力；已经开始的当前曲不受影响。
             let mut mounts = self.source_mounts.lock().unwrap_or_else(|e| e.into_inner());
@@ -5020,6 +5030,11 @@ fn handle_cmd(inner: &mut EngineInner, cmd: AudioCmd) -> bool {
                 .cloned();
             if let Some(track) = current {
                 let (autoplay, pos) = playback_resume_point(inner);
+                if let Some(target) = &inner.play_target
+                    && target.matches_track(&track)
+                {
+                    inner.url_cache.override_manual_quality(target.generation);
+                }
                 inner.track_quality = Some((track.id.clone(), quality));
                 load_queue_track(inner, track, autoplay, pos);
             }
@@ -8049,6 +8064,26 @@ mod command_channel_tests {
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     enum GaplessCase { Last, WithNext, RevokeBeforeAppend, RevokeAfterAppend }
+
+    #[test]
+    fn auth_and_plugin_changes_revoke_uncommitted_source_choices() {
+        use super::AudioCmd;
+
+        let (engine, _inbox) = AudioEngine::command_channel();
+        let choice = engine.begin_source_choice();
+        assert!(engine.can_stage_source_choice(choice));
+        engine.send(AudioCmd::SourceAuthChanged { updating: true });
+        assert!(!engine.can_stage_source_choice(choice));
+        assert!(!engine.abandon_play_intent(choice));
+        let during_auth = engine.begin_source_choice();
+        assert!(!engine.can_stage_source_choice(during_auth));
+        engine.send(AudioCmd::SourceAuthChanged { updating: false });
+        assert!(!engine.can_stage_source_choice(during_auth));
+        let after_auth = engine.begin_source_choice();
+        assert!(engine.can_stage_source_choice(after_auth));
+        engine.send(AudioCmd::SourcePolicyChanged);
+        assert!(!engine.can_stage_source_choice(after_auth));
+    }
 
     #[test]
     fn auth_change_rejects_pending_preload_and_cancels_appended_decoder_before_first_sample() {

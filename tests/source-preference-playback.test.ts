@@ -70,11 +70,14 @@ describe("saved source playback", () => {
       playIntent: 71, quality: "320", preferred: chosen,
     }));
     io.invoke.mockClear();
-    const reload = { preferred: chosen, refresh: true, manualReload: { originalQuality: "320" } };
+    const reload = { preferred: chosen, refresh: true, manualReload: { qualityOverride: false } };
     await resolvePlayUrlWithFallback(original, "320", reload);
     expect(io.resolve).toHaveBeenLastCalledWith(original, "128", expect.objectContaining({ preferred: chosen, refresh: true }));
-    await resolvePlayUrlWithFallback(original, "flac", reload);
-    expect(io.resolve).toHaveBeenLastCalledWith(original, "flac", expect.objectContaining({ preferred: chosen, refresh: true }));
+    const override = { ...reload, manualReload: { qualityOverride: true } };
+    for (const quality of ["flac", "320", "320"]) {
+      await resolvePlayUrlWithFallback(original, quality, override);
+      expect(io.resolve).toHaveBeenLastCalledWith(original, quality, expect.objectContaining({ preferred: chosen, refresh: true }));
+    }
     expect(io.invoke.mock.calls.some(([cmd]) => cmd === "set_resolved_play_url")).toBe(false);
     expect(playUrlHitLine(original, "flac")).toBeNull();
   });

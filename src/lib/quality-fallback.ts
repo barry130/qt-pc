@@ -143,8 +143,8 @@ export function qualityFallbackLadder(platform: string, rawWanted: string, album
   return start >= 0 ? cleaned.slice(start) : cleaned;
 }
 
-function candidateQuality(origin: string, target: string, wanted: string, originalQuality?: string): string {
-  if (originalQuality === undefined || originalQuality === wanted) return sourcePlayQualityOf(target);
+function candidateQuality(origin: string, target: string, wanted: string, qualityOverride = false): string {
+  if (!qualityOverride) return sourcePlayQualityOf(target);
   // 播放条用原平台的档位。先转为通用别名，再由目标插件决定官方档位和降档顺序。
   const aliases = useSourceRegistryStore.getState().profiles[origin]?.aliases ?? {};
   const equivalent = Object.keys(aliases).find(key => aliases[key] === wanted) ?? wanted;
@@ -158,7 +158,7 @@ export async function resolvePlayUrlWithFallback(
   options: ResolveOptions & {
     playIntent?: number;
     /** 原生同曲重载。沿用手选线路，地址和线路回执由本次加载单独接收。 */
-    manualReload?: { originalQuality: string };
+    manualReload?: { qualityOverride: boolean };
     current?: () => boolean;
     deferLine?: (publish: () => void) => void;
   } = {},
@@ -174,7 +174,7 @@ export async function resolvePlayUrlWithFallback(
   for (let attempt = 0; attempt < 3; attempt++) {
     const preferred = await preference();
     const requested = purpose === "play" && preferred?.targetSong && preferred.platform !== track.platform
-      ? candidateQuality(track.platform, preferred.platform, wanted, options.manualReload?.originalQuality)
+      ? candidateQuality(track.platform, preferred.platform, wanted, options.manualReload?.qualityOverride)
       : wanted;
     const ceiling = purpose === "play" && !preferred
       ? peekQualityCeiling(track.platform, track.album) ?? undefined : undefined;

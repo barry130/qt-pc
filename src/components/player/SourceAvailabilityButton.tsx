@@ -1,15 +1,20 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { sourceAvailability } from "@/source-scripts";
 import { sourcePlayQualityOf, SOURCE_QUALITIES_CHANGED_EVENT } from "@/lib/source-quality";
 import { SOURCE_PLAY_LOGIN_CHANGED_EVENT } from "@/lib/source-auth";
 import { SOURCE_PLUGINS_CHANGED_EVENT } from "@/services/ipc";
-import { useSourceLabelFn } from "@/stores/sourceRegistry";
+import { useSourceLabelFn, useSourceQualities } from "@/stores/sourceRegistry";
 import type { SourceAvailability } from "@/source-scripts/qt-contract/contract";
 import type { Track } from "@/types";
 import { Button } from "@/components/ui";
 
 const labels = { unknown: "未验证", playable: "整曲预检通过", preview: "检测到试听", "auth-required": "需登录或会员", unavailable: "暂不可用" };
+
+function subscribeQuality(notify: () => void): () => void {
+  window.addEventListener(SOURCE_QUALITIES_CHANGED_EVENT, notify);
+  return () => window.removeEventListener(SOURCE_QUALITIES_CHANGED_EVENT, notify);
+}
 
 export function SourceAvailabilityButton({ track, original }: { track: Track; original?: Track }): React.JSX.Element {
   const [status, setStatus] = useState<SourceAvailability | null>(null);
@@ -21,8 +26,8 @@ export function SourceAvailabilityButton({ track, original }: { track: Track; or
   trackRef.current = track;
   const originalRef = useRef(original);
   originalRef.current = original;
-  const quality = sourcePlayQualityOf(track.platform);
-  const key = `${track.platform}:${track.id}:${original?.platform}:${original?.id}:${quality}`;
+  const quality = useSyncExternalStore(subscribeQuality, () => sourcePlayQualityOf(track.platform));
+  const key = `${track.platform}:${track.id}:${original?.platform}:${original?.id}`;
   useEffect(() => {
     const requestGeneration = generation;
     const reset = (): void => { generation.current++; setStatus(null); setBusy(false); setError(""); };
@@ -36,12 +41,10 @@ export function SourceAvailabilityButton({ track, original }: { track: Track; or
       if (token === generation.current) setStatus(value);
     }).catch(() => undefined);
     window.addEventListener(SOURCE_PLAY_LOGIN_CHANGED_EVENT, reset);
-    window.addEventListener(SOURCE_QUALITIES_CHANGED_EVENT, reset);
     const listener = listen(SOURCE_PLUGINS_CHANGED_EVENT, reset);
     return () => {
       requestGeneration.current++;
       window.removeEventListener(SOURCE_PLAY_LOGIN_CHANGED_EVENT, reset);
-      window.removeEventListener(SOURCE_QUALITIES_CHANGED_EVENT, reset);
       void listener.then(unlisten => unlisten()).catch(() => undefined);
     };
   }, [key, quality]);
@@ -63,10 +66,12 @@ export function SourceAvailabilityButton({ track, original }: { track: Track; or
     } finally { if (token === generation.current) setBusy(false); }
   };
   const valid = status && status.expiresAt > Date.now() && status.quality === quality ? status : null;
+  const qualities = useSourceQualities(valid?.actualSource ?? track.platform);
+  const actualQuality = qualities.find(item => item.id === valid?.actualQuality)?.name || valid?.actualQuality;
   return <div className="flex items-center gap-2 px-2 pb-2 text-2xs text-muted-foreground">
     <span className="min-w-0 flex-1" title={valid ? `${valid.reason}；${new Date(valid.checkedAt).toLocaleTimeString()}` : "检查当前账号及音质下的可用性"}>
       {error || labels[valid?.state ?? "unknown"]}
-      {valid && valid.checkedAt > 0 ? ` · ${valid.actualQuality}` : ""}
+      {valid && valid.checkedAt > 0 && actualQuality ? ` · ${actualQuality}` : ""}
       {valid && valid.actualSource !== track.platform ? ` · 来自${sourceLabel(valid.actualSource)}` : ""}
     </span>
     <Button variant="ghost" size="xs" disabled={busy} onClick={() => { void check(); }}>

@@ -22,7 +22,10 @@ pub struct PreferredLine {
 pub struct ManualRoute {
     pub play_intent: u64,
     pub preferred: PreferredLine,
+    #[serde(skip)]
     pub original_quality: Quality,
+    /// 播放条明确指定过档位，切回原档也要继续使用用户选择。
+    pub quality_override: bool,
 }
 
 pub struct ManualLoad {
@@ -85,6 +88,8 @@ struct CacheInner {
     /// 同刻按它兜底，淘汰结果稳定可测。
     next_seq: u64,
     generation: u64,
+    // 记住另一条线路只刷新普通缓存。账号、插件和显式清理才撤销在途手选地址。
+    manual_epoch: u64,
 }
 
 struct CachedUrl {
@@ -140,6 +145,7 @@ impl PlayUrlCache {
                 inserts_since_sweep: 0,
                 next_seq: 0,
                 generation: 0,
+                manual_epoch: 0,
             }),
             ttl_ms: PLAY_URL_TTL_MS,
             max_entries: PLAY_URL_MAX_ENTRIES,
@@ -209,6 +215,15 @@ impl PlayUrlCache {
         self.store(key, resolved, generation, Some(route))
     }
 
+    pub fn override_manual_quality(&self, intent: u64) {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, route)) = &mut inner.active_route
+            && route.play_intent == intent
+        {
+            route.quality_override = true;
+        }
+    }
+
     /// 只在播放线程发起实际加载时领取，异步解码任务不能互抢首个地址。
     pub fn take_manual(
         &self, platform: &str, id: &str, intent: u64, quality: &Quality,
@@ -237,7 +252,8 @@ impl PlayUrlCache {
         &self, key: String, resolved: ResolvedPlayUrl, generation: u64, manual_route: Option<ManualRoute>,
     ) -> bool {
         let Ok(mut inner) = self.inner.lock() else { return false; };
-        if inner.generation != generation { return false; }
+        let oldest = if manual_route.is_some() { inner.manual_epoch } else { inner.generation };
+        if !(oldest..=inner.generation).contains(&generation) { return false; }
         let now = Self::now_ms();
         inner.next_seq = inner.next_seq.wrapping_add(1);
         let seq = inner.next_seq;
@@ -295,8 +311,8 @@ impl PlayUrlCache {
         self.clear_except_intent(None)
     }
 
-    /// A confirmed manual route is the only entry allowed to survive its own
-    /// preference change. Login, policy and plugin changes always clear all.
+    /// 保存回执可能晚于下一次换源的预解析。只清理普通缓存和更早的手选票。
+    /// 账号、策略、插件变更始终传 None，同时撤销已领取的线路和在途取链。
     pub fn clear_except_intent(&self, intent: Option<u64>) -> usize {
         let Ok(mut inner) = self.inner.lock() else {
             return 0;
@@ -305,8 +321,12 @@ impl PlayUrlCache {
         let count = inner.map.len();
         if let Some(intent) = intent {
             let prefix = format!("#intent:{intent}:");
-            inner.map.retain(|key, _| key.starts_with(&prefix));
+            inner.map.retain(|key, entry| {
+                key.starts_with(&prefix)
+                    || entry.manual_route.as_ref().is_some_and(|route| route.play_intent > intent)
+            });
         } else {
+            inner.manual_epoch = inner.generation;
             inner.map.clear();
             inner.active_route = None;
         }
@@ -318,6 +338,7 @@ impl PlayUrlCache {
     pub fn invalidate(&self, key: &str) {
         if let Ok(mut inner) = self.inner.lock() {
             inner.generation = inner.generation.wrapping_add(1);
+            inner.manual_epoch = inner.generation;
             inner.map.remove(key);
         }
     }
@@ -357,6 +378,7 @@ mod tests {
         let route = ManualRoute {
             play_intent: 71,
             original_quality: quality.clone(),
+            quality_override: false,
             preferred: PreferredLine {
                 platform: "kw".into(),
                 line_id: "manual".into(),
@@ -373,9 +395,13 @@ mod tests {
         let first = cache.take_manual("qq", "one", 71, &quality).unwrap();
         assert_eq!(first.initial.unwrap().url, "https://selected/audio");
         assert!(cache.get(&PlayUrlCache::intent_key("qq", "one", 71)).is_none());
-        for requested in ["128", "320", "128"] {
+        cache.override_manual_quality(72);
+        assert!(!cache.take_manual("qq", "one", 71, &quality).unwrap().route.quality_override);
+        cache.override_manual_quality(71);
+        for requested in ["320", "128", "128"] {
             let next = cache.take_manual("qq", "one", 71, &Quality::new(requested)).unwrap();
             assert!(next.initial.is_none());
+            assert!(next.route.quality_override);
             assert_eq!(next.route.preferred.line_id, "manual");
             assert_eq!(next.route.preferred.target_song.unwrap()["id"], "different-recording");
         }
@@ -386,6 +412,38 @@ mod tests {
         let changed = cache.take_manual("qq", "one", 71, &Quality::new("320")).unwrap();
         assert!(changed.initial.is_none());
         assert!(cache.take_manual("qq", "one", 71, &quality).unwrap().initial.is_none());
+    }
+
+    #[test]
+    fn late_preference_ack_preserves_newer_manual_resolves_but_logout_revokes_them() {
+        let cache = PlayUrlCache::new();
+        let quality = Quality::new("320");
+        let stage = |play_intent, generation| {
+            let route = ManualRoute {
+                play_intent,
+                original_quality: quality.clone(),
+                quality_override: false,
+                preferred: PreferredLine {
+                    platform: "qq".into(),
+                    line_id: "chosen".into(),
+                    target_song: None,
+                },
+            };
+            cache.stage_manual("qq", "one", route, hit("https://selected/audio", ""), generation)
+        };
+        let epoch = cache.generation();
+        assert!(stage(10, epoch));
+        assert!(stage(12, epoch));
+        assert_eq!(cache.clear_except_intent(Some(11)), 1);
+        assert!(cache.take_manual("qq", "one", 10, &quality).is_none());
+        assert!(cache.take_manual("qq", "one", 12, &quality).unwrap().initial.is_some());
+        assert!(stage(13, epoch));
+        assert!(cache.take_manual("qq", "one", 13, &quality).unwrap().initial.is_some());
+        let before_logout = cache.generation();
+        cache.clear();
+        cache.clear_except_intent(Some(11));
+        assert!(!stage(14, before_logout));
+        assert!(cache.take_manual("qq", "one", 13, &quality).is_none());
     }
 
     #[test]

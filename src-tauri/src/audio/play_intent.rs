@@ -131,6 +131,17 @@ impl PlayIntentGate {
         generation
     }
 
+    /// 旧账号或插件下仍在等待保存的选择不能再提交，当前歌曲继续持有原票。
+    pub fn cancel_source_choice(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.source_choice = None;
+    }
+
+    pub fn is_source_choice(&self, generation: u64) -> bool {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.source_choice == Some(generation)
+    }
+
     /// IPC 和原生入口共用的新意图声明，不接收已存在的原票。
     pub fn begin(&self) -> u64 {
         self.register()
@@ -360,6 +371,12 @@ mod tests {
         gate.with_pending(original, || Some(())).unwrap();
         let failed = gate.begin_source_choice();
         assert!(gate.with_pending(failed, || None::<()>).is_none());
+        assert!(gate.with_accepted(original, || ()).is_some());
+        let revoked = gate.begin_source_choice();
+        assert!(gate.is_source_choice(revoked));
+        gate.cancel_source_choice();
+        assert!(!gate.is_source_choice(revoked));
+        assert!(gate.with_pending(revoked, || Some(())).is_none());
         assert!(gate.with_accepted(original, || ()).is_some());
         let stale = gate.begin_source_choice();
         let choice = gate.begin_source_choice();
