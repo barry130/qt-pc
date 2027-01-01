@@ -23,7 +23,7 @@ use rodio::{Player, Source};
 use crate::db::store::{self, PlayState};
 use crate::db::Database;
 use crate::provider::types::{self, Track};
-use crate::provider::url_cache::PlayUrlCache;
+use crate::provider::url_cache::{PlayPurpose, PlayUrlCache, ResolvedPlayUrl};
 use cpal::traits::{DeviceTrait, HostTrait};
 use serde::{Deserialize, Serialize};
 use tauri::Emitter;
@@ -117,6 +117,7 @@ pub enum AudioCmd {
         /// 当前实际播放地址（在线源才有）。换源兜底后它指向目标源，
         /// 歌词按它查换源记录换源取词（DESIGN 换源一致性）
         play_url: Option<String>,
+        preload_request_id: Option<u64>,
         /// 取链侧 Range 探测出的文件总字节数（None = 没测出来）。挂载时优先用它，
         /// 缺了才回落到已挂载流自己的 Content-Length —— 分块传输（无长度）的流
         /// 只有取链侧这份探测结果，丢了就等于播放条永远不显示码率。
@@ -342,7 +343,7 @@ impl SourceLoadRequest {
         built: BuiltDecoder,
         is_local: bool,
         fetched_at: Option<u64>,
-        play_url: Option<String>,
+        resolved: Option<ResolvedPlayUrl>,
         size_bytes: Option<u64>,
     ) -> AudioCmd {
         let BuiltDecoder {
@@ -381,7 +382,8 @@ impl SourceLoadRequest {
             autoplay: self.autoplay,
             is_local,
             url_fetched_at: fetched_at,
-            play_url,
+            preload_request_id: resolved.as_ref().and_then(|hit| hit.preload_request_id),
+            play_url: resolved.map(|hit| hit.url),
             size_bytes,
             load_generation: self.load_generation,
             preload,
@@ -2698,6 +2700,7 @@ struct PreparedTrack {
     is_local: bool,
     url_fetched_at: Option<u64>,
     play_url: Option<String>,
+    preload_request_id: Option<u64>,
     bitrate_kbps: Option<u32>,
 }
 
@@ -4106,7 +4109,14 @@ const EARLY_EOF_RETRY_LIMIT: u32 = 2;
 /// 下载线程失败（重试打满 / 连接被掐断）时解码器读到错误就结束迭代，
 /// 在 rodio 看来和正常播完一模一样，所以这里要拿位置和时长再核对一次。
 fn ended_too_early(pos_ms: u64, duration_ms: u64, stream_failed: bool) -> bool {
-    if duration_ms <= EARLY_EOF_MIN_TRACK_MS || pos_ms == 0 {
+    if pos_ms == 0 {
+        return false;
+    }
+    if duration_ms == 0 {
+        // 无总时长的流只有明确的下载错误才允许从断点重试。
+        return stream_failed;
+    }
+    if duration_ms <= EARLY_EOF_MIN_TRACK_MS {
         return false;
     }
     pos_ms.saturating_add(EARLY_EOF_GAP_MS) < duration_ms
@@ -4193,10 +4203,12 @@ mod early_eof_tests {
     }
 
     #[test]
-    fn short_unknown_or_unstarted_tracks_are_ignored() {
+    fn unstarted_or_short_tracks_are_ignored_and_unknown_streams_need_a_failure() {
         assert!(!ended_too_early(5_000, 25_000, true));
         assert!(!ended_too_early(0, 240_000, true));
         assert!(!ended_too_early(10_000, 0, false));
+        assert!(ended_too_early(10_000, 0, true));
+        assert!(!ended_too_early(0, 0, true));
     }
 }
 
@@ -4484,6 +4496,7 @@ fn handle_cmd(inner: &mut EngineInner, cmd: AudioCmd) -> bool {
             size_bytes,
             load_generation,
             preload: _,
+            preload_request_id: _,
         } => {
             // 过期结果丢弃：等待取址/构建期间用户又切了歌，这条是旧歌的
             if load_generation != inner.load_gen {
@@ -5490,7 +5503,9 @@ fn advance(inner: &mut EngineInner, auto: bool) {
         drop(previous_stream);
         inner.mutate(|st| {
             st.status = PlaybackStatus::Stopped;
-            st.position_ms = st.duration_ms;
+            if st.duration_ms > 0 {
+                st.position_ms = st.duration_ms;
+            }
             st.sleep_timer_ms = None;
             st.sleep_timer_end_at_ms = None;
             st.sleep_after_track = false;
@@ -5539,7 +5554,9 @@ fn advance(inner: &mut EngineInner, auto: bool) {
                 drop(previous_stream);
                 inner.mutate(|st| {
                     st.status = PlaybackStatus::Stopped;
-                    st.position_ms = st.duration_ms;
+                    if st.duration_ms > 0 {
+                        st.position_ms = st.duration_ms;
+                    }
                 });
             } else {
                 // 手动 next 无下一首（空队列）：保持现状继续播。会话在上面结算过，
@@ -5729,7 +5746,9 @@ fn schedule_recovery_probe(inner: &EngineInner) {
         for attempt in 1..=RECOVERY_PROBE_LIMIT {
             tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
             // 探测：真取一次链。成功说明网络与音源都回来了。
-            let probe = crate::resolve_play_url_script(&app, &cache, &track, quality.clone()).await;
+            let probe = crate::resolve_play_url_script(
+                &app, &cache, &track, quality.clone(), PlayPurpose::Play,
+            ).await;
             if probe.is_ok() {
                 let _ = tx.send(AudioCmd::Recovered { load_generation: 0 });
                 log::debug!("[queue] 第{attempt}次恢复探测成功，重开自动切歌");
@@ -6063,6 +6082,22 @@ fn spawn_load_job(job: LoadJob) {
 }
 
 impl LoadJob {
+    fn purpose(&self) -> PlayPurpose {
+        if self.preload { PlayPurpose::Preload } else { PlayPurpose::Play }
+    }
+
+    fn route_key(&self) -> String {
+        self.purpose().key(self.track.platform.as_str(), &self.track.id, crate::quality_str(&self.quality))
+    }
+
+    fn explicit_selection(&self) -> Option<crate::provider::url_cache::ResolvedPlayUrl> {
+        if self.preload { return None; }
+        let target = self.target.as_ref()?;
+        self.cache.get(&PlayUrlCache::intent_key(
+            self.track.platform.as_str(), &self.track.id, target.generation,
+        ))
+    }
+
     async fn dispatch_remote(self, source: PlaySource) {
         let Some(connection) = self.remote.clone() else {
             return;
@@ -6085,17 +6120,15 @@ impl LoadJob {
             && result
                 .as_ref()
                 .is_err_and(|error| error.starts_with("媒体地址不可读取"))
+            && self.explicit_selection().is_none()
         {
-            self.cache.invalidate(&PlayUrlCache::cache_key(
-                self.track.platform.as_str(),
-                &self.track.id,
-                crate::quality_str(&self.quality),
-            ));
+            self.cache.invalidate(&self.route_key());
             match crate::resolve_play_url_script(
                 &self.app,
                 &self.cache,
                 &self.track,
                 self.quality.clone(),
+                self.purpose(),
             )
             .await
             {
@@ -6239,7 +6272,9 @@ impl LoadJob {
         // 总开关 `play.localFirst=false` 时整段跳过（find_online_local_file
         // 内部查库）：用户要在线高音质时不能被本地文件截和（连老的
         // 「已下载文件离线播」一起关）。
-        if let Some(db) = self.history_db.clone()
+        let selected = self.explicit_selection();
+        if selected.is_none()
+            && let Some(db) = self.history_db.clone()
             && let Some(hit) = crate::local_first::find_online_local_file(&db, &self.track).await
         {
             log::debug!(
@@ -6253,20 +6288,17 @@ impl LoadJob {
             return;
         }
 
-        // 取链（脚本线路）：缓存命中直接用（前端切歌时预解析回填）；未命中经
-        // playurl_bridge 问前端脚本包，前端按「换源顺序」跨源解析后回填缓存。
-        // 原生 Rust Provider 已删除，前端脚本线路是唯一的第三方取链路径。
-        let resolved = crate::resolve_play_url_script(
-            &self.app,
-            &self.cache,
-            &self.track,
-            self.quality.clone(),
-        )
-        .await;
+        let explicit = selected.is_some();
+        let resolved = match selected {
+            Some(hit) => Ok(hit),
+            None => crate::resolve_play_url_script(
+                &self.app, &self.cache, &self.track, self.quality.clone(), self.purpose(),
+            ).await,
+        };
         match resolved {
-            Ok(hit) => {
-                let url = hit.url;
-                let referer = hit.referer;
+            Ok(mut hit) => {
+                let url = hit.url.clone();
+                let referer = std::mem::take(&mut hit.referer);
                 let fetched_at = hit.fetched_at;
                 // 取链侧已经用 Range 探到了文件真实长度，这是播放条显示"实际码率"
                 // 的一条来源（分块传输的流自己读不到 Content-Length），别在这里丢掉。
@@ -6281,7 +6313,6 @@ impl LoadJob {
                         .next()
                         .unwrap_or("")
                 );
-                let play_url = url.clone();
                 let source = PlaySource::Online {
                     url,
                     fetchedAt: fetched_at,
@@ -6296,10 +6327,14 @@ impl LoadJob {
                         built,
                         false,
                         Some(fetched_at),
-                        Some(play_url),
+                        Some(hit),
                         size_bytes,
                     ),
                     Err(first_err) => {
+                        if explicit {
+                            self.dispatch_failed_message("load", format!("指定线路打开失败：{first_err}"), false);
+                            return;
+                        }
                         // 文件本身就超出单曲缓冲上限：这不是地址问题 —— 重取地址、
                         // 换线路都改变不了文件长度，白跑一轮还会把这首的地址缓存
                         // 白白作废。直接按内容问题报错，给一句看得懂的提示。
@@ -6318,27 +6353,22 @@ impl LoadJob {
                         // 打开流失败最常见两种：休眠唤醒后的半死连接、缓存的
                         // 签名 URL 已过期 —— 作废缓存重取一次再打开，仍失败才算真失败
                         log::warn!("[queue] 打开音频流失败（{first_err}），作废缓存 URL 重取一次");
-                        let key = PlayUrlCache::cache_key(
-                            self.track.platform.as_str(),
-                            &self.track.id,
-                            crate::quality_str(&self.quality),
-                        );
-                        self.cache.invalidate(&key);
+                        self.cache.invalidate(&self.route_key());
                         match crate::resolve_play_url_script(
                             &self.app,
                             &self.cache,
                             &self.track,
                             self.quality.clone(),
+                            self.purpose(),
                         )
                         .await
                         {
-                            Ok(hit2) => {
-                                let url2 = hit2.url;
-                                let referer2 = hit2.referer;
+                            Ok(mut hit2) => {
+                                let referer2 = std::mem::take(&mut hit2.referer);
                                 let fetched_at2 = hit2.fetched_at;
                                 let size_bytes2 = hit2.size;
                                 let source2 = PlaySource::Online {
-                                    url: url2.clone(),
+                                    url: hit2.url.clone(),
                                     fetchedAt: fetched_at2,
                                     referer: referer2,
                                 };
@@ -6347,7 +6377,7 @@ impl LoadJob {
                                         built2,
                                         false,
                                         Some(fetched_at2),
-                                        Some(url2),
+                                        Some(hit2),
                                         size_bytes2,
                                     ),
                                     Err(e2) => self.dispatch_load_failed(
@@ -6441,7 +6471,7 @@ impl LoadJob {
         built: BuiltDecoder,
         is_local: bool,
         fetched_at: Option<u64>,
-        play_url: Option<String>,
+        resolved: Option<ResolvedPlayUrl>,
         size_bytes: Option<u64>,
     ) {
         let request = SourceLoadRequest {
@@ -6457,7 +6487,7 @@ impl LoadJob {
             built,
             is_local,
             fetched_at,
-            play_url,
+            resolved,
             size_bytes,
         ));
     }
@@ -6874,6 +6904,7 @@ impl AudioEngine {
             is_local,
             url_fetched_at,
             play_url,
+            preload_request_id,
             size_bytes,
             load_generation,
         ) = match cmd {
@@ -6885,6 +6916,7 @@ impl AudioEngine {
                 is_local,
                 url_fetched_at,
                 play_url,
+                preload_request_id,
                 size_bytes,
                 load_generation,
                 preload: true,
@@ -6897,6 +6929,7 @@ impl AudioEngine {
                 is_local,
                 url_fetched_at,
                 play_url,
+                preload_request_id,
                 size_bytes,
                 load_generation,
             ),
@@ -6943,6 +6976,7 @@ impl AudioEngine {
             is_local,
             url_fetched_at,
             play_url,
+            preload_request_id,
             bitrate_kbps,
         });
         // No clear(), new Player, fade or second output stream at this boundary.
@@ -7146,6 +7180,7 @@ impl AudioEngine {
                 state.stream_cache_complete = ready.shared.as_ref().map(|stream| stream.complete());
                 state.is_local = ready.is_local;
                 state.url_fetched_at = ready.url_fetched_at;
+                state.preload_request_id = ready.preload_request_id;
                 state.bitrate_kbps = ready.bitrate_kbps;
             })
             .is_some();
@@ -7432,6 +7467,7 @@ fn mount_decoder(
     prepared.stream_cache_complete = inner.current_shared.as_ref().map(|stream| stream.complete());
     prepared.url_fetched_at = url_fetched_at;
     prepared.play_url = play_url;
+    prepared.preload_request_id = None;
     prepared.bitrate_kbps = bitrate_kbps;
     if let Some(port) = &port {
         if !inner.owner.publish_source_state(port, prepared) {
@@ -7479,38 +7515,6 @@ struct BuiltDecoder {
     physical_duration_ms: u64,
 }
 
-/// 播放总时长（毫秒）：以解码器为准 —— 它才是真正在播的那条流。
-/// 解码器拿不到时长（流式 / 缺头部信息）时才回落到曲目元数据；
-/// 元数据单位在部分平台不可靠（酷狗曾出现毫秒被当秒用 → 时长暴涨成几十小时），
-/// 超过 6 小时的一律当脏数据丢弃：宁可显示 0（进度条按未知处理）也不让时长爆表。
-fn resolve_duration_ms(decoder: &Decoder, track: &Track) -> u64 {
-    let decoded = decoder
-        .total_duration()
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0);
-    if decoded > 0 {
-        return decoded;
-    }
-    // CUE metadata duration is relative to the interval, not the physical file.
-    if track.start_ms.is_some() || track.end_ms.is_some() {
-        0
-    } else {
-        meta_duration_ms(track)
-    }
-}
-
-/// 元数据兜底时长（毫秒）。曲目元数据的单位在部分平台不可靠
-/// （酷狗曾把毫秒当秒 → 197s 的曲子算出 197098s），超过 6 小时一律丢弃。
-fn meta_duration_ms(track: &Track) -> u64 {
-    const MAX_REASONABLE_MS: u64 = 6 * 60 * 60 * 1000;
-    let meta = (track.duration * 1000.0) as u64;
-    if meta > MAX_REASONABLE_MS {
-        0
-    } else {
-        meta
-    }
-}
-
 /// 实测码率（kbps）= 总字节数 × 8 ÷ 时长。任一输入缺失/为 0 一律返回 None：
 /// 显示 "0 kbps" 会被读成"码率极低"，那是假消息；不显示才是诚实的。
 ///
@@ -7540,8 +7544,7 @@ pub fn decode_local_file(path: &Path) -> Result<Decoder, String> {
 
 fn build_local_decoder(path: &Path, track: &Track) -> Result<BuiltDecoder, String> {
     let decoder = decode_local_file(path)?;
-    let duration = resolve_duration_ms(&decoder, track);
-    track_interval(maybe_downmix(Box::new(decoder)), None, duration, track)
+    track_interval(maybe_downmix(Box::new(decoder)), None, track)
 }
 
 /// 本地直接 File::open。返回 (boxed source, range_shared, duration_ms)。
@@ -7561,13 +7564,7 @@ fn build_decoder(
                 let _ = sender.send(AudioCmd::StreamCacheComplete(stream));
             }).map_err(|error| error.to_string())?;
             let decoder = Decoder::online(reader).map_err(|e| format!("解码失败: {e}"))?;
-            let duration = resolve_duration_ms(&decoder, track);
-            track_interval(
-                maybe_downmix(Box::new(decoder)),
-                Some(shared),
-                duration,
-                track,
-            )
+            track_interval(maybe_downmix(Box::new(decoder)), Some(shared), track)
         }
     }
 }
@@ -7589,9 +7586,10 @@ fn maybe_downmix(source: Box<dyn Source + Send>) -> Box<dyn Source + Send> {
 fn track_interval(
     decoder: Box<dyn Source + Send>,
     shared: Option<Arc<RangeShared>>,
-    physical_duration_ms: u64,
     track: &Track,
 ) -> Result<BuiltDecoder, String> {
+    // 曲目可能匹配了另一平台、版本或试听文件。只有实际挂载的音轨能决定播放边界。
+    let physical_duration_ms = decoder.total_duration().map_or(0, |time| time.as_millis() as u64);
     if track.start_ms.is_none() && track.end_ms.is_none() {
         return Ok(BuiltDecoder {
             source: decoder,
@@ -7685,7 +7683,8 @@ fn emit_position_tick(inner: &mut EngineInner) {
 
 #[cfg(test)]
 mod duration_tests {
-    use super::meta_duration_ms;
+    use super::{build_local_decoder, track_interval};
+    use rodio::source::Zero;
     use crate::provider::types::{SourceId, Track};
 
     fn track_with_duration(seconds: f64) -> Track {
@@ -7705,21 +7704,26 @@ mod duration_tests {
     }
 
     #[test]
-    fn metadata_duration_uses_seconds() {
-        assert_eq!(meta_duration_ms(&track_with_duration(197.0)), 197_000);
+    fn file_controls_playback_length_and_cue_bounds_regardless_of_catalog() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/self-authored-silence.wav");
+        let mut track = track_with_duration(197.0);
+        let media = build_local_decoder(&path, &track).unwrap();
+        assert!(media.duration_ms > 0);
+        assert_ne!(media.duration_ms, 197_000);
+        track.duration = 0.001;
+        assert_eq!(build_local_decoder(&path, &track).unwrap().duration_ms, media.duration_ms);
+        track.start_ms = Some(10);
+        track.end_ms = Some(media.duration_ms + 1000);
+        assert_eq!(build_local_decoder(&path, &track).unwrap().duration_ms, media.duration_ms - 10);
     }
 
-    /// 单位错的脏数据（毫秒被当秒）不能进进度条：曾显示成 3284:58
     #[test]
-    fn metadata_duration_drops_absurd_values() {
-        assert_eq!(meta_duration_ms(&track_with_duration(197_098.0)), 0);
-        assert_eq!(meta_duration_ms(&track_with_duration(274_285.0)), 0);
-    }
-
-    #[test]
-    fn metadata_duration_keeps_long_tracks() {
-        // 3 小时的现场集：仍在合理范围内，保留
-        assert_eq!(meta_duration_ms(&track_with_duration(10_800.0)), 10_800_000);
+    fn unbounded_source_does_not_inherit_catalog_duration() {
+        let audio = Zero::new(rodio::ChannelCount::MIN, rodio::SampleRate::MIN);
+        let media = track_interval(Box::new(audio), None, &track_with_duration(191.0)).unwrap();
+        assert_eq!(media.duration_ms, 0);
+        assert_eq!(media.physical_duration_ms, 0);
     }
 }
 
@@ -12063,6 +12067,7 @@ mod command_channel_tests {
             is_local: false,
             url_fetched_at: None,
             play_url: None,
+            preload_request_id: None,
             size_bytes: None,
             load_generation: load_gen,
             preload: false,
@@ -13161,7 +13166,7 @@ mod command_channel_tests {
             "the production actor dispatch seam started a loader at startup"
         );
         assert_eq!(engine.snapshot().status, PlaybackStatus::Paused);
-        assert_eq!(engine.snapshot().duration_ms, 120_000);
+        assert_eq!(engine.snapshot().duration_ms, 0, "no media has been mounted yet");
         assert_eq!(engine.snapshot().position_ms, 8_123);
         assert!(engine.snapshot().error.is_none());
         assert!(engine.current_source_mount().is_none());

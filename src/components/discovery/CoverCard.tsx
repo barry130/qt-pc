@@ -86,8 +86,8 @@ function CoverCardInner<T>(props: CoverCardProps<T>): React.JSX.Element {
           两行卡片同宽同构却差 2px 字号会被看成没对齐的 bug */}
       <div
         className={cn(
-          "mt-2.5 truncate font-medium leading-relaxed text-foreground/95 transition-colors duration-fast group-hover:text-foreground",
-          layout === "row" ? "text-xs" : "text-sm",
+          "mt-2.5 truncate font-medium text-foreground/95 transition-colors duration-fast group-hover:text-foreground",
+          layout === "row" ? "text-xs leading-relaxed" : "text-sm",
         )}
       >
         {name}

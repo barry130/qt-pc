@@ -15,7 +15,6 @@ const boundary = vi.hoisted(() => ({
   pageWait: null as Promise<void> | null,
   metaAck: null as Promise<void> | null,
   phase: "ready" as "ready" | "booting" | "error",
-  pack: null as Record<string, unknown> | null,
   pageError: "",
   pages: [] as Array<Record<string, unknown>>,
   ticket: 0,
@@ -54,7 +53,7 @@ vi.mock("@tauri-apps/api/core", () => ({
       if (applied) { boundary.committed.add(ticket); boundary.queueIds = (args.tracks as Array<{ id: string }>).map(track => track.id); }
       return { applied, target: null, queueRevision: 7 };
     }
-    if (command === "source_state") return { activeMetaId: "owned-meta", packs: [{ id: "owned-meta", kind: "meta", versionCode: 1 }] };
+    if (command === "source_state") return { revision: 18, plugins: [{ enabled: true, manifest: { id: "owned-meta", platform: "wyy", versionCode: 1 } }] };
     if (command === "check_favorite_flags" || command === "check_disliked") return (args.tracks as unknown[]).map(() => false);
     if (command === "get_track_ratings") return {};
     if (command === "list_my_playlists") return [];
@@ -72,7 +71,7 @@ vi.mock("@tauri-apps/api/event", () => ({
     if (event !== "source-engine-request") throw new Error(`Unexpected owned daily event: ${event}`);
     boundary.requests.push(request);
     if (request.kind === "status") {
-      publish("source-engine-response", { requestId: request.requestId, phase: boundary.phase, pack: boundary.pack, meta: { id: "owned-meta", code: 1, revision: "18" } });
+      publish("source-engine-response", { requestId: request.requestId, phase: boundary.phase, revision: 18, plugins: [{ id: "owned-meta", platform: "wyy", code: 1 }] });
       return;
     }
     if (request.kind === "resolve") { publish("source-engine-response", { requestId: request.requestId, url: "", line: null, error: "", stalled: false }); return; }
@@ -121,7 +120,7 @@ async function renderDaily() {
 beforeEach(() => {
   vi.resetModules(); boundary.settings.clear(); boundary.listeners.clear(); boundary.commands.length = 0; boundary.requests.length = 0;
   boundary.pageWait = null; boundary.pageError = ""; boundary.pages = [];
-  boundary.metaAck = null; boundary.phase = "ready"; boundary.pack = null;
+  boundary.metaAck = null; boundary.phase = "ready";
   boundary.ticket = 0; boundary.committed.clear(); boundary.abandoned.clear(); boundary.queueIds = []; boundary.playWait = null;
   window.scrollTo = vi.fn();
   boundary.settings.set(RECOMMENDATION_SOURCE_KEY, JSON.stringify({ v: 1, daily: { origin: "account", sourceId: "wyy" }, fm: { origin: "app", sourceId: "" } }));
@@ -172,19 +171,18 @@ describe("real daily page account-provider integration", { timeout: 15_000 }, ()
     const { getAccountRecommendationContext, accountRecommendationContextIsCurrent } = await import("@/lib/account-recommendation");
     const oldContext = await getAccountRecommendationContext("daily");
     const metaAcks = boundary.requests.filter(request => request.entry === "setAuth" && (request.args as Record<string, unknown>)?.scope === "meta").length;
-    const { SOURCE_PACK_CHANGED_EVENT } = await import("@/services/ipc");
+    const { SOURCE_PLUGINS_CHANGED_EVENT } = await import("@/services/ipc");
     const { engineSnapshot } = await import("@/source-engine/client");
     let releaseAck!: () => void;
     boundary.metaAck = new Promise<void>(resolve => { releaseAck = resolve; });
     fireEvent.click(screen.getByRole("button", { name: "Hide daily" }));
     await act(async () => {
       // Rust emits unit (), not a synthetic { kind: 'play' } discriminator.
-      publish(SOURCE_PACK_CHANGED_EVENT, null);
+      publish(SOURCE_PLUGINS_CHANGED_EVENT, null);
       expect(engineSnapshot().phase).toBeNull();
       expect(accountRecommendationContextIsCurrent(oldContext)).toBe(false);
-      boundary.pack = { id: "new-play", code: 2, name: "Owned play", version: "2" };
       // The hot-play engine reports ready with the same loaded metadata header.
-      publish("source-engine-status", { phase: "ready", pack: boundary.pack, meta: { id: "owned-meta", code: 1, revision: "18" } });
+      publish("source-engine-status", { phase: "ready", revision: 18, plugins: [{ id: "owned-meta", platform: "wyy", code: 1 }] });
     });
     expect(screen.queryByText("Owned 3")).toBeNull();
     expect(boundary.requests.filter(request => request.entry === "accountDailySongs")).toHaveLength(1);
@@ -269,7 +267,7 @@ describe("real daily page account-provider integration", { timeout: 15_000 }, ()
     await act(async () => {
       if (change === "logout") { const { removeSourceAuthAccount } = await import("@/lib/source-auth"); await removeSourceAuthAccount("wyy"); }
       else if (change === "metadata-off") { const { setSourceAuthToggle } = await import("@/lib/source-auth"); await setSourceAuthToggle("wyy", "meta", false); }
-      else { const { SOURCE_PACK_CHANGED_EVENT } = await import("@/services/ipc"); publish(SOURCE_PACK_CHANGED_EVENT, { kind: "meta", id: "new-meta", code: 2 }); }
+      else { const { SOURCE_PLUGINS_CHANGED_EVENT } = await import("@/services/ipc"); publish(SOURCE_PLUGINS_CHANGED_EVENT, { kind: "meta", id: "new-meta", code: 2 }); }
     });
     expect(screen.queryByText("Owned 3")).toBeNull();
     expect(boundary.requests.filter(request => request.entry === "accountDailySongs")).toHaveLength(1);

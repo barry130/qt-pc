@@ -10,6 +10,7 @@
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
+  ISLAND_WINDOW_LABEL,
   LYRICS_WINDOW_LABEL,
   MAIN_WINDOW_LABEL,
   MINI_WINDOW_LABEL,
@@ -40,6 +41,9 @@ describe("窗口 label 跨端契约", () => {
     );
     expect(read("src-tauri/src/mini_window.rs")).toContain(
       `pub const MINI_WINDOW_LABEL: &str = "${MINI_WINDOW_LABEL}";`,
+    );
+    expect(read("src-tauri/src/ipc_guard.rs")).toContain(
+      `pub(crate) const ISLAND_WINDOW_LABEL: &str = "${ISLAND_WINDOW_LABEL}";`,
     );
   });
 

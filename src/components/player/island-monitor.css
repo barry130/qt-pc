@@ -1,0 +1,167 @@
+.island-monitor,
+.island-micro {
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  color: var(--island-ink);
+}
+
+.island-monitor {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  margin-top: 8px;
+  scrollbar-width: thin;
+  scrollbar-color: #ffffff36 transparent;
+}
+
+.island [data-metric="cpu"] { --metric-color: #90dbfa; }
+.island [data-metric="memory"] { --metric-color: #c2b2ff; }
+.island [data-metric="gpu"] { --metric-color: #88e6bb; }
+
+.island-micro {
+  display: grid;
+  flex: none;
+  min-width: 48px;
+  justify-items: end;
+  font-size: 11px;
+  line-height: 14px;
+  color: var(--island-secondary);
+}
+
+/* Keep the lyric viewport stable as speeds switch between B/s, KB/s and MB/s. */
+.island-micro[data-metric="network"] { min-width: 80px; }
+
+.island-micro b {
+  font-size: 13px;
+  color: var(--metric-color);
+}
+
+.island-gauges {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 65px;
+}
+
+.island-gauge {
+  flex: 1;
+  min-width: 0;
+}
+
+.island-gauge > div,
+.island-stat,
+.island-rank-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.island-gauge > div {
+  color: var(--island-secondary);
+  align-items: baseline;
+  font-size: 11px;
+  height: 27px;
+}
+
+.island-gauge strong {
+  font-size: 17px;
+  font-weight: 600;
+  color: var(--metric-color);
+}
+
+.island-gauge strong[data-missing="true"] {
+  font-size: 11px;
+  color: var(--island-secondary);
+  font-weight: 500;
+}
+
+.island-meter {
+  display: block;
+  overflow: hidden;
+  height: 4px;
+  background: #ffffff1c;
+  border-radius: 2px;
+}
+
+.island-meter > span {
+  display: block;
+  height: 100%;
+  background: var(--metric-color);
+  border-radius: inherit;
+}
+
+.island-stat {
+  height: 38px;
+  border-top: 1px solid #ffffff14;
+  white-space: nowrap;
+}
+
+.island-stat > span:first-child,
+.island-rates,
+.island-rates > span,
+.island-app-stat > div {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.island-stat > span:first-child { color: #e5e3ef; }
+.island-stat > span:first-child svg { color: var(--island-light); }
+.island-rates { gap: 14px; }
+.island-rates > span { justify-content: end; gap: 3px; }
+.island-rates > span:first-child svg { color: #88e6bb; }
+.island-rates > span:last-child svg { color: #90dbfa; }
+.island-stat .island-rates > span { min-width: 94px; }
+.island-micro .island-rates { display: grid; gap: 0; color: var(--island-ink); }
+
+.island-app-stat { height: 40px; }
+.island-app-stat > div { gap: 12px; color: var(--island-secondary); font-size: 11px; }
+.island-app-stat b { font-size: 12px; font-weight: 600; color: var(--island-ink); }
+
+.island-ranking { border-top: 1px solid #ffffff14; }
+.island-rank-head { height: 41px; }
+.island-rank-head > div {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 8px;
+  background: #ffffff0f;
+}
+
+.island-rank-head button {
+  justify-content: center;
+  font-size: 11px;
+  min-width: 44px;
+  height: 23px;
+  padding: 0 7px;
+  color: var(--island-secondary);
+  border-radius: 6px;
+}
+
+.island-rank-head button:hover { color: white; }
+.island-rank-head button[aria-pressed="true"] { background: #ffffff24; color: #fff; }
+
+.island-rank-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.island-rank-list li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 85px 78px;
+  align-items: center;
+  gap: 6px;
+  height: 25px;
+}
+
+.island-rank-list li > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.island-rank-list small { font-size: 10px; color: var(--island-secondary); }
+.island-rank-list strong { text-align: right; font-weight: 600; }
+.island-rank-empty { padding-top: 20px; text-align: center; color: var(--island-secondary); }

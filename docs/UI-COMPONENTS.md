@@ -22,7 +22,7 @@
 
 `Button variant="choice" selected` 承载可选按钮与卡片，`Segmented` 的每个选项直接复用它；原生跨行单选使用 `RadioChoice`，保留 `name`、键盘与表单语义。`IconButton` 和 `Switch` 内部也复用 `Button`。开关开启使用实色主色轨道与对比色滑块，关闭使用不透明中性灰轨道与白色滑块；轨道颜色和滑块位置共同表达状态，悬停保持状态颜色。默认、Codex 与深浅色沿用主题令牌，不再仅靠状态点区分开关。普通 `primary` 使用浅表面和主色文字；媒体播放键、收藏状态等保留各自的业务表达，危险操作保留危险色。
 
-外观/播放/下载/网络/AI/数据包设置、账号登录、搜索与歌单筛选、反馈类型、播放风格、音质与倍速菜单、投屏、分享卡片、导入和确认操作均接入公共控件。分段器支持整组与单项禁用，方向键及 Home/End 切换时跳过禁用项；窄容器保持横向滚动，选项标签不互相挤压。原有业务回调、弹窗 60% 限高与内部滚动保持。本次仅人工核对源码并同步已有回归源码，未运行测试、类型检查、构建或界面验收。
+外观/播放/下载/网络/AI/插件设置、账号登录、搜索与歌单筛选、反馈类型、播放风格、音质与倍速菜单、投屏、分享卡片、导入和确认操作均接入公共控件。分段器支持整组与单项禁用，方向键及 Home/End 切换时跳过禁用项；窄容器保持横向滚动，选项标签不互相挤压。原有业务回调、弹窗 60% 限高与内部滚动保持。本次仅人工核对源码并同步已有回归源码，未运行测试、类型检查、构建或界面验收。
 
 2026-11-28：「听歌上报」（Last.fm / ListenBrainz）暂时隐藏，设置分类不再展示或挂载该分节；旧地址 `/settings/scrobble` 替换跳转到通用设置。分节源码、已有连接配置与后台逻辑保留，便于后续恢复。听歌报告继续保留。qt-uniappx 当前没有对应的上报功能或入口，无需隐藏。此次仅人工核对源码和差异，未运行测试或构建。
 
@@ -181,7 +181,7 @@ PageContainer title="我的收藏"
 已改用共享层：
 
 - 设置页全部行控件（`SettingRow` / `Switch` / `Segmented` / `DirPicker` / `NumberField` / `ExternalLinkButton`）。
-- 对话框：`SourceUpdatePrompt`、`MetaPackGuide`、`SourcePackageSection`（剪贴板提示 + 安装预览）、
+- 对话框：`SourceUpdatePrompt`、`PluginGuide`、`PluginCenter`（目录和安装预览）、`PluginRoutes`（线路、数据与同步）、
   `SourceAccountsPage`（扫码 / Cookie / 短信 / 密码四个登录弹窗）、`ImportPlaylistDialog`、
   `SourcePlaylistSyncDialog`、`UpdateDialog`、`AiProvidersDialog`。
 - 加载指示器：原本 17 处手写 `<Loader2 className="h-3.5 w-3.5 animate-spin" />` 已换 `Spinner`。

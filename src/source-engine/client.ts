@@ -1,30 +1,11 @@
-/**
- * 音源引擎窗口 RPC 封装（双音源包架构）。
- *
- * 引擎窗口（label "source-engine"，见 src-tauri/src/source_window.rs）加载
- * qtres:// 内嵌引擎页：先装载用户安装的数据包（install/<id>/meta-bundle.js，
- * 数据接口：搜索/歌单/专辑/歌手/榜单/歌词/封面；未装 = 数据面下线），
- * 再按本地状态装配用户安装的播放音源包（play-bundle.js，取链）。主窗口与
- * 它只走事件（source-engine-request → source-engine-response）：
- *   - kind "status"：查询引擎生命周期（booting/ready/error）与当前生效播放包
- *     ——引擎启动早于主窗口前端，boot 时推送的状态事件会错过，绑定后主动查询；
- *   - kind "resolve"：取链（url "" = 失败/无可用层；line = 本次命中的音源线路，
- *     null = 未知，见 PlayUrlLine）；
- *   - kind "invoke"：数据接口，meta-bundle 的 `__qtEntries` 入口名 + JSON
- *     参数，result 为 JSON 文本。
- *
- * 约定：
- * - 引擎未就绪 / 加载失败 / 超时 / 返回空串 → 一律返回空值（"" / null），
- *   调用方给出可操作报错（在线播放缺播放包时引导去设置页安装）；
- * - source-pack-changed（Rust 在安装/切换/卸载播放包后广播）→ 引擎页同一
- *   上下文热切换播放包、不重建窗口，主窗口侧只复位生命周期缓存待重新查询。
- */
+/** RPC over the isolated source-engine window. Status describes the active plugin generation. */
+import type { PlayPurpose, PreferredLine } from "@/source-scripts/source-update";
 import { emitTo, listen } from "@tauri-apps/api/event";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { stripErrorUrls } from "@/lib/utils";
 import { log } from "@/lib/logger";
 import { SOURCE_ENGINE_WINDOW_LABEL } from "@/lib/window-labels";
-import { SOURCE_PACK_CHANGED_EVENT } from "@/services/ipc";
+import { SOURCE_PLUGINS_CHANGED_EVENT } from "@/services/ipc";
 import type { Quality } from "@/types";
 import type { MusicInfo, Source } from "@/source-scripts/qt-contract/contract";
 
@@ -41,56 +22,58 @@ interface EngineReply {
   size?: number | null;
   /** 按实测码率重标后的档位（包侧 snapQualityToMeasured；空串/缺失 = 未重标） */
   actualQuality?: string;
+  resolvedQuality?: string;
   /** 官方前置线路的尝试结论（诊断用；空串 = 官方命中或未参与） */
   officialNote?: string;
   phase?: EnginePhase;
-  code?: number | null;
+  revision?: number;
   detail?: string | null;
-  /** kind=status 附带：当前生效播放包（null = 未装配播放包） */
-  pack?: EnginePackSnapshot | null;
-  /** Actual loaded metadata slot, not the selected installation manifest. */
-  meta?: unknown;
-  /** kind=invoke 的返回值（bundle 入口的 JSON 文本） */
+  plugins?: unknown;
   result?: string | null;
   error?: string | null;
 }
 
-/** 引擎当前装配的播放包快照（status 应答附带；数据包不在引擎侧装配，不在此列） */
-export interface EnginePackSnapshot {
+export interface EnginePluginSnapshot {
   id: string;
+  platform: string;
   code: number;
-  name: string;
-  version: string;
+  revision: number;
 }
 
-/** Loaded data slot reported by the engine page after import/contract verification. */
-export interface EngineMetaSnapshot { id: string; code: number; revision: string }
-let engineMeta: EngineMetaSnapshot | null = null;
-function normalizeEngineMeta(raw: unknown): EngineMetaSnapshot | null {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
-  const meta = raw as Record<string, unknown>;
-  if (typeof meta.id !== "string" || !meta.id || typeof meta.code !== "number" ||
-    !Number.isSafeInteger(meta.code) || meta.code <= 0 || typeof meta.revision !== "string" || !meta.revision) return null;
-  return { id: meta.id, code: meta.code, revision: meta.revision };
+export interface ResolveOptions {
+  purpose?: PlayPurpose;
+  preferred?: PreferredLine;
+  refresh?: boolean;
+  ceiling?: string;
 }
 
-/** Query the loaded slot; selecting/installing a pack alone is not an applied acknowledgement. */
-export async function queryEngineMeta(): Promise<EngineMetaSnapshot | null> {
+let plugins: EnginePluginSnapshot[] = [];
+let revision = 0;
+function readStatus(answer: EngineReply): void {
+  revision = Number.isSafeInteger(answer.revision) ? answer.revision! : 0;
+  engineDetail = answer.detail ?? null;
+  plugins = Array.isArray(answer.plugins) ? answer.plugins.flatMap((item: unknown) => {
+    if (!item || typeof item !== "object") return [];
+    const { id, platform, code } = item as Partial<EnginePluginSnapshot>;
+    if (!id || typeof id !== "string" || !platform || typeof platform !== "string" ||
+      typeof code !== "number" || !Number.isSafeInteger(code) || code < 1) return [];
+    return [{ id, platform, code, revision }];
+  }) : [];
+}
+
+export async function queryEnginePlugin(platform: string): Promise<EnginePluginSnapshot | null> {
   await ensureBound();
   const queriedPhase = await queryPhaseOnce();
   if (queriedPhase) setPhase(queriedPhase);
-  return queriedPhase === "ready" ? engineMeta : null;
+  return queriedPhase === "ready" ? plugins.find(item => item.platform === platform) ?? null : null;
 }
 
-/**
- * 取链命中的音源线路：音源包 chain.json 里那条真正给出地址的源。
- * kind 取值 lx / http / bundle，另有 "cross" = 本档线路全灭、跨源兜底救回。
- * （安卓端同名字段见 qt-uniappx/services/source-engine.uts 的 PlayUrlLine。）
- */
 export interface PlayUrlLine {
   id: string;
   name: string;
   kind: string;
+  platform?: string;
+  lineId?: string;
   /** 仅跨源兜底命中时有值：目标平台上实际命中的那首歌（旧引擎页/缓存命中为 null） */
   targetSong: MusicInfo | null;
 }
@@ -99,6 +82,7 @@ export interface PlayUrlLine {
 export interface EngineResolved {
   url: string;
   line: PlayUrlLine | null;
+  resolvedQuality?: string;
   /**
    * 取链失败时 bundle 抛出的逐线路 trace（`kg@320 kg-yuxi=超时未返回; …;
    * cross:kw=预算耗尽未跑`）；成功或引擎页较旧时为空串。
@@ -117,7 +101,7 @@ export interface EngineResolved {
   /**
    * 宿主拿着这个地址去 CDN 取字节时要带的 Referer；空串 = 不发。
    *
-   * 由音源包按源声明（qt-sources 的 SOURCE_REFERERS），不是宿主按域名猜出来的：
+   * 由音源插件按源声明（qt-sources 的 SOURCE_REFERERS），不是宿主按域名猜出来的：
    * B 站实测部分 CDN 节点（cn-sh-cc-01-*.bilivideo.com）无 Referer 直接
    * 403 text/html，而播放（range_reader）与下载（download.rs）此前都不发
    * 这个头。包声明、宿主照做——新增源不必再改宿主。
@@ -148,27 +132,8 @@ export interface EngineResolved {
   officialNote: string;
 }
 
-/**
- * 取链 RPC 超时：**9.5s**。
- *
- * 引擎侧链预算是 `CHAIN_BUDGET_MS = 9s` + 整链宽限 `CHAIN_GRACE_MS = 250ms`
- * （= 9250ms，见 qt-sources/src/budget.ts），所以 9.5s = 9250ms + 250ms
- * 调度余量刚好覆盖「链跑满」的最坏情况。超时即按本次取链失败处理
- * （没有内置实现可回退）。
- *
- * 为什么是 9.5s 而不是更长（2026-10-03 弱网修复）：链预算是「原源 5s +
- * 换源兜底 4s」，跑满说明档内和跨源都试过了；此时外层多等的每一秒都是纯白等——
- * 用户看到的是「每首卡十几秒才失败」，连挂 5 首就凑满熔断，弱网被放大成
- * 「疯狂不可用」。外层只留调度余量，让单首失败尽快落地，配合「超时不计入熔断、
- * 原地重试」才是正确的组合。
- *
- * 与引擎→前端取链桥的关系（不变量）：引擎主导换歌时，前端是被 Rust 的
- * `ask_frontend` 叫起来应答的，它的应答路径包含本超时常程 + 两次 IPC 往返。
- * 所以 `playurl_bridge.rs` 的 ASK_TIMEOUT 必须**严格大于**本值
- * （现为 14s = 9.5s + 4.5s 余量）；两边相等就是零余量，跑满链预算的慢取链
- * 会被桥判超时丢弃。改这里必须同步复核那边。
- */
-const RESOLVE_TIMEOUT_MS = 9_500;
+/** Includes plugin loading and a 9.5s route budget. Below the native bridge's 14s deadline. */
+const RESOLVE_TIMEOUT_MS = 11_500;
 /**
  * 数据接口 RPC 超时：搜索/聚合类要打多平台 HTTP（单请求上限 15s），
  * 比取链宽松；超时按"引擎叫不动"处理（同样没有内置实现可回退）。
@@ -192,17 +157,17 @@ const BOOTING_POLL_INTERVAL_MS = 400;
  *
  * 为什么需要它：`phase` 一旦变成 "error" 就是**终态** —— `ensureBound()` 只在
  * `phase === null` 时才重新查询，于是 `engineResolve` / `engineInvoke` 会一直
- * 短路返回空值，第三方源在本次会话里永久失效（唯一的复位是安装/回滚音源包触发的
+ * 短路返回空值，第三方源在本次会话里永久失效（唯一的复位是安装/回滚音源插件触发的
  * source-applied 事件）。
  *
- * 而引擎页是会被**临时冻住**的：音源脚本 init 走同步执行且没有超时
+ * 而引擎页是会被**临时冻住**的：插件初始化 走同步执行且没有超时
  * （bridge.ts 的 spec.run），脚本里一个同步忙循环就能让引擎页几十秒不响应；
  * 两次 status 查询超时（2×2.5s）之后 phase 就锁死在 error —— 脚本恢复正常了，
  * 音源也回不来了。2026091905 事故正是这个形状（脚本自校验退化成同步忙循环）。
  *
  * 所以置 error 时挂一个后台重探：**不占用户关键路径**（resolve/invoke 不会因此
  * 变慢，仍然走既有短路逻辑立刻回退），探到 ready 就自动恢复。退避是为了引擎
- * 确实不存在时（未装音源包 / 窗口未创建）不做无意义的高频查询。
+ * 确实不存在时（未装音源插件 / 窗口未创建）不做无意义的高频查询。
  */
 const ERROR_REPROBE_BASE_MS = 15_000;
 const ERROR_REPROBE_MAX_MS = 120_000;
@@ -245,7 +210,7 @@ let binding: Promise<void> | null = null;
 let phase: EnginePhase | null = null;
 
 /** 引擎相位变化订阅（组件/Store 用，返回取消函数）。引擎 error 后经后台重探
- *  自愈回 ready 不广播 source-pack-changed——注册表 Store 等依赖方借此补取。 */
+ *  自愈回 ready 不广播 source-plugins-changed——注册表 Store 等依赖方借此补取。 */
 type PhaseListener = (phase: EnginePhase | null) => void;
 const phaseListeners = new Set<PhaseListener>();
 
@@ -267,9 +232,7 @@ function setPhase(next: EnginePhase | null): void {
   }
 }
 
-let remoteCode: number | null = null;
 let engineDetail: string | null = null;
-let enginePack: EnginePackSnapshot | null = null;
 
 let seq = 0;
 // RPC 应答 2026-11-14 起是全窗口广播（引擎页原 emit_to 只回主窗口，桌面歌词
@@ -336,26 +299,10 @@ async function queryPhaseOnce(): Promise<EnginePhase | null> {
     .catch(() => null);
   if (!answer) return null;
   if (typeof answer.phase === "string") {
-    remoteCode = typeof answer.code === "number" ? answer.code : null;
-    engineDetail = answer.detail ?? null;
-    enginePack = normalizeEnginePack(answer.pack);
-    engineMeta = normalizeEngineMeta(answer.meta);
+    readStatus(answer);
     return answer.phase;
   }
   return null;
-}
-
-/** status 应答里的 pack 只信形状正确的（旧引擎页没有该字段 → null = 未装配） */
-function normalizeEnginePack(raw: unknown): EnginePackSnapshot | null {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
-  const obj = raw as Record<string, unknown>;
-  if (typeof obj.id !== "string" || obj.id.length === 0) return null;
-  return {
-    id: obj.id,
-    code: typeof obj.code === "number" ? obj.code : 0,
-    name: typeof obj.name === "string" ? obj.name : "",
-    version: typeof obj.version === "string" ? obj.version : "",
-  };
 }
 
 /**
@@ -413,16 +360,19 @@ async function ensureBound(): Promise<void> {
         "source-engine-response",
         (e) => onResponse(e.payload),
       );
-      // 播放包安装/切换/卸载后引擎页热切换（窗口不重建）：复位生命周期缓存，
-      // 下次取链前重新查询；在途请求不拆——引擎页 onRequest 全程在线，应答
-      // 要么来自旧包（已发出的取链）要么等新包装好后正常返回。
-      await listen(SOURCE_PACK_CHANGED_EVENT, () => {
+      await listen(SOURCE_PLUGINS_CHANGED_EVENT, () => {
         setPhase(null);
-        remoteCode = null;
-        engineDetail = null;
-        enginePack = null;
-        // 之前若因引擎 error 挂了后台重探，现在马上就能重新查询，重探作废
+        readStatus({});
         cancelReprobe();
+      });
+      await listen<EngineReply>("source-engine-status", event => {
+        const status = event.payload;
+        if (status?.phase === "ready" || status?.phase === "error") {
+          readStatus(status);
+          setPhase(status.phase);
+          if (status.phase === "ready") cancelReprobe();
+          else scheduleReprobe();
+        }
       });
       bound = true;
     })().catch(() => {
@@ -449,6 +399,8 @@ function normalizeLine(raw: unknown): PlayUrlLine | null {
     id,
     name: typeof obj.name === "string" ? obj.name : "",
     kind: typeof obj.kind === "string" ? obj.kind : "",
+    ...(typeof obj.platform === "string" ? { platform: obj.platform } : {}),
+    ...(typeof obj.lineId === "string" ? { lineId: obj.lineId } : {}),
     targetSong: normalizeTargetSong(obj.targetSong),
   };
 }
@@ -467,6 +419,9 @@ function normalizeTargetSong(raw: unknown): MusicInfo | null {
     picUrl: typeof obj.picUrl === "string" ? obj.picUrl : "",
     interval: typeof obj.interval === "number" ? obj.interval : 0,
     musicId: typeof obj.musicId === "string" ? obj.musicId : null,
+    ...(typeof obj.version === "string" ? { version: obj.version } : {}),
+    ...(typeof obj.isrc === "string" ? { isrc: obj.isrc } : {}),
+    ...(typeof obj.durationReliable === "boolean" ? { durationReliable: obj.durationReliable } : {}),
   };
 }
 
@@ -482,6 +437,7 @@ export async function engineResolve(
   source: Source,
   song: MusicInfo,
   quality: Quality,
+  options: ResolveOptions = {},
 ): Promise<EngineResolved> {
   await ensureBound();
   // 引擎未就绪：环境问题（弱网下引擎页可能被冻住），不是这首歌没地址
@@ -489,7 +445,7 @@ export async function engineResolve(
   const requestId = nextRequestId();
   const reply = new Promise<EngineReply>((resolve) => pending.set(requestId, resolve));
   try {
-    await emitRequest({ requestId, kind: "resolve", source, song, quality });
+    await emitRequest({ requestId, kind: "resolve", source, song, quality, ...options });
   } catch {
     pending.delete(requestId);
     return failedResolve();
@@ -505,11 +461,7 @@ export async function engineResolve(
   const size = typeof answer.size === "number" && Number.isFinite(answer.size) ? answer.size : null;
   const actualQuality = typeof answer.actualQuality === "string" ? answer.actualQuality : "";
   const officialNote = typeof answer.officialNote === "string" ? answer.officialNote : "";
-  // 音源包在 trace 前缀打 `[网络]` 表示「整链没有一条线路拿到过响应」，
-  // 即本次全灭是弱网/引擎卡造成的环境问题，而不是这个音源没这首歌
-  // （见 qt-sources/src/actions/play-url.ts 的 noteSourceMissFiltered）。
-  // 据此让 stalled=true，引擎不把曲目拉黑、不计入熔断。
-  const stalled = url.length === 0 && /\[网络\]/.test(error);
+  const stalled = !url && /\[网络\]|设置已变化|插件尚未就绪|请先安装|未安装或已关闭/.test(error);
   // 死因落日志：面板只在 qt_admin 打开时才看得到，日志是排障的第一现场。
   // 级别跟着 stalled 走：环境问题（弱网/引擎卡）是降级可自愈，记 warn；
   // 音源确实没这首才是需要有人看的错误，记 error。
@@ -518,7 +470,8 @@ export async function engineResolve(
     if (stalled) log.warn(detail);
     else log.error(detail);
   }
-  return { url, line: normalizeLine(answer.line), error, stalled, referer, size, actualQuality, officialNote };
+  return { url, line: normalizeLine(answer.line), error, stalled, referer, size, actualQuality, officialNote,
+    ...(typeof answer.resolvedQuality === "string" ? { resolvedQuality: answer.resolvedQuality } : {}) };
 }
 
 /** 取链失败/未就绪的统一应答（没有地址，也就没有体积与实测档位） */
@@ -527,24 +480,19 @@ function failedResolve(): EngineResolved {
 }
 
 /** 引擎当前状态快照（设置页展示用） */
-export function engineSnapshot(): {
-  phase: EnginePhase | null;
-  code: number | null;
-  detail: string | null;
-  pack: EnginePackSnapshot | null;
-} {
-  return { phase, code: remoteCode, detail: engineDetail, pack: enginePack };
+export function engineSnapshot() {
+  return { phase, detail: engineDetail, revision, plugins };
 }
 
 /**
- * 经引擎窗口调用内置数据包接口（搜索/歌单/专辑/歌手/榜单/歌词/封面）。
+ * 经引擎窗口调用内置音源插件接口（搜索/歌单/专辑/歌手/榜单/歌词/封面）。
  *
- * 入口名与参数对齐 meta-bundle 的 `__qtEntries`（meta-entries.ts），返回已
+ * 入口名与参数对齐 `QuietMusicHost.create()` 返回的 `entries`，返回已
  * 解析的 JSON 对象（如 `{list}` / `{detail}` / `{url}`）。应用侧没有内置
  * 实现可回退，因此失败语义分两级：
  * - **null** = 引擎未就绪 / 发不出去 / 超时 / 返回结构不是对象（调用方按
  *   引擎生命周期给「引擎未启动」这类可操作报错）；
- * - **抛错** = 数据包明确报错（入口不存在、入口内部失败），错误串已转成
+ * - **抛错** = 音源插件明确报错（入口不存在、入口内部失败），错误串已转成
  *   面向用户的话术（不含任何 URL），调用方原样带出即可。
  */
 export async function engineInvoke(
@@ -567,10 +515,9 @@ export async function engineInvoke(
     .catch(() => null);
   if (!answer) return null;
   if (answer.error) {
-    // 入口不存在 = 当前生效的数据包（meta 包，可独立于应用更新）缺少该入口，
-    // 提示更新/重装数据包——旧话术「升级应用」只适用于内置包时代，已失真
+    // 插件可能独立更新，提示用户检查当前平台的版本。
     if (answer.error.includes("入口不存在")) {
-      throw new Error(`当前数据包缺少「${entry}」接口，请到「设置 → 音源包」更新数据包`);
+      throw new Error(`当前插件缺少「${entry}」接口，请到「设置 → 插件中心」检查更新`);
     }
     throw new Error(`音源接口执行失败：${stripErrorUrls(answer.error)}`);
   }

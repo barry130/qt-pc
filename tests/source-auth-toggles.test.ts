@@ -21,8 +21,7 @@ vi.mock("@/services/ipc", () => ({
     state.store.set(key, value);
     return Promise.resolve();
   },
-  SOURCE_META_CHANGED_EVENT: "source-meta-changed",
-  SOURCE_PACK_CHANGED_EVENT: "source-pack-changed",
+  SOURCE_PLUGINS_CHANGED_EVENT: "source-plugins-changed",
 }));
 
 vi.mock("@/source-scripts", () => ({

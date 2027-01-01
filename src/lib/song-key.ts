@@ -3,12 +3,7 @@ import type { Track } from "@/types";
 /**
  * 同一首歌的「跨源键」（搜索页跨页去重用）。
  *
- * 为什么只剩这一个函数：2026-10-24 起「聚合搜索怎么合并/去重/排序」全部住数据包
- * （`searchMerged` / `searchMany`，DESIGN §1.2），宿主不再保留 app 侧合并实现 ——
- * 两处各写一份规则必然漂移（包修了判重，app 还是旧的）。搜索页只需要一个稳定的
- * 「这两条是不是同一首歌」判断来给跨页结果去重，所以留下 `songKey`，其余（打分、
- * 版本挑选、排序）随 `lib/aggregate-merge.ts` 一起删除。
- *
+ * 插件负责单页合并，搜索页按歌曲及版本跨页去重，同时把精确命中排在前面。
  * 纯函数：不读时间、不随机、不缓存。归一化口径必须与数据包
  * `qt-sources/src/actions/merge-search.ts` 的判重键一致，改规则要两边一起看。
  */
@@ -115,34 +110,107 @@ export function songKey(track: Track): string {
   return `${title}|${singers}`;
 }
 
-const versionMarkers = /\b(?:live|remix|instrumental|acoustic|demo|cover|mv)\b|现场版?|伴奏|翻唱|纯音乐|演唱会|视频/gi;
+type SearchRecording = { title: string; edition: string };
 
-function versionName(text: string): string {
-  const markers = text.match(versionMarkers) ?? [];
-  return [...new Set(markers.map((marker) => marker.toLowerCase()
-    .replace(/现场版?|演唱会/, "live").replace(/伴奏|纯音乐/, "instrumental")
-    .replace("翻唱", "cover").replace("视频", "mv")))].sort().join("+");
+function compact(text: string): string {
+  return text.toLowerCase().replace(/[\s\u3000·・.,，、\-—_/\\'"“”‘’!！?？:：;；~～()（）[\]【】《》〈〉「」『』]/g, "");
+}
+
+function editionTags(text: string): string[] {
+  const tags: string[] = [];
+  if (/现场|演唱会|\b(?:live|concert)\b/i.test(text)) tags.push("live");
+  if (/伴奏|消音|纯音乐|\b(?:instrumental|karaoke|off[ -]?vocal)\b/i.test(text)) tags.push("instrumental");
+  if (/混音|\b(?:remix|dj)\b/i.test(text)) tags.push("remix");
+  if (/翻唱|\bcover\b/i.test(text)) tags.push("cover");
+  if (/重制|重录|重新录制|\b(?:remaster(?:ed)?|re[ -]?record(?:ed)?)\b/i.test(text)) tags.push("remaster");
+  if (/不插电|原声版|\b(?:acoustic|unplugged)\b/i.test(text)) tags.push("acoustic");
+  if (/片段|试听|铃声|串烧|加速|慢速|升调|降调|\b(?:medley|radio edit)\b/i.test(text)) tags.push("edit");
+  if (/视频|\bmv\b/i.test(text)) tags.push("mv");
+  if (/\bdemo\b/i.test(text)) tags.push("demo");
+  return tags;
+}
+
+/** 搜索去重与排序共用。仅删除可识别的版本标注，保留歌名本身的括号内容。 */
+function searchRecording(text: string, version: string = "", query: boolean = false): SearchRecording {
+  const labels: string[] = [];
+  const parts = /[（(【\u005b]([^（(【\u005b）)】\u005d]*)[）)】\u005d]/g;
+  let title = "";
+  let offset = 0;
+  let part: RegExpExecArray | null;
+  while ((part = parts.exec(text)) != null) {
+    if (editionTags(part[1]).length === 0) continue;
+    title += text.substring(offset, part.index);
+    offset = part.index + part[0].length;
+    labels.push(part[1]);
+  }
+  title = (title + text.substring(offset)).trim();
+  // 「晴天 Live 周杰伦」允许夹在歌名和歌手之间。保留 Live Forever 等原名的首词。
+  const marker = /\b(?:live|concert|remix|dj|instrumental|karaoke|off[ -]?vocal|acoustic|unplugged|demo|cover|mv|remaster(?:ed)?|re[ -]?record(?:ed)?|medley|radio edit)\b(?: version|版)?|(?:现场|演唱会|伴奏|翻唱|混音|重制|重录|重新录制|不插电|片段|试听|铃声|串烧|加速|慢速|升调|降调|消音|纯音乐|视频)版?|原声版/gi;
+  let base = "";
+  let suffix: string[] = [];
+  offset = 0;
+  while ((part = marker.exec(title)) != null) {
+    if (part.index === 0) continue;
+    const end = part.index + part[0].length;
+    if (!query && compact(title.substring(offset, part.index)).length > 0) {
+      // 只取连续的版本后缀，避免将 I Live Alone 中的 Live 删掉。
+      suffix = [];
+      base = title.substring(0, part.index);
+    } else {
+      base += title.substring(offset, part.index);
+    }
+    offset = end;
+    suffix.push(part[0]);
+  }
+  const tail = title.substring(offset);
+  const keepSuffix = !query && offset > 0 && compact(tail).length > 0;
+  const cleaned = compact(keepSuffix ? title : base + tail);
+  if (!keepSuffix) {
+    for (const label of suffix) labels.push(label);
+  }
+  const tags: string[] = labels.length > 0 ? editionTags(labels.join(" ")) : [];
+  if (version.trim().length > 0) {
+    const extra = editionTags(version);
+    if (extra.length === 0 && !/^(?:studio|original|原版|原唱|录音室版)$/i.test(version.trim())) {
+      extra.push(compact(version));
+    }
+    for (const tag of extra) {
+      if (tag.length > 0 && tags.indexOf(tag) < 0) tags.push(tag);
+    }
+  }
+  return { title: cleaned, edition: tags.sort().join("+") };
+}
+
+export function songSearchKeyword(text: string): string {
+  const query = text.trim();
+  return query.replace(/^《([^《》]+)》$/, "$1").trim() || query;
 }
 
 export function searchSongKey(track: Track): string {
-  return `${songKey(track)}|${versionName(`${track.title} ${track.version ?? ""}`)}`;
+  const { title, edition } = searchRecording(track.title, track.version ?? "");
+  if (!title) return `${track.platform}:${track.id}`;
+  return `${title}|${splitSingers(track.singer).sort().join("/")}|${edition}`;
 }
 
-export function prioritizeExactSongs(tracks: Track[], query: string): Track[] {
-  const requested = versionName(query);
-  const needle = normText(query.replace(versionMarkers, ""));
-  if (!needle) return tracks;
+/** 同时判定是否需要提示补搜，避免输入筛选词时重复扫描整个列表。 */
+export function rankSongResults(tracks: Track[], query: string): { songs: Track[]; matched: boolean } {
+  const requested = searchRecording(query, "", true);
+  const needle = requested.title;
+  const artistQuery = compact(query);
+  let artistMatch = false;
   const exact: Track[] = [];
   const alternate: Track[] = [];
   const remaining: Track[] = [];
   for (const track of tracks) {
-    const title = normText(track.title.replace(versionMarkers, ""));
-    const singer = normText(track.singer);
-    if (title && (title === needle || title + singer === needle || singer + title === needle)) {
-      const version = versionName(`${track.title} ${track.version ?? ""}`);
-      if (requested === version) exact.push(track);
+    const { title, edition } = searchRecording(track.title, track.version ?? "");
+    const singer = compact(track.singer || "");
+    if (artistQuery && artistQuery === singer) artistMatch = true;
+    if (title && edition === "" && title === artistQuery) exact.push(track);
+    else if (title && (title === needle || title + singer === needle || singer + title === needle)) {
+      if (requested.edition === edition) exact.push(track);
       else alternate.push(track);
     } else remaining.push(track);
   }
-  return [...exact, ...alternate, ...remaining];
+  const songs = exact.length || alternate.length ? [...exact, ...alternate, ...remaining] : tracks;
+  return { songs, matched: exact.length > 0 || artistMatch };
 }

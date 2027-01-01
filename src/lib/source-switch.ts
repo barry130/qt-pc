@@ -1,5 +1,5 @@
-import { searchAllBatches } from "@/source-scripts";
-import { readAggregateSources } from "@/lib/aggregate-sources";
+import { searchSwitchCandidates } from "@/source-scripts";
+import { sourcePlayQualityOf } from "@/lib/source-quality";
 import { compactText as normalizeMatchText } from "@/lib/text";
 import type { Track } from "@/types";
 import { SOURCE_POLICY_CHANGED_EVENT } from "./source-policy";
@@ -68,7 +68,8 @@ let cacheGeneration = 0;
 const requests = new Map<string, Promise<Candidate[]>>();
 
 function cacheKey(track: Track, page: number, size: number): string {
-  return JSON.stringify([track.platform, track.id, track.title, track.singer, track.duration, track.version, page, size]);
+  return JSON.stringify([track.platform, track.id, track.title, track.singer, track.duration, track.version, track.isrc,
+    sourcePlayQualityOf(track.platform), page, size]);
 }
 
 /** 取缓存（过期/缺失返回 null）；命中时顺手把键提到队尾，维持 FIFO 顺序 */
@@ -135,7 +136,7 @@ export async function findSourceCandidates(
     if (pending) return pending;
   }
   const generation = cacheGeneration;
-  const request = searchCandidates(track, keyword, page, size).then((result) => {
+  const request = searchCandidates(track, page, size).then((result) => {
     if (generation !== cacheGeneration) throw new Error("音乐源设置或换源候选已变化，请重试");
     return result;
   });
@@ -154,8 +155,8 @@ function versionOf(track: Track) {
   return (track.version || track.title.match(/\b(?:live|remix|instrumental|acoustic|demo)\b|现场|伴奏|翻唱|纯音乐/i)?.[0] || "").toLowerCase().replace("现场", "live");
 }
 
-async function searchCandidates(track: Track, keyword: string, page: number, size: number) {
-  const batches = await searchAllBatches(keyword, page, size, (await readAggregateSources()) ?? undefined);
+async function searchCandidates(track: Track, page: number, size: number) {
+  const batches = await searchSwitchCandidates(track, sourcePlayQualityOf(track.platform), page, size);
   const out: { track: Track; score: number }[] = [];
   const seen = new Set<string>();
   for (const batch of batches) {

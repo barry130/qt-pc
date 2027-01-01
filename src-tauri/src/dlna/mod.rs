@@ -52,6 +52,7 @@ pub struct ConnectionInner {
     pub generation: AtomicU64,
     pub revision: AtomicU64,
     play_revision: AtomicU64,
+    duration_probe_pending: AtomicBool,
     seek_revision: AtomicU64,
     volume_revision: AtomicU64,
     pub desired_play: AtomicBool,
@@ -119,6 +120,7 @@ impl DlnaManager {
             generation: AtomicU64::new(0),
             revision: AtomicU64::new(0),
             play_revision: AtomicU64::new(0),
+            duration_probe_pending: AtomicBool::new(false),
             seek_revision: AtomicU64::new(0),
             volume_revision: AtomicU64::new(0),
             active: AtomicBool::new(true),
@@ -234,6 +236,7 @@ impl Connection {
         self.play_revision.fetch_add(1, Ordering::AcqRel);
         self.desired_play.store(autoplay, Ordering::Release);
         self.server.clear();
+        self.duration_probe_pending.store(true, Ordering::Release);
     }
     pub fn change_intent(&self, autoplay: bool) {
         self.desired_play.store(autoplay, Ordering::Release);
@@ -263,6 +266,39 @@ impl Connection {
             Err("投屏操作已被新的播放动作替代".into())
         }
     }
+    // 只重试被设备明确拒绝的动作。每次重试重新核对曲目和播放意图，
+    // 避免重发已成功的装载请求或在用户暂停后再次发出 Play。
+    fn transport_when_ready(
+        &self,
+        generation: u64,
+        action: &str,
+        args: &[(&str, String)],
+        play_revision: Option<u64>,
+    ) -> Result<bool, String> {
+        let mut delays = [200, 500].into_iter();
+        loop {
+            self.qualify(generation)?;
+            if let Some(revision) = play_revision
+                && (!self.desired_play.load(Ordering::Acquire)
+                    || self.effect_revision(Action::Play) != revision)
+            {
+                return Ok(false);
+            }
+            match protocol::transport(&self.client, &self.device, action, args) {
+                Ok(_) => return Ok(true),
+                Err(error) if error.busy => {
+                    let Some(delay) = delays.next() else { return Err(error.into()) };
+                    std::thread::sleep(Duration::from_millis(delay));
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+
+    fn play_when_ready(&self, generation: u64, revision: u64) -> Result<bool, String> {
+        self.transport_when_ready(generation, "Play", &[("Speed", "1".into())], Some(revision))
+    }
+
     pub fn load(
         &self,
         generation: u64,
@@ -330,26 +366,28 @@ impl Connection {
                 })
                 .unwrap_or_default()
         };
-        let metadata = metadata(track, &uri, &mime, &cover);
+        let duration_ms = if is_local {
+            crate::local::read_metadata(std::path::Path::new(&raw))
+                .map_or(0, |meta| (meta.duration_secs * 1000.0).round() as u64)
+        } else {
+            0
+        };
+        let metadata = metadata(track, &uri, &mime, &cover, duration_ms);
         self.stop_before_load(generation)?;
         self.qualify(generation)?;
-        protocol::transport(
-            &self.client,
-            &self.device,
+        self.transport_when_ready(
+            generation,
             "SetAVTransportURI",
             &[
                 ("CurrentURI", uri.clone()),
                 ("CurrentURIMetaData", metadata),
             ],
+            None,
         )?;
         self.qualify(generation)?;
-        let mut playing = false;
+        // Some devices only accept Seek after Play.
+        let mut playing = self.play_when_ready(generation, self.effect_revision(Action::Play))?;
         if start_ms > 0 && seekable {
-            // Devices accepting Seek only after Play are handled by seeking after start.
-            if self.desired_play.load(Ordering::Acquire) {
-                protocol::transport(&self.client, &self.device, "Play", &[("Speed", "1".into())])?;
-                playing = true;
-            }
             self.qualify(generation)?;
             protocol::transport(
                 &self.client,
@@ -360,9 +398,6 @@ impl Connection {
                     ("Target", protocol::format_time(start_ms)),
                 ],
             )?;
-        } else if self.desired_play.load(Ordering::Acquire) {
-            protocol::transport(&self.client, &self.device, "Play", &[("Speed", "1".into())])?;
-            playing = true;
         }
         self.qualify(generation)?;
         if playing && !self.desired_play.load(Ordering::Acquire) {
@@ -378,10 +413,11 @@ impl Connection {
             )?;
             playing = false;
         } else if !playing && self.desired_play.load(Ordering::Acquire) {
-            protocol::transport(&self.client, &self.device, "Play", &[("Speed", "1".into())])?;
-            playing = true;
+            playing = self.play_when_ready(generation, self.effect_revision(Action::Play))?;
         }
+        self.qualify(generation)?;
         Ok(Loaded {
+            duration_ms,
             uri,
             play_url: (!is_local).then_some(raw),
             is_local,
@@ -423,10 +459,7 @@ impl Connection {
             return Err("投屏控制已被新的同类操作替代".into());
         }
         match action {
-            Action::Play => {
-                protocol::transport(&self.client, &self.device, "Play", &[("Speed", "1".into())])
-                    .map(|_| ())
-            }
+            Action::Play => return self.play_when_ready(generation, revision).map(|_| ()),
             Action::Pause => {
                 if !self.device.capabilities.pause {
                     return Err("此设备不支持暂停，可停止投屏".into());
@@ -493,22 +526,42 @@ impl Connection {
         };
         let position_at = Instant::now();
         self.qualify(generation)?;
-        let duration_ms = protocol::parse_time(position.av_field("TrackDuration"));
+        let mut duration_ms = protocol::parse_time(position.av_field("TrackDuration"));
         let relative = position.av_field("RelTime");
-        let position_ms = if relative.is_empty() {
-            let limit = duration_ms.filter(|&ms| ms > 0).unwrap_or(known_duration_ms);
-            protocol::parse_time(position.av_field("AbsTime")).filter(|&ms| limit > 0 && ms <= limit)
+        let raw_position = if relative.is_empty() {
+            protocol::parse_time(position.av_field("AbsTime"))
         } else {
             protocol::parse_time(relative)
         };
         let mut uri = position.av_field("TrackURI").to_owned();
-        if position_ms.is_some_and(|ms| ms > 0) && uri.is_empty() {
-            let media = protocol::transport(&self.client, &self.device, "GetMediaInfo", &[]);
-            self.qualify(generation)?;
-            if let Ok(media) = media {
-                uri = media.av_field("CurrentURI").to_owned();
+        if raw_position.is_some_and(|ms| ms > 0) {
+            // Some renderers only expose a duration via GetMediaInfo. Probe once
+            // per load if we already have the URI.
+            let need_duration = known_duration_ms == 0 && duration_ms.unwrap_or(0) == 0
+                && self.duration_probe_pending.swap(false, Ordering::AcqRel);
+            let limit = duration_ms.filter(|&ms| ms > 0).unwrap_or(known_duration_ms);
+            let need_uri = uri.is_empty()
+                && (!relative.is_empty() || raw_position.is_some_and(|ms| ms <= limit));
+            if need_duration || need_uri {
+                let media = protocol::transport(&self.client, &self.device, "GetMediaInfo", &[]);
+                self.qualify(generation)?;
+                if let Ok(media) = media {
+                    let current = media.av_field("CurrentURI");
+                    if uri.is_empty() {
+                        uri = current.to_owned();
+                    }
+                    if !uri.is_empty() && uri == current && duration_ms.unwrap_or(0) == 0 {
+                        duration_ms = protocol::parse_time(media.av_field("MediaDuration"));
+                    }
+                }
             }
         }
+        let position_ms = if relative.is_empty() {
+            let limit = duration_ms.filter(|&ms| ms > 0).unwrap_or(known_duration_ms);
+            raw_position.filter(|&ms| limit > 0 && ms <= limit)
+        } else {
+            raw_position
+        };
         let transport = protocol::transport(&self.client, &self.device, "GetTransportInfo", &[])?;
         self.qualify(generation)?;
         let phase = transport.av_field("CurrentTransportState").to_ascii_uppercase();
@@ -565,6 +618,7 @@ pub struct Loaded {
     pub fetched_at: Option<u64>,
     pub playing: bool,
     pub position_ms: u64,
+    pub duration_ms: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -585,7 +639,7 @@ pub struct Poll {
     pub revision: u64,
 }
 
-pub fn metadata(track: &Track, uri: &str, mime: &str, cover: &str) -> String {
+fn metadata(track: &Track, uri: &str, mime: &str, cover: &str, duration_ms: u64) -> String {
     let cover = if cover.is_empty() {
         String::new()
     } else {
@@ -594,14 +648,8 @@ pub fn metadata(track: &Track, uri: &str, mime: &str, cover: &str) -> String {
             protocol::escape(cover)
         )
     };
-    let duration = if track.duration.is_finite()
-        && (0.0..=86400.0).contains(&track.duration)
-        && track.duration > 0.0
-    {
-        format!(
-            " duration=\"{}\"",
-            protocol::format_time((track.duration * 1000.0) as u64)
-        )
+    let duration = if duration_ms > 0 {
+        format!(" duration=\"{}.{:03}\"", protocol::format_time(duration_ms), duration_ms % 1000)
     } else {
         String::new()
     };
@@ -759,6 +807,7 @@ pub(crate) fn loopback_test_connection(
         generation: AtomicU64::new(0),
         revision: AtomicU64::new(0),
         play_revision: AtomicU64::new(0),
+        duration_probe_pending: AtomicBool::new(false),
         seek_revision: AtomicU64::new(0),
         volume_revision: AtomicU64::new(0),
         desired_play: AtomicBool::new(false),

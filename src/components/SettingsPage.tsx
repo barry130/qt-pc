@@ -2,12 +2,13 @@ import { PageContainer } from "@/components/layout/PageContainer";
 import { useSourceUpdateStore } from "@/stores/source-update";
 import { useNavigate } from "@tanstack/react-router";
 import { GenericSection } from "@/components/settings/controls";
+import { IslandPreferences } from "@/components/settings/sections/IslandPreferences";
 import { DesktopLyricSection } from "@/components/settings/sections/DesktopLyricSection";
 import { PlaybackSection } from "@/components/settings/sections/PlaybackSection";
 import { PlayerBarSection } from "@/components/settings/sections/PlayerBarSection";
 import { SoundSection } from "@/components/settings/sections/SoundSection";
 import { GeneralSection } from "@/components/settings/sections/GeneralSection";
-import { SourcePackageSection } from "@/components/settings/sections/SourcePackageSection";
+import { PluginCenter } from "@/components/settings/sections/PluginCenter";
 import { AboutSection } from "@/components/settings/sections/AboutSection";
 import { ShortcutSection } from "@/components/settings/sections/ShortcutSection";
 import { DownloadSection } from "@/components/settings/sections/DownloadSection";
@@ -17,9 +18,10 @@ import { AiSection } from "@/components/settings/sections/AiSection";
 import { Input } from "@/components/ui";
 import { useT } from "@/lib/i18n";
 import { isComposingEnter } from "@/lib/keyboard";
+import { supportsIsland } from "@/lib/island-support";
 import { requestFocus } from "@/lib/search-params";
 import { searchSettings, SETTINGS_SECTIONS, type SettingsMatch } from "@/lib/settings-search";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 
 function SettingsTabs(props: { active: string }): React.JSX.Element {
   const navigate = useNavigate();
@@ -31,7 +33,7 @@ function SettingsTabs(props: { active: string }): React.JSX.Element {
     void navigate({ to: "/settings/$section", params: { section }, search: focus ? { focus } : {}, state: focus ? requestFocus : undefined });
   };
   const navigationRef = useRef<HTMLElement>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const navigation = navigationRef.current;
     if (!navigation) return;
     const current = navigation.querySelector<HTMLElement>('[aria-current="page"]');
@@ -98,11 +100,41 @@ function SettingsTabs(props: { active: string }): React.JSX.Element {
 
 export function SettingsPage(props: { section: string; focus?: string; locationKey?: string }): React.JSX.Element {
   const tr = useT();
-  const section = SETTINGS_SECTIONS.find((entry) => entry.section === props.section);
+  const sectionId = props.section === "island" && !supportsIsland() ? "general" : props.section;
+  const section = SETTINGS_SECTIONS.find((entry) => entry.section === sectionId);
   const title = section ? tr(section.title) : tr("settings.title");
   const contentRef = useRef<HTMLDivElement>(null);
   const row = section?.rows?.find(([key]) => key === props.focus);
   const target = row && tr(row[0]);
+  const content = sectionId === "general" ? (
+    <GeneralSection />
+  ) : sectionId === "desktop-lyric" ? (
+    <DesktopLyricSection />
+  ) : sectionId === "island" ? (
+    <IslandPreferences />
+  ) : sectionId === "playback" ? (
+    <PlaybackSection />
+  ) : sectionId === "player-bar" ? (
+    <PlayerBarSection />
+  ) : sectionId === "sound" ? (
+    <SoundSection />
+  ) : sectionId === "download" ? (
+    <DownloadSection />
+  ) : sectionId === "network" ? (
+    <NetworkSection />
+  ) : sectionId === "ai" ? (
+    <AiSection />
+  ) : sectionId === "dislike" ? (
+    <DislikeSection />
+  ) : sectionId === "source-package" ? (
+    <PluginCenter />
+  ) : sectionId === "shortcut" ? (
+    <ShortcutSection />
+  ) : sectionId === "about" ? (
+    <AboutSection />
+  ) : (
+    <GenericSection hint={title} />
+  );
   useLayoutEffect(() => {
     const content = contentRef.current;
     if (!content) return;
@@ -133,41 +165,11 @@ export function SettingsPage(props: { section: string; focus?: string; locationK
   return (
     <PageContainer
       title={tr("settings.titleWithSection", { section: title })}
-      stickyHeader={<SettingsTabs active={props.section} />}
+      stickyHeader={<SettingsTabs active={sectionId} />}
       // 所有主题统一：正文够宽（42rem）时分区导航竖排在左栏，窄时回到顶部横排
       headerLayout="side"
     >
-      <div ref={contentRef}>
-      {props.section === "general" ? (
-        <GeneralSection />
-      ) : props.section === "desktop-lyric" ? (
-        // 桌面歌词独立成一个标签页（配置够多，塞在外观里太挤）
-        <DesktopLyricSection />
-      ) : props.section === "playback" ? (
-        <PlaybackSection />
-      ) : props.section === "player-bar" ? (
-        <PlayerBarSection />
-      ) : props.section === "sound" ? (
-        <SoundSection />
-      ) : props.section === "download" ? (
-        <DownloadSection />
-      ) : props.section === "network" ? (
-        <NetworkSection />
-      ) : props.section === "ai" ? (
-        // 两步一页：AI 引擎 + （仅本地模型精选时展开的）模型配置，详见 AiSection
-        <AiSection />
-      ) : props.section === "dislike" ? (
-        <DislikeSection />
-      ) : props.section === "source-package" ? (
-        <SourcePackageSection />
-      ) : props.section === "shortcut" ? (
-        <ShortcutSection />
-      ) : props.section === "about" ? (
-        <AboutSection />
-      ) : (
-        <GenericSection hint={title} />
-      )}
-      </div>
+      <div ref={contentRef} className="min-w-0">{content}</div>
     </PageContainer>
   );
 }

@@ -43,8 +43,7 @@ export default defineConfig({
   envPrefix: ["VITE_", "TAURI_ENV_"],
   build: {
     target: process.env.TAURI_ENV_PLATFORM == "windows" ? "chrome105" : "es2021",
-    // 三个入口（2026-10-30 资源优化）：主窗 index.html、桌面歌词窗
-    // lyric.html、迷你播放器窗 mini.html。后两者原来复用 index.html，
+    // 桌面歌词、迷你播放器和灵动岛各自只加载小窗 UI。以前小窗复用 index.html，
     // 于是各自的渲染进程都要跑一遍主窗的启动代码；拆开后它们只加载
     // 自己那棵子树（App.tsx 里按 label 的分流保留作兜底）。
     rolldownOptions: {
@@ -52,6 +51,7 @@ export default defineConfig({
         main: path.resolve(import.meta.dirname, "index.html"),
         lyric: path.resolve(import.meta.dirname, "lyric.html"),
         mini: path.resolve(import.meta.dirname, "mini.html"),
+        island: path.resolve(import.meta.dirname, "island.html"),
       },
     },
     minify: !process.env.TAURI_ENV_DEBUG ? "oxc" : false,

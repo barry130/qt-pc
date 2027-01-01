@@ -6,8 +6,8 @@ import { clearSearchResults } from "@/lib/search-results";
  * 「聚合搜索只用哪几个音源」这一设置（DESIGN §8.8 / §6.5）。
  *
  * 语义：
- * - **没配置 / 配置成空数组** → 返回 null，调用方按「全部音源」处理。一个都不选
- *   不应该变成「什么都搜不到」，所以空值统一归一成 null（UI 侧也禁止把最后一个关掉）。
+ * - 没配置或旧版裸空数组 → null（所有平台）。
+ * - 新版明确全关 → []，用与移动端相同的带版本对象存储，避免旧值被误解。
  * - **配置过** → 返回去重后的 id 数组。可能包含当前数据包已不提供的 id（用户卸了包），
  *   这里原样保留：过滤发生在数据包/门面侧，失效 id 自然匹配不到，用户重新装包后
  *   旧选择自动恢复，不必重选。
@@ -36,6 +36,10 @@ export function parseAggregateSources(raw: string | null | undefined): string[] 
   } catch {
     return null;
   }
+  if (parsed && typeof parsed === "object" && "version" in parsed && parsed.version === 1 && "sources" in parsed) {
+    parsed = parsed.sources;
+    if (Array.isArray(parsed) && parsed.length === 0) return [];
+  }
   if (!Array.isArray(parsed)) return null;
   const seen = new Set<string>();
   const out: string[] = [];
@@ -61,18 +65,22 @@ let cached: string[] | null | undefined;
 export async function readAggregateSources(): Promise<string[] | null> {
   if (cached !== undefined) return cached;
   try {
-    cached = parseAggregateSources(await ipc.getSetting(AGGREGATE_SOURCES_KEY));
+    const raw = await ipc.getSetting(AGGREGATE_SOURCES_KEY);
+    // 在等待 IPC 期间，设置页可能已经保存了更新的选择（包括 null）。
+    if (cached === undefined) cached = parseAggregateSources(raw);
   } catch {
     // 读设置失败按「全部音源」处理：宁可多搜几个源，也不要因为一次读失败让搜索变空
-    cached = null;
+    return cached ?? null;
   }
   return cached;
 }
 
 /** 保存设置并同步缓存（设置页每次勾选都调，立即生效） */
-export async function saveAggregateSources(sources: string[]): Promise<void> {
-  const next = parseAggregateSources(JSON.stringify(sources));
-  await ipc.setSetting(AGGREGATE_SOURCES_KEY, next === null ? "" : JSON.stringify(next));
+export async function saveAggregateSources(sources: string[] | null): Promise<void> {
+  const value = sources?.length === 0 ? { version: 1, sources } : sources;
+  const next = parseAggregateSources(JSON.stringify(value));
+  const raw = next === null ? "" : JSON.stringify(next.length === 0 ? value : next);
+  await ipc.setSetting(AGGREGATE_SOURCES_KEY, raw);
   cached = next;
   clearSearchResults();
 }

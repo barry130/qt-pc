@@ -18,6 +18,39 @@ const misses = new Map<string, string>();
 /** 原始线路记忆（含跨源命中的 targetSong）：「歌词跟随换源」要按精确歌曲取词 */
 const rawLines = new Map<string, PlayUrlLine>();
 
+// A preloaded track may be cancelled, replaced, or replayed from the native URL cache.
+// Retain metadata only, with the same entry bound as PlayUrlCache.
+interface PreloadLine {
+  platform: string;
+  id: string;
+  quality: Quality;
+  line: PlayUrlLine | null;
+  note?: string;
+}
+const preloadLines = new Map<number, PreloadLine>();
+
+export function stagePreloadLine(requestId: number, receipt: PreloadLine): void {
+  preloadLines.set(requestId, receipt);
+  if (preloadLines.size > 512) {
+    const oldest = preloadLines.keys().next();
+    if (!oldest.done) preloadLines.delete(oldest.value);
+  }
+}
+
+/** Publish only the line selected by the native decoder that actually took over. */
+export function commitPreloadLine(requestId: number, track: Track, quality: Quality): void {
+  const receipt = preloadLines.get(requestId);
+  if (!receipt?.line || receipt.platform !== track.platform || receipt.id !== track.id) {
+    const key = playUrlLineKey(track, quality);
+    lines.delete(key);
+    rawLines.delete(key);
+    misses.delete(key);
+    return;
+  }
+  rememberPlayUrlLine(track, quality, receipt.line, receipt.note);
+  if (receipt.quality !== quality) rememberPlayUrlLine(track, receipt.quality, receipt.line, receipt.note);
+}
+
 /** 记忆键：与取链缓存同口径（platform:id:quality） */
 export function playUrlLineKey(track: Track, quality: Quality): string {
   return `${track.platform}:${track.id}:${quality}`;
@@ -31,7 +64,7 @@ export function formatPlayUrlLine(line: PlayUrlLine): string {
   const segments: string[] = [];
   if (line.name.length > 0) segments.push(line.name);
   if (line.kind.length > 0) segments.push(line.kind);
-  segments.push(line.id);
+  segments.push(line.lineId && line.lineId !== line.id ? `${line.id} / ${line.lineId}` : line.id);
   return segments.join(" · ");
 }
 
@@ -108,6 +141,7 @@ export function clearPlayUrlLines(): number {
   const count = new Set([...lines.keys(), ...rawLines.keys(), ...misses.keys()]).size;
   lines.clear();
   rawLines.clear();
+  preloadLines.clear();
   misses.clear();
   return count;
 }

@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
+import { useMarqueeOverflow } from "@/hooks/useMarqueeOverflow";
 
 const MARQUEE_SPEED = 60; // px/s：溢出距离越多滚得越久
 const MIN_DURATION_S = 1; // 最短滚动时长
@@ -35,39 +36,10 @@ export function MarqueeLine(props: {
   /** 播放状态：false 时冻结滚动（animation-play-state: paused），恢复播放后续滚 */
   playing?: boolean;
 }): React.JSX.Element {
-  const outerRef = useRef<HTMLDivElement>(null);
-  const textRef = useRef<HTMLSpanElement>(null);
-  const [overflow, setOverflow] = useState(0);
   const reduceMotion = useReduceMotionClass();
-
-  const measure = useCallback((): void => {
-    const outer = outerRef.current;
-    const text = textRef.current;
-    if (!outer || !text) return;
-    // clientWidth 包含两侧 padding，文本只能使用内容区的宽度。
-    // 把 px-4 的留白算进去会少滚 32px，让末字停在右侧裁剪 / 渐隐区。
-    const style = window.getComputedStyle(outer);
-    const contentWidth = Math.max(0, outer.clientWidth
-      - (Number.parseFloat(style.paddingLeft) || 0)
-      - (Number.parseFloat(style.paddingRight) || 0));
-    // max-content 的自然文本宽度不受 transform 动画影响。
-    const nextOverflow = Math.max(0, text.scrollWidth - contentWidth);
-    setOverflow((current) => current === nextOverflow ? current : nextOverflow);
-  }, []);
-
-  // 窗口拖宽时重测（文本 / 字号变化由下面的 useLayoutEffect 覆盖）
-  useEffect(() => {
-    const outer = outerRef.current;
-    if (!outer) return;
-    const ro = new ResizeObserver(measure);
-    ro.observe(outer);
-    return () => ro.disconnect();
-  }, [measure]);
-
-  // 仅在会改变文本自然宽度的输入变化后重测，避免每次渲染都 setState 形成更新环。
-  useLayoutEffect(() => {
-    measure();
-  }, [measure, props.text, props.textStyle]);
+  const { outerRef, textRef, overflow } = useMarqueeOverflow<HTMLDivElement, HTMLSpanElement>(
+    props.text, props.marquee === true && !reduceMotion, props.textStyle,
+  );
 
   // 非当前播放行 / 减弱动效：静止单行截断，不滚动不测量
   if (props.marquee !== true || reduceMotion) {

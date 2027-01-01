@@ -546,7 +546,7 @@ export async function collectDimensionLanes(input: DimensionCollectInput): Promi
       const keywords = keywordQueries
         .map((query) => query.keyword)
         .filter((word) => word.trim() !== "");
-      if (keywords.length > 0) {
+      if (keywords.length > 0 && input.sources?.length !== 0) {
         const result = await safeCall<AggregateSearchResult | null>(
           () =>
             searchManyBatches(keywords, 1, perKeyword, {

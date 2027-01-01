@@ -22,13 +22,15 @@ function supportsInAppUpdate(): boolean {
 export function UpdateDialog(): React.JSX.Element | null {
   const info = useUpdateStore((s) => s.info);
   const dismissed = useUpdateStore((s) => s.dismissed);
+  if (!info || (dismissed && !isForce(info))) return null;
+  return <UpdateContent key={info.versionCode} info={info} />;
+}
+
+function UpdateContent({ info }: { info: AppUpdateInfo }): React.JSX.Element {
   const dismiss = useUpdateStore((s) => s.dismiss);
   const [phase, setPhase] = useState<"idle" | "downloading" | "done">("idle");
   const [percent, setPercent] = useState(0);
   const [error, setError] = useState<string | null>(null);
-
-  // 强制更新不允许关闭
-  const show = info != null && (!dismissed || isForce(info));
 
   useEffect(() => {
     if (phase !== "downloading") return;
@@ -46,19 +48,19 @@ export function UpdateDialog(): React.JSX.Element | null {
     };
   }, [phase]);
 
-  if (!show || info == null) return null;
-
   const close = (): void => {
-    if (!isForce(info)) dismiss();
+    if (phase !== "downloading" && !isForce(info)) {
+      dismiss(phase === "done" ? "installed" : "later");
+    }
   };
 
   // 浏览器下载的落点：优先后端下发的官方下载页 browserUrl，没有才退回 downloadUrl
   // （downloadUrl 由后端按本机 type 1103/1104/1105 分别下发，本身就是本平台的包，
   // 所以退回它不会把 Linux 用户送到 Windows 安装包）。两者都为空时不显示按钮，
   // 避免出现点了没反应的死按钮。
-  const browserTarget =
-    info.browserUrl && info.browserUrl.length > 0 ? info.browserUrl : info.downloadUrl;
+  const browserTarget = info.browserUrl || info.downloadUrl;
   const canBrowserDownload = browserTarget.length > 0;
+  const canInstall = supportsInAppUpdate() && info.downloadUrl.length > 0;
 
   const startDownload = async (): Promise<void> => {
     setPhase("downloading");
@@ -85,7 +87,8 @@ export function UpdateDialog(): React.JSX.Element | null {
 
   const openBrowser = async (): Promise<void> => {
     if (!canBrowserDownload) return;
-    await ipc.runUpdateBrowser(browserTarget).catch(() => {});
+    setError(null);
+    await ipc.runUpdateBrowser(browserTarget).catch((err: unknown) => setError(errMsg(err)));
   };
 
   // 底部按钮区走 Modal 的 footer（固定底边、不随正文滚动）。下载中 / 出错 / 已启动
@@ -94,7 +97,12 @@ export function UpdateDialog(): React.JSX.Element | null {
     phase === "idle" ? (
       <>
         {!isForce(info) && (
-          <button type="button" onClick={close} className={buttonClass({ variant: "outline" })}>
+          <button
+            type="button"
+            onClick={close}
+            title="7 天内暂停普通更新提醒，仍可在设置中检查更新"
+            className={buttonClass({ variant: "outline" })}
+          >
             暂不更新
           </button>
         )}
@@ -107,7 +115,7 @@ export function UpdateDialog(): React.JSX.Element | null {
             浏览器下载
           </button>
         )}
-        {supportsInAppUpdate() && (
+        {canInstall && (
           <button
             type="button"
             onClick={() => void startDownload()}
@@ -177,7 +185,7 @@ export function UpdateDialog(): React.JSX.Element | null {
         </p>
       )}
       {error && <p className="mt-3 text-xs text-destructive">{error}</p>}
-      {phase === "idle" && !canBrowserDownload && !supportsInAppUpdate() && (
+      {phase === "idle" && !canBrowserDownload && (
         <p className="mt-3 text-xs text-muted-foreground">
           后端未提供本平台的下载地址，请到官网下载页手动更新。
         </p>

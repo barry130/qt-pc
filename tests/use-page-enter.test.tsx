@@ -22,6 +22,19 @@ describe("usePageEnter", () => {
     expect(result.current).toContain("qt-page-enter");
   });
 
+  it("设置分区之间快速切换和返回时，整个页面不会重播入场动画", () => {
+    const { result, rerender } = renderHook((path: string) => usePageEnter(path), {
+      initialProps: "/settings/general",
+    });
+    const initial = result.current;
+    for (const tab of ["sound", "download", "playback", "download", "general"]) {
+      rerender("/settings/" + tab);
+      expect(result.current).toBe(initial);
+    }
+    rerender("/appearance");
+    expect(result.current).not.toContain("qt-page-enter");
+  });
+
   it("换路由时先摘入场类再挂回，且 h-full 全程不丢", async () => {
     const { result, rerender } = renderHook(({ key }) => usePageEnter(key), {
       initialProps: { key: "/settings" },

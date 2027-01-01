@@ -56,7 +56,7 @@ vi.mock("@tauri-apps/api/core", () => ({
     }
     if (command === "source_state") {
       await boundary.sourceStateWait;
-      return { activeMetaId: "owned-meta", packs: [{ id: "owned-meta", kind: "meta", versionCode: 1 }] };
+      return { revision: 18, plugins: [{ enabled: true, manifest: { id: "owned-meta", platform: "wyy", versionCode: 1 } }] };
     }
     if (command === "begin_play_intent") {
       if (args.expectedRevision !== undefined) {
@@ -129,7 +129,7 @@ vi.mock("@tauri-apps/api/event", () => ({
     if (event !== "source-engine-request") throw new Error(`Unexpected owned event: ${event}`);
     boundary.requests.push(request);
     if (request.kind === "status") {
-      publish("source-engine-response", { requestId: request.requestId, phase: "ready", pack: null, meta: { id: "owned-meta", code: 1, revision: "18" } });
+      publish("source-engine-response", { requestId: request.requestId, phase: "ready", revision: 18, plugins: [{ id: "owned-meta", platform: "wyy", code: 1 }] });
       return;
     }
     if (request.kind === "resolve") {
@@ -824,7 +824,7 @@ describe("account FM uses the real shared account provider and native receipts",
       const auth = await import("@/lib/source-auth");
       if (change === "logout") await auth.removeSourceAuthAccount("wyy");
       else if (change === "metadata-off") await auth.setSourceAuthToggle("wyy", "meta", false);
-      else { const { SOURCE_PACK_CHANGED_EVENT } = await import("@/services/ipc"); publish(SOURCE_PACK_CHANGED_EVENT, {}); }
+      else { const { SOURCE_PLUGINS_CHANGED_EVENT } = await import("@/services/ipc"); publish(SOURCE_PLUGINS_CHANGED_EVENT, {}); }
       expect(useRadioStore.getState()).toMatchObject({ active: false, queueClaimed: false, loading: false, account: null, queueRevision: null, receivedCount: 0 });
     } finally { release(); await pending; }
     expect(boundary.commands.filter(call => call.command === "queue_append_if_current")).toEqual([]);

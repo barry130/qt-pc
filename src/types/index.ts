@@ -1,18 +1,12 @@
 /**
- * 源 ID。**清单由数据包注册表声明**（`__qtEntries.sourceRegistry()` →
- * stores/sourceRegistry.ts），本端不内置音源列表；`"local"` 是保留值（本地
- * 曲库，不走在线接口，由宿主硬编码实现）。
- *
- * 2026-10 全开放：Rust 侧 `provider::types::SourceId` 已是开放字符串
- * （`#[serde(transparent)]` newtype，只要求非空且不含 `:`——因为库表主键是
- * `platform:id`）。**新增在线音源只需数据包在 registry.ts 加一行**，两端
- * 宿主即刻可搜、可播、可收藏，无需发版；下线某源只需数据包不再声明，
- * UI 随之消失（存量收藏/歌单里的孤儿行由 db/store/tracks.rs 静默跳过）。
+ * 平台标识来自插件宿主的 `sourceRegistry()`。本地曲库使用保留值 `local`。
+ * Rust 的 SourceId 接受非空且不含冒号的字符串，库中曲目主键为 `platform:id`。
+ * 插件版本和实际播放线路都不改变原曲目的平台归属。
  */
 export type SourceId = string;
 
 /**
- * 音质 id。档位清单同样由数据包注册表声明；可播值由 Rust 侧开放接受
+ * 音质 id。档位清单同样由插件注册表声明；可播值由 Rust 侧开放接受
  * （`Quality` 同为新type 字符串，非空即合法），判定口径见 lib/quality.ts
  * 的 isQuality —— 那里只做形状校验，不再持有白名单。
  */
@@ -286,7 +280,7 @@ export interface PlayUrl {
 /**
  * 对齐 Rust `Lyric`（Rust 侧是 commands.rs 里的临时结构，字段同名 camelCase）。
  *
- * 2026-10-06 追加两个**可选**面（与音源包契约 `ContractLyric` 同构）：
+ * 2026-10-06 追加两个**可选**面（与平台插件契约 `ContractLyric` 同构）：
  * - `wordByWord`：逐字歌词（QRC 行内格式 `[行起点ms,行时长ms]词(词起点ms,词时长ms)…`，
  *   词起点相对行首）。有它播放页就逐字染色（卡拉 OK），没有就按整行高亮——纯装饰，
  *   取不到绝不影响普通歌词显示。
@@ -434,6 +428,8 @@ export interface PlaybackState {
   urlFetchedAt: number | null;
   /** 当前实际播放地址（在线曲目才有）。换源兜底后指向目标源，歌词按它换源取词 */
   playUrl: string | null;
+  /** 首次真正接力后才由原生播放快照携带，缓存复用同一个取链请求。 */
+  preloadRequestId?: number;
   error: string | null;
   /** 当前睡眠定时请求的毫秒数；null = 未定时。倒计时使用 sleepTimerEndAtMs。 */
   sleepTimerMs: number | null;
@@ -502,7 +498,7 @@ export interface QueueChanged {
 
 export type { AccountFmSelection, AccountFmOption, AccountFmModeOption, AccountFmOptions } from "@/source-scripts/qt-contract/contract";
 
-/** 数据包注册表声明的音源：展示名/短名/色值，数组顺序即 UI 展示顺序 */
+/** 插件注册表声明的音源：展示名/短名/色值，数组顺序即 UI 展示顺序 */
 export interface RegistrySource {
   id: string;
   name: string;
@@ -511,7 +507,7 @@ export interface RegistrySource {
   /**
    * 能力自述（包侧 platforms/*.ts 声明，宿主不再硬编码源 id）：
    * latest() 的 offset 参数是否有分页语义（决定「最新音乐」是否透传 offset）。
-   * 旧版数据包不下发该字段，读取处按 false 兜底。
+   * 旧版插件不下发该字段，读取处按 false 兜底。
    */
   latestUsesOffset?: boolean;
   /**
@@ -528,6 +524,8 @@ export interface RegistrySource {
    * 错误地隐藏入口比多显示一个空区块伤害大。
    */
   features?: {
+    search?: boolean;
+    hotWords?: boolean;
     charts?: boolean;
     playlists?: boolean;
     artist?: boolean;
@@ -550,7 +548,7 @@ export interface RegistrySource {
    * （qrcode = 官方扫码；cookie = 手动导入 Cookie）。宿主据此显隐
    * 「音源平台管理」页（侧边栏，/source-accounts）里该源的登录入口；未声明（旧包）= 不支持，
    * 整个账号区块只显示已存账号的退出入口。domains 是凭据注入的域名范围，
-   * 纯展示用途（真正的注入表在数据包内）。
+   * 纯展示用途（真正的注入表在插件内）。
    */
   auth?: {
     dailyCheckIn?: boolean;
@@ -567,13 +565,13 @@ export interface RegistrySource {
      */
     officialQualities?: SourceOfficialQuality[];
     /**
-     * 扫码提示文案（v16 契约；数据包 auth 自述下发）：该源二维码用哪个 App
+     * 扫码提示文案（v16 契约；插件 auth 自述下发）：该源二维码用哪个 App
      * 扫——QQ 的 ptlogin 通道只能用手机 QQ「扫一扫」（不是 QQ 音乐 App）。
      * 缺省 = 通用文案。
      */
     qrHint?: string;
     /**
-     * 网页登录（v17 契约；数据包 auth 自述下发）：宿主内嵌 WebView 打开
+     * 网页登录（v17 契约；插件 auth 自述下发）：宿主内嵌 WebView 打开
      * url（官方登录页），用户走官方方式登录，宿主轮询 captureUrls（缺省回退
      * 按 domains 拼 https://{domain}/）读 Cookie（含 httpOnly，走 Rust
      * source_web_login_capture），命中任一 cookieMarkers 就走
@@ -584,7 +582,7 @@ export interface RegistrySource {
   };
 }
 
-/** 官方线路的单个音质档（v11 契约；数据包 officialQualities 下发的条目） */
+/** 官方线路的单个音质档（v11 契约；插件 officialQualities 下发的条目） */
 export interface SourceOfficialQuality {
   id: string;
   name: string;
@@ -597,7 +595,7 @@ export interface SourceOfficialQuality {
  * mode="official" = 播放面登录态生效且包声明了官方清单（qualities 为按会员档
  * 过滤后的官方档，aliases 把存量第三方档名归一到官方 level id）；
  * mode="platform" = 官方清单未生效（未登录/包未声明），宿主继续用注册表的
- * 普通档位子集。判定逻辑在数据包内，宿主只缓存与展示。
+ * 普通档位子集。判定逻辑在插件内，宿主只缓存与展示。
  */
 export interface SourceQualityProfile {
   mode: "official" | "platform";
@@ -605,17 +603,18 @@ export interface SourceQualityProfile {
   aliases: Record<string, string>;
 }
 
-/** 数据包注册表声明的音质档位 */
+/** 插件注册表声明的音质档位 */
 export interface RegistryQuality {
   id: string;
   name: string;
 }
 
-/** 数据包注册表（source-scripts 的 getSourceRegistry 解析产物） */
+/** 插件注册表（source-scripts 的 getSourceRegistry 解析产物） */
 export interface SourceRegistry {
   sources: RegistrySource[];
   qualities: RegistryQuality[];
   sourcePolicyVersion?: number;
+  legacyPending?: string[];
 }
 
 /** 外观偏好（DESIGN §9.2 AppearancePreference，存 SQLite settings 表） */

@@ -51,6 +51,7 @@ const api = vi.hoisted(() => ({
   searchAllBatches: vi.fn(async (..._args: unknown[]) => [] as unknown[]),
   searchMergedPage: vi.fn(async (..._args: unknown[]) => ({ tracks: [] as unknown[], full: false })),
   getAllHotWords: vi.fn(async () => [] as string[]),
+  getHotWords: vi.fn(async () => [] as string[]),
 }));
 vi.mock("@/source-scripts", () => ({
   ...api,

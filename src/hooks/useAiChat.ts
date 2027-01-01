@@ -398,6 +398,7 @@ export function useAiChat(options: UseAiChatOptions): UseAiChatResult {
         readAggregateSources(),
         useSourceRegistryStore.getState().ensure(),
       ]);
+      if (aggSources?.length === 0) return [];
       const batches = await searchAllBatches(effective, page, AI_CANDIDATE_MAX, aggSources ?? undefined);
       const out: AiMusicCandidate[] = [];
       const seen = new Set<string>();

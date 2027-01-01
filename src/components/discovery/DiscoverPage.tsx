@@ -4,6 +4,8 @@ import { BarChart3, ChevronRight, Disc3, PackageOpen, RefreshCw, Sparkles } from
 import type { Chart, Playlist, Track } from "@/types";
 import { cn } from "@/lib/utils";
 import { formatPlayCount } from "@/lib/format";
+import { useT } from "@/lib/i18n";
+import { CoverRowSkeleton, ShelfRetry } from "./Skeletons";
 import { useChartDetails } from "./useChartDetails";
 import { useVisibleRequest } from "@/hooks/useVisibleRequest";
 import { loadChartList } from "@/lib/chart-detail";
@@ -11,11 +13,12 @@ import { toastError } from "@/stores/toast";
 import { useAnySourceSupports, useSourceLabel, useSourceRegistryStore, useSourceSupports } from "@/stores/sourceRegistry";
 import * as sourceApi from "@/source-scripts";
 import { getRecommendations } from "@/source-scripts";
-import { engineSnapshot } from "@/source-engine/client";
+import { engineSnapshot, onEnginePhaseChange } from "@/source-engine/client";
 import { useMusicSourceStore } from "@/stores/musicSource";
 import { usePlayerStore } from "@/stores/player";
 import { CoverCard, SectionTitle } from "./CoverCard";
 import {
+  ChartPlaceholders,
   ChartSpotlightCard,
   SPOTLIGHT_MAX_COLS,
   useSpotlightColumns,
@@ -74,6 +77,7 @@ export function DiscoverPage(): React.JSX.Element {
 
 function OnlineHome({ activeSourceId }: { activeSourceId: string }): React.JSX.Element {
   const navigate = useNavigate();
+  const tr = useT();
   const active = useKeepAliveActive();
   const play = usePlayerStore((s) => s.play);
 
@@ -116,14 +120,8 @@ function OnlineHome({ activeSourceId }: { activeSourceId: string }): React.JSX.E
   const [playlistRetry, setPlaylistRetry] = useState(0);
   const { results, load, prefetch, retry, playChart } = useChartDetails(activeSourceId, metaGeneration);
   const chartRequest = useRef<symbol | null>(null);
-  /**
-   * 榜单精选的网格是否已挂载 —— 它是 useSpotlightColumns 的重测触发条件。
-   *
-   * 空态时渲染的是 EmptyBlock、没有 grid 可测；等榜单到了 grid 才出现，
-   * 这个布尔量翻转，effect 才拿得到 ref。依赖 ref.current 本身不触发重跑。
-   */
-  const spotlightGridMounted = showCharts && charts.length > 0;
-  /** 实测列数（见 useSpotlightColumns）；初始 2 与最小窗口宽度一致 */
+  // 骨架和真实卡片共用一个网格和列数，加载完成时不重建尺寸监听。
+  const spotlightGridMounted = showCharts && (chartState === "loading" || charts.length > 0);
   const { gridRef: spotlightRef, cols: spotlightCols } = useSpotlightColumns(spotlightGridMounted);
   /**
    * 首页「榜单精选」实际展示的条数 = 实测列数 × 排数，再被真实拿到的榜单数封顶。
@@ -134,22 +132,12 @@ function OnlineHome({ activeSourceId }: { activeSourceId: string }): React.JSX.E
   const spotlightCount = Math.min(charts.length, spotlightCols * SPOTLIGHT_ROWS);
   /** 刷新按钮的在飞态（只挡重复点击，不挡卡片渲染） */
   const [refreshing, setRefreshing] = useState(false);
-  // 引擎相位 + 播放包装配状态：数据面由已装数据包提供（不内置）；error（引擎
-  // 异常）或 ready 但未装配播放包时，在线试听不可用 → 给「去安装播放包」引导卡
-  const [enginePhase, setEnginePhase] = useState<string | null>("booting");
-  const [playPackMissing, setPlayPackMissing] = useState(false);
-
-  // 引擎启动与播放包安装都是异步的，快照轮询最简单；只影响一张卡的显隐
+  const [enginePhase, setEnginePhase] = useState(() => engineSnapshot().phase);
+  const pluginsMissing = useSourceRegistryStore(state => state.ready && !state.catalog.length);
   useEffect(() => {
     if (!active) return;
-    const tick = (): void => {
-      const snap = engineSnapshot();
-      setEnginePhase(snap.phase);
-      setPlayPackMissing(snap.phase === "ready" && snap.pack === null);
-    };
-    tick();
-    const timer = window.setInterval(tick, 3000);
-    return () => window.clearInterval(timer);
+    setEnginePhase(engineSnapshot().phase);
+    return onEnginePhaseChange(setEnginePhase);
   }, [active]);
 
   // 新歌速递 + 推荐歌单（跟随音源；功能面声明不支持时跳过请求，区块同步隐藏）
@@ -208,6 +196,7 @@ function OnlineHome({ activeSourceId }: { activeSourceId: string }): React.JSX.E
     const request = Symbol();
     chartRequest.current = request;
     setRefreshing(true);
+    if (!charts.length) setChartState("loading");
     try {
       const list = await loadChartList(activeSourceId, metaGeneration);
       if (request !== chartRequest.current) return;
@@ -253,9 +242,6 @@ function OnlineHome({ activeSourceId }: { activeSourceId: string }): React.JSX.E
         </div>
       )}
 
-      {/* 未装播放包引导（引擎正常、只缺播放包时才显示）：数据功能不受影响，
-          只是在线试听需要播放音源包（应用不内置，需自行安装）；
-          引擎 error 的数据面不可用引导卡在上面单独一张 */}
       {enginePhase === "error" && (
         <section className="mt-4 px-6">
           <div className="flex flex-wrap items-center gap-3 rounded-xl border border-border/55 bg-foreground/[0.02] px-4 py-3 dark:bg-foreground/[0.035] codex:border-border codex:bg-card">
@@ -266,13 +252,12 @@ function OnlineHome({ activeSourceId }: { activeSourceId: string }): React.JSX.E
           </div>
         </section>
       )}
-      {enginePhase !== "error" && playPackMissing && (
+      {enginePhase !== "error" && pluginsMissing && (
         <section className="mt-4 px-6">
           <div className="flex flex-wrap items-center gap-3 rounded-xl border border-border/55 bg-foreground/[0.02] px-4 py-3 dark:bg-foreground/[0.035] codex:border-border codex:bg-card">
             <PackageOpen className="h-4 w-4 shrink-0 text-primary" />
             <div className="min-w-0 flex-1 text-xs leading-relaxed text-muted-foreground">
-              在线试听需要播放音源包（应用未内置）。搜索、歌单、榜单、歌词不受影响；
-              想在线播放，可到「设置 → 音源包」安装。
+              在插件中心启用一个音乐平台，即可查找歌曲、浏览歌单和在线播放。
             </div>
             <button
               type="button"
@@ -296,15 +281,15 @@ function OnlineHome({ activeSourceId }: { activeSourceId: string }): React.JSX.E
       {showCharts && (
       <section style={{ order: order.indexOf("charts") + 1 }} className="mt-6 px-6">
         <SectionTitle
-          title="榜单精选"
+          title={tr("discovery.section.charts")}
           action={
             <div className="flex items-center gap-3">
               <button
                 type="button"
                 onClick={() => void refreshSpotlight()}
-                disabled={refreshing}
-                title="刷新榜单"
-                aria-label="刷新榜单"
+                disabled={refreshing || chartState === "loading"}
+                title={tr("discovery.refreshCharts")}
+                aria-label={tr("discovery.refreshCharts")}
                 className="text-muted-foreground transition-colors hover:text-foreground disabled:opacity-50"
               >
                 <RefreshCw className={cn("h-3.5 w-3.5", refreshing && "animate-spin")} />
@@ -314,23 +299,25 @@ function OnlineHome({ activeSourceId }: { activeSourceId: string }): React.JSX.E
                 onClick={() => void navigate({ to: "/charts" })}
                 className="flex items-center gap-0.5 text-xs text-muted-foreground transition-colors hover:text-foreground"
               >
-                全部榜单
+                {tr("discovery.allCharts")}
                 <ChevronRight className="h-3 w-3" />
               </button>
             </div>
           }
         />
-        {chartState === "loading" ? <p role="status">正在加载榜单…</p> : chartState === "error" ? <button className="text-sm text-primary" disabled={refreshing} onClick={() => void refreshSpotlight()}>榜单加载失败，点击重试</button> : charts.length === 0 ? (
+        {chartState === "error" ? (
+          <ShelfRetry section={tr("discovery.section.charts")} disabled={refreshing} onRetry={() => void refreshSpotlight()} />
+        ) : !spotlightGridMounted ? (
           <EmptyState variant="block" size="sm" className="py-8" icon={BarChart3} title="暂无榜单" />
         ) : (
           <div
             ref={spotlightRef}
-            className="grid gap-4"
-            // 列数由容器实测宽度决定（见 useSpotlightColumns）；1fr 均分 → 每行铺满，
-            // 卡片在 360px 基础上略微拉伸吃掉余数
+            className={cn("grid gap-4", chartState === "loading" && "motion-safe:animate-pulse")}
             style={{ gridTemplateColumns: `repeat(${spotlightCols}, minmax(0, 1fr))` }}
           >
-            {charts.slice(0, spotlightCount).map((c) => (
+            {chartState === "loading" ? (
+              <ChartPlaceholders count={spotlightCols * SPOTLIGHT_ROWS} label={tr("discovery.loading.charts")} />
+            ) : charts.slice(0, spotlightCount).map((c) => (
               <ChartSpotlightCard
                 key={`${c.platform}-${c.id}`}
                 chart={c}
@@ -350,19 +337,23 @@ function OnlineHome({ activeSourceId }: { activeSourceId: string }): React.JSX.E
       {showLatest && (
       <section style={{ order: order.indexOf("latest") + 1 }} className="mt-6 px-6">
         <SectionTitle
-          title="新歌速递"
+          title={tr("discovery.section.latest")}
           action={
             <button
               type="button"
               onClick={() => void navigate({ to: "/daily" })}
               className="flex items-center gap-0.5 text-xs text-muted-foreground transition-colors hover:text-foreground"
             >
-              更多新歌
+              {tr("discovery.moreReleases")}
               <ChevronRight className="h-3 w-3" />
             </button>
           }
         />
-        {latestState === "loading" ? <p role="status">正在加载新歌…</p> : latestState === "error" ? <button className="text-sm text-primary" onClick={() => setLatestRetry((value) => value + 1)}>新歌加载失败，点击重试</button> : songs.length === 0 ? (
+        {latestState === "loading" ? (
+          <CoverRowSkeleton label={tr("discovery.loading.latest")} count={HOME_ROW_COUNT} />
+        ) : latestState === "error" ? (
+          <ShelfRetry section={tr("discovery.section.latest")} onRetry={() => setLatestRetry(value => value + 1)} />
+        ) : songs.length === 0 ? (
           <EmptyState variant="block" size="sm" className="py-8" icon={Sparkles} title="暂无新歌" />
         ) : (
           <HorizontalScroller>
@@ -382,19 +373,23 @@ function OnlineHome({ activeSourceId }: { activeSourceId: string }): React.JSX.E
       {showPlaylists && (
       <section style={{ order: order.indexOf("playlists") + 1 }} className="mt-6 px-6">
         <SectionTitle
-          title="推荐歌单"
+          title={tr("discovery.section.playlists")}
           action={
             <button
               type="button"
               onClick={() => void navigate({ to: "/playlists" })}
               className="flex items-center gap-0.5 text-xs text-muted-foreground transition-colors hover:text-foreground"
             >
-              歌单广场
+              {tr("discovery.playlistHub")}
               <ChevronRight className="h-3 w-3" />
             </button>
           }
         />
-        {playlistState === "loading" ? <p role="status">正在加载歌单…</p> : playlistState === "error" ? <button className="text-sm text-primary" onClick={() => setPlaylistRetry((value) => value + 1)}>歌单加载失败，点击重试</button> : playlists.length === 0 ? (
+        {playlistState === "loading" ? (
+          <CoverRowSkeleton label={tr("discovery.loading.playlists")} count={HOME_ROW_COUNT} />
+        ) : playlistState === "error" ? (
+          <ShelfRetry section={tr("discovery.section.playlists")} onRetry={() => setPlaylistRetry(value => value + 1)} />
+        ) : playlists.length === 0 ? (
           <EmptyState variant="block" size="sm" className="py-8" icon={Disc3} title="暂无推荐歌单" />
         ) : (
           // 与「新歌速递」同款横向滚动行（同宽卡片、同箭头、同滚轮转横滚）。
@@ -406,7 +401,7 @@ function OnlineHome({ activeSourceId }: { activeSourceId: string }): React.JSX.E
                 layout="row"
                 name={p.name}
                 picUrl={p.picUrl}
-                subtitle={p.playCount ? `${formatPlayCount(p.playCount)}次播放` : undefined}
+                subtitle={p.playCount ? `${formatPlayCount(p.playCount)}次播放` : ""}
                 item={p}
                 onPick={openPlaylist}
               />

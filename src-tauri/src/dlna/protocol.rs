@@ -452,12 +452,13 @@ pub fn escape(value: &str) -> String {
 #[error("{message}")]
 pub(super) struct SoapError {
     pub(super) fault_code: Option<u16>,
+    pub(super) busy: bool,
     message: String,
 }
 
 impl From<String> for SoapError {
     fn from(message: String) -> Self {
-        Self { fault_code: None, message }
+        Self { fault_code: None, busy: false, message }
     }
 }
 
@@ -486,6 +487,13 @@ pub(super) fn soap(
         .send()
         .map_err(|error| error.to_string())?;
     let status = response.status();
+    if status == reqwest::StatusCode::SERVICE_UNAVAILABLE {
+        return Err(SoapError {
+            fault_code: None,
+            busy: true,
+            message: format!("接收设备暂时无法执行 {action}（HTTP 503）"),
+        });
+    }
     let tree = xml(&read_xml(response)?)?;
     let fault = tree.child("Envelope")
         .and_then(|envelope| envelope.child("Body"))
@@ -497,9 +505,14 @@ pub(super) fn soap(
             .and_then(|fault| fault.child("detail"))
             .and_then(|detail| detail.child("UPnPError"))
             .and_then(|error| error.value("errorCode").parse().ok());
+        let description = tree.field("errorDescription");
+        let busy = fault_code == Some(701)
+            || (status.as_u16() == 500 && matches!(code, "" | "501")
+                && description.to_ascii_lowercase().contains("busy"));
         return Err(SoapError {
             fault_code,
-            message: format!("设备拒绝 {action}（HTTP {status}）：{code} {}", tree.field("errorDescription")),
+            busy,
+            message: format!("设备拒绝 {action}（HTTP {status}）：{code} {description}"),
         });
     }
     Ok(tree)

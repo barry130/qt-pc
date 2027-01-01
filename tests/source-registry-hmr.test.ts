@@ -21,6 +21,7 @@ type Registry = {
   sources: Array<{ id: string; name: string; short: string; color: string; qualities: string[] }>;
   qualities: Array<{ id: string; name: string }>;
   sourcePolicyVersion: number;
+  legacyPending?: string[];
 };
 
 const source = readFileSync(new URL("../src/stores/sourceRegistry.ts", import.meta.url), "utf8");
@@ -84,8 +85,7 @@ function loadSourceRegistry(hot: Hot): SourceRegistryModule {
       },
     },
     "@/services/ipc": {
-      SOURCE_META_CHANGED_EVENT: "source-meta-changed",
-      SOURCE_PACK_CHANGED_EVENT: "source-pack-changed",
+      SOURCE_PLUGINS_CHANGED_EVENT: "source-plugins-changed",
     },
     "@/lib/source-auth": {
       SOURCE_PLAY_LOGIN_CHANGED_EVENT: "qt-source-play-login-changed",
@@ -160,6 +160,17 @@ afterEach(() => {
 });
 
 describe("sourceRegistry HMR 生命周期", () => {
+  it("keeps the previous platform during partial migration until the user skips it", async () => {
+    h.registry = { ...WYY_REGISTRY, legacyPending: ["qq"] };
+    h.policy = { version: 1, enabled: ["qq", "wyy"], order: ["qq", "wyy"] };
+    const registry = loadSourceRegistry(createHot()).useSourceRegistryStore;
+    await registry.getState().ensure();
+    expect(h.setActiveSource).not.toHaveBeenCalled();
+    h.registry = WYY_REGISTRY;
+    await registry.getState().refresh();
+    expect(h.activeSourceId).toBe("wyy");
+  });
+
   it("销毁旧模块后，策略事件不会再把当前音源改成旧来源或 local", async () => {
     const hot = createHot();
     const oldModule = loadSourceRegistry(hot);
@@ -204,7 +215,7 @@ describe("sourceRegistry HMR 生命周期", () => {
       ...WYY_REGISTRY,
       sources: [{ ...WYY_REGISTRY.sources[0]!, name: "新版网易云音乐" }],
     };
-    h.nativeEvents.dispatchEvent(new Event("source-meta-changed"));
+    h.nativeEvents.dispatchEvent(new Event("source-plugins-changed"));
     await vi.advanceTimersByTimeAsync(2500);
 
     // 正控制：总线确实推送到了仍有效的新模块，非「完全没派发事件」的假通过。

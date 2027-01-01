@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render } from "@testing-library/react";
-import { preferredSource, savePreferredSource } from "@/lib/preferred-source";
+import { preferredSource, readPlaybackPreference, savePreferredLine, savePreferredSource } from "@/lib/preferred-source";
 import { buildCollectChoice, collectKey, resolveCollectChoice } from "@/lib/collect-choice";
 import { CollectChoice } from "@/components/mine/CollectChoice";
 import { applyCollectChoice } from "@/lib/apply-collect-choice";
@@ -24,6 +24,15 @@ beforeEach(() => {
   });
 });
 describe("explicit preferred source", () => {
+  it("keeps the target song's independent line when another song remembers it", async () => {
+    const original = song("qq"), target = song("wyy");
+    const line = { platform: "wyy", lineId: "first" };
+    await savePreferredLine(target, line);
+    await savePreferredSource(original, target);
+    expect(await preferredSource(original)).toEqual(target);
+    expect(await readPlaybackPreference(target)).toEqual(line);
+  });
+
   it("persists A→B→C, restores via original identity, strips transient fields, returns to A without loops", async () => {
     const a = song("qq"), b = song("wyy"), c = song("kw");
     await savePreferredSource(a, { ...b, url: "https://temporary" } as Track);

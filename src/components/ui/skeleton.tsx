@@ -22,7 +22,7 @@ export function Skeleton(props: { className?: string }): React.JSX.Element {
 }
 
 /** 读屏播报：骨架对无障碍不可见，加载这件事得有声音说明 */
-function SkeletonStatus(props: { label: string }): React.JSX.Element {
+export function SkeletonStatus(props: { label: string }): React.JSX.Element {
   return (
     <span role="status" className="sr-only">
       {props.label}

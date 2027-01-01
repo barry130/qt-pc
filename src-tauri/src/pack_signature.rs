@@ -1,24 +1,14 @@
-//! 官方音源包 ed25519 签名校验（2026-10 官方身份防仿冒，与 qt-sources
-//! scripts/sign-pack.mjs、qt-uniappx services/pack-signature.uts 同一约定）。
-//!
-//! 背景与威胁模型：官方包同样走「https 直链 / 本地 js 文件」分发，文件身份不能只靠
-//! 首行自述（否则任何第三方都能写 id=play-official 顶掉官方槽）。构建期发布机私钥对
-//! 「含 __QT_PACK__ 身份头的文件全文」做 ed25519 签名，尾部追加 __QT_SIGN__ 注释块
-//! （JSON：{"alg":"ed25519","sig":"base64 64B"}）。宿主只内置公钥（本模块常量，
-//! 绝不放进包文件），安装/更新官方保留 id（play-official / meta-official）时硬校验：
-//! 验不过（含无签名块）一律拒绝；第三方包不受影响。
-//!
-//! 签名对象 = 剥掉尾部签名块后的全文（UTF-8 bytes）。验签发生在 validate_pack_text
-//! （预览与安装管线共用的静态门槛），对所有渠道生效——直链/本地/manifest/自管更新。
+//! Verify the complete official plugin file including its __QT_PLUGIN__ manifest.
+//! HTTP descriptors never enter the executable loader.
 
 use base64::Engine;
 
 /// 官方发布公钥（ed25519 raw 32B，base64）。
-/// 与 qt-sources sources.config.json packs.signing.publicKey、
-/// qt-uniappx services/pack-signature.uts OFFICIAL_SIGN_PUBKEY_B64 保持一致。
+/// 与 qt-sources sources.config.json signing.publicKey、
+/// qt-uniappx services/plugin-signature.uts OFFICIAL_SIGN_PUBKEY_HEX 保持一致。
 pub const OFFICIAL_SIGN_PUBKEY_B64: &str = "mOti+JoaX2Tn6VaP91E+TaYrth4oGaUqASv9Ot4NDcE=";
 
-/// 签名块起始标记（与 qt-sources scripts/sign-pack.mjs 同值）
+/// 签名块起始标记（与 qt-sources scripts/sign-plugin.mjs 同值）
 const SIGN_BLOCK_MARK: &str = "/*__QT_SIGN__";
 
 /// 拆掉文件尾部的 __QT_SIGN__ 签名块。
@@ -39,13 +29,16 @@ pub fn split_sign_block(text: &str) -> (&str, Option<String>) {
     let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else {
         return (text, None);
     };
+    if v["alg"] != "ed25519" {
+        return (text, None);
+    }
     match v.get("sig").and_then(|s| s.as_str()) {
         Some(sig) => (&text[..pos], Some(sig.to_string())),
         None => (text, None),
     }
 }
 
-/// 校验官方包签名。签名对象 = 剥块后全文的 UTF-8 bytes；失败返回中文原因
+/// 校验官方插件签名。签名对象 = 剥块后全文的 UTF-8 bytes；失败返回中文原因
 /// （直接拼进安装/预览报错，与 uniappx 端文案口径一致）。
 pub fn verify_official_signature(text: &str) -> Result<(), String> {
     let (content, sig_b64) = split_sign_block(text);
@@ -108,10 +101,20 @@ mod tests {
 
     #[test]
     fn split_rejects_non_tail_block() {
-        let text = "/*__QT_SIGN__{\"sig\":\"QUJD\"}*/\ntrailing code";
+        let text = "/*__QT_SIGN__{\"alg\":\"ed25519\",\"sig\":\"QUJD\"}*/\ntrailing code";
         let (content, sig) = split_sign_block(text);
         assert!(sig.is_none());
         assert_eq!(content, text);
+    }
+
+    #[test]
+    fn split_requires_the_declared_plugin_algorithm() {
+        for text in [
+            r#"body/*__QT_SIGN__{"sig":"QUJD"}*/"#,
+            r#"body/*__QT_SIGN__{"alg":"other","sig":"QUJD"}*/"#,
+        ] {
+            assert_eq!(split_sign_block(text), (text, None));
+        }
     }
 
     #[test]
@@ -123,7 +126,7 @@ mod tests {
 
     #[test]
     fn missing_block_reports_reason() {
-        let err = verify_official_signature("/*__QT_PACK__*/plain").unwrap_err();
+        let err = verify_official_signature("/*__QT_PLUGIN__*/plain").unwrap_err();
         assert!(err.contains("缺少官方签名"), "{err}");
     }
 
@@ -146,7 +149,7 @@ mod tests {
     fn verify_rejects_wrong_message() {
         // 签名对 TEST_MSG 有效；换一条消息必须验不过
         let sig = hex_to_bytes(TEST_SIG_HEX);
-        let other = b"/*__QT_PACK__*/tampered body";
+        let other = b"/*__QT_PLUGIN__*/tampered body";
         let err = verify_ed25519(other, &b64(&sig), TEST_PUBKEY_B64).unwrap_err();
         assert!(err.contains("签名不匹配"), "{err}");
     }

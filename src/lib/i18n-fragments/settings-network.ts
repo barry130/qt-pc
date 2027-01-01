@@ -20,7 +20,7 @@ export const messages = defineFragment({
     "settings.network.proxyUrl.description":
       "支持 http / https / socks5，可带账号密码（回车即保存）",
     "settings.network.timeout.title": "单源超时",
-    "settings.network.timeout.description": "单请求默认超时；音源脚本声明优先",
+    "settings.network.timeout.description": "单请求默认超时；插件设置优先",
     "settings.network.timeoutSeconds": "{n} 秒",
     "settings.network.secondsUnit": "秒",
     "settings.network.test.title": "测试连接",
@@ -46,7 +46,7 @@ export const messages = defineFragment({
       "Supports http / https / socks5, with optional credentials (press Enter to save)",
     "settings.network.timeout.title": "Per-source timeout",
     "settings.network.timeout.description":
-      "Default timeout for each request; a source script's own setting wins",
+      "Default request timeout unless the plugin specifies one",
     "settings.network.timeoutSeconds": "{n}s",
     "settings.network.secondsUnit": "s",
     "settings.network.test.title": "Test connection",

@@ -57,6 +57,8 @@ pub struct PlaybackStateSnapshot {
     pub url_fetched_at: Option<u64>,
     /// 当前实际播放地址（在线曲目才有；前端播放条调试面板展示用）
     pub play_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preload_request_id: Option<u64>,
     pub error: Option<String>,
     /// 睡眠定时：Some(请求的毫秒数) = 定时已武装；展示倒计时读取 end_at_ms。
     /// None = 未定时。到期 / 取消 / 「播完当前歌停止」触发后回 None。
@@ -100,6 +102,7 @@ impl Default for PlaybackStateSnapshot {
             is_local: false,
             url_fetched_at: None,
             play_url: None,
+            preload_request_id: None,
             error: None,
             sleep_timer_ms: None,
             sleep_timer_end_at_ms: None,

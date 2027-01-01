@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // 音源平台管理页（合三为一，2026-11-14）：聚合搜索白名单从设置行搬进每张
 // 音源卡片的「参与聚合搜索」开关。本文件沿用原设置行测试的五条行为语义：
-// 点一下立刻落库、不能把最后一个源关掉、全选写空值、按 id 还原勾选。
+// 点一下立刻落库、明确全关仍可恢复、全选写空值、按 id 还原勾选。
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
@@ -21,11 +21,14 @@ const state = vi.hoisted(() => ({
     ensure: () => Promise.resolve(),
   },
   toast: vi.fn(),
+  failSave: false,
+  toastError: vi.fn(),
 }));
 
 vi.mock("@/services/ipc", () => ({
   getSetting: (key: string) => Promise.resolve(state.settings.get(key) ?? null),
   setSetting: (key: string, value: string) => {
+    if (state.failSave) return Promise.reject(new Error("disk full"));
     state.settings.set(key, value);
     return Promise.resolve();
   },
@@ -40,7 +43,7 @@ vi.mock("@/stores/sourceRegistry", () => ({
 
 vi.mock("@/stores/toast", () => ({
   toast: state.toast,
-  toastError: vi.fn(),
+  toastError: state.toastError,
   toastSuccess: vi.fn(),
 }));
 
@@ -102,6 +105,8 @@ function aggregateSwitch(name: string): HTMLButtonElement {
 beforeEach(() => {
   state.settings.clear();
   state.toast.mockClear();
+  state.toastError.mockClear();
+  state.failSave = false;
   resetAggregateSourcesCache();
 });
 
@@ -124,7 +129,7 @@ describe("音源平台管理：参与聚合搜索开关（原设置行合三为�
     expect(JSON.parse(state.settings.get(AGGREGATE_SOURCES_KEY)!)).toEqual(["wyy", "kw"]);
   });
 
-  it("最后一个源不允许关掉，提示且不改设置", async () => {
+  it("可明确关闭最后一个源，单独重新开启一个源", async () => {
     state.settings.set(AGGREGATE_SOURCES_KEY, '["wyy"]');
     await renderPageWithCardsExpanded();
     await waitFor(() => expect(aggregateSwitch("网易云音乐").getAttribute("aria-checked")).toBe("true"));
@@ -132,9 +137,19 @@ describe("音源平台管理：参与聚合搜索开关（原设置行合三为�
     expect(aggregateSwitch("酷我音乐").getAttribute("aria-checked")).toBe("false");
 
     fireEvent.click(aggregateSwitch("网易云音乐"));
-    await waitFor(() => expect(state.toast).toHaveBeenCalled());
-    expect(String(state.toast.mock.calls[0]?.[0])).toContain("聚合搜索至少要留一个音源");
-    // 设置没被写坏
+    await waitFor(() => expect(state.settings.get(AGGREGATE_SOURCES_KEY)).toBe('{"version":1,"sources":[]}'));
+    expect(aggregateSwitch("网易云音乐").getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(aggregateSwitch("QQ 音乐"));
+    await waitFor(() => expect(state.settings.get(AGGREGATE_SOURCES_KEY)).toBe('["qq"]'));
+  });
+
+  it("写入失败后回到最后保存的勾选", async () => {
+    state.settings.set(AGGREGATE_SOURCES_KEY, '["wyy"]');
+    await renderPageWithCardsExpanded();
+    await waitFor(() => expect(aggregateSwitch("QQ 音乐").getAttribute("aria-checked")).toBe("false"));
+    state.failSave = true;
+    fireEvent.click(aggregateSwitch("网易云音乐"));
+    await waitFor(() => expect(state.toastError).toHaveBeenCalled());
     expect(state.settings.get(AGGREGATE_SOURCES_KEY)).toBe('["wyy"]');
     expect(aggregateSwitch("网易云音乐").getAttribute("aria-checked")).toBe("true");
   });

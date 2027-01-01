@@ -1,35 +1,30 @@
-/**
- * 统一音源包状态全局 store（v3；设置页「音源包」区 + 启动更新提示 + 侧栏
- * 红点 + 首页全屏引导消费；useSourceUpdateCheck / SourceUpdatePrompt 写入）。
- * 不做持久化：packs/activeId/activeMetaId 事实来源是 Rust state.json，
- * 每次进设置页/包变化事件时重新拉取。
- */
 import { create } from "zustand";
-import type {
-  PackUpdateOfferVo,
-  SourceStateVo,
-} from "@/source-scripts/source-update";
+import { pluginUpdates, type CatalogEntry, type SourceStateVo } from "@/source-scripts/source-update";
 
 interface SourceUpdateStore {
   local: SourceStateVo | null;
-  /** 待用户确认的更新 offer（非空 = 设置页入口亮红点） */
-  offers: PackUpdateOfferVo[];
-  busy: boolean;
-  setLocal: (v: SourceStateVo | null) => void;
-  setOffers: (v: PackUpdateOfferVo[]) => void;
-  dropOffer: (targetId: string, kind: string) => void;
-  setBusy: (v: boolean) => void;
+  migration: "idle" | "running" | "incomplete";
+  failedPlatforms: string[];
+  offers: CatalogEntry[];
+  entries: CatalogEntry[];
+  errors: string[];
+  setLocal: (value: SourceStateVo) => void;
+  setCatalog: (revision: number, entries: CatalogEntry[], errors: string[]) => void;
 }
 
 export const useSourceUpdateStore = create<SourceUpdateStore>((set) => ({
   local: null,
+  migration: "idle",
+  failedPlatforms: [],
   offers: [],
-  busy: false,
-  setLocal: (v) => set({ local: v }),
-  setOffers: (v) => set({ offers: v }),
-  dropOffer: (targetId, kind) =>
-    set((s) => ({
-      offers: s.offers.filter((o) => !(o.targetId === targetId && o.kind === kind)),
-    })),
-  setBusy: (v) => set({ busy: v }),
+  entries: [],
+  errors: [],
+  setLocal: (local) => set((state) => {
+    if (state.local && state.local.revision > local.revision) return state;
+    const entries = state.entries.filter(entry => !entry.repository || local.repositories.includes(entry.repository));
+    const failedPlatforms = state.failedPlatforms.filter(id => local.legacyPending?.includes(id));
+    return { local, entries, failedPlatforms, offers: pluginUpdates(local, entries) };
+  }),
+  setCatalog: (revision, entries, errors) => set((state) =>
+    state.local?.revision === revision ? { entries, errors, offers: pluginUpdates(state.local, entries) } : state),
 }));

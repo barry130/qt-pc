@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
+import { FileMusic, FolderDown } from "lucide-react";
+import { SettingsGroup } from "../SettingsSurface";
 import { useT } from "@/lib/i18n";
 import { errMsg } from "@/lib/utils";
 import * as ipc from "@/services/ipc";
@@ -152,100 +154,104 @@ export function DownloadSection(): React.JSX.Element {
   };
 
   return (
-    <div className="max-w-4xl divide-y divide-border">
-      <SettingRow
-        title={tr("settings.download.dir.title")}
-        description={tr("settings.download.dir.description")}
-      >
-        <div className="flex flex-wrap items-center justify-end gap-2">
-          <span
-            className="max-w-52 truncate rounded border border-input bg-background px-2 py-1.5 text-xs text-muted-foreground"
-            title={dir}
-          >
-            {dir || "…"}
-          </span>
-          <Button
-            variant="outline"
-            onClick={() => void choose()}
-            disabled={busy}
-          >
-            {tr("common.changeLocation")}
-          </Button>
-          <Button
-            variant="ghost"
-            onClick={() => void reset()}
-            disabled={busy}
-          >
-            {tr("common.restoreDefault")}
-          </Button>
-        </div>
-      </SettingRow>
-      {/* 默认下载音质已改为按平台独立设置（音源平台管理页），此处不再有全局入口 */}
-      <SettingRow
-        title={tr("settings.download.nameFormat.title")}
-        description={tr("settings.download.nameFormat.description")}
-      >
-        <Select
-          value={nameFormat}
-          disabled={busy}
-          aria-label={tr("settings.download.nameFormat.title")}
-          onChange={(e) => void chooseNameFormat(e.target.value as "artist" | "song")}
-          wrapperClassName="w-40 max-w-full"
+    <div className="max-w-4xl space-y-4">
+      <SettingsGroup title={tr("settings.group.files")} icon={FolderDown}>
+        <SettingRow
+          title={tr("settings.download.dir.title")}
+          description={tr("settings.download.dir.description")}
         >
-          <option value="artist">{tr("settings.download.nameFormat.artistFirst")}</option>
-          <option value="song">{tr("settings.download.nameFormat.songFirst")}</option>
-        </Select>
-      </SettingRow>
-      <SettingRow
-        title={tr("settings.download.saveCover.title")}
-        description={
-          storage === "embed"
-            ? tr("settings.download.saveCover.descriptionEmbed")
-            : tr("settings.download.saveCover.descriptionSidecar")
-        }
-      >
-        <Switch checked={saveCover} onToggle={() => void chooseSaveCover(!saveCover)} />
-      </SettingRow>
-      <SettingRow
-        title={tr("settings.download.saveLyric.title")}
-        description={
-          storage === "embed"
-            ? tr("settings.download.saveLyric.descriptionEmbed")
-            : tr("settings.download.saveLyric.descriptionSidecar")
-        }
-      >
-        <Switch checked={saveLyric} onToggle={() => void chooseSaveLyric(!saveLyric)} />
-      </SettingRow>
-      <SettingRow
-        title={tr("settings.download.storage.title")}
-        description={tr("settings.download.storage.description")}
-      >
-        <Select
-          value={storage}
-          disabled={busy}
-          aria-label={tr("settings.download.storage.title")}
-          onChange={(e) => void chooseStorage(e.target.value as ipc.DownloadStorageMode)}
-          wrapperClassName="w-40 max-w-full"
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <span
+              className="min-w-0 max-w-[min(100%,13rem)] truncate rounded border border-input bg-background px-2 py-1.5 text-xs text-muted-foreground"
+              title={dir}
+            >
+              {dir || "…"}
+            </span>
+            <Button
+              variant="outline"
+              onClick={() => void choose()}
+              disabled={busy}
+            >
+              {tr("common.changeLocation")}
+            </Button>
+            <Button
+              variant="ghost"
+              onClick={() => void reset()}
+              disabled={busy}
+            >
+              {tr("common.restoreDefault")}
+            </Button>
+          </div>
+        </SettingRow>
+        {/* 默认下载音质已改为按平台独立设置（音源平台管理页），此处不再有全局入口 */}
+        <SettingRow
+          title={tr("settings.download.nameFormat.title")}
+          description={tr("settings.download.nameFormat.description")}
         >
-          <option value="embed">{tr("settings.download.storage.embed")}</option>
-          <option value="sidecar">{tr("settings.download.storage.sidecar")}</option>
-        </Select>
-      </SettingRow>
-      <SettingRow
-        title={tr("settings.download.concurrency.title")}
-        description={tr("settings.download.concurrency.description")}
-      >
-        <Segmented
-          value={concurrency}
-          disabled={busy}
-          label={tr("settings.download.concurrency.title")}
-          options={(CONCURRENCY_CHOICES.includes(concurrency)
-            ? CONCURRENCY_CHOICES
-            : [...CONCURRENCY_CHOICES, concurrency]
-          ).map((count) => ({ value: count, label: String(count), title: tr("settings.download.concurrency.ariaSet", { n: count }) }))}
-          onChange={chooseConcurrency}
-        />
-      </SettingRow>
+          <Select
+            value={nameFormat}
+            disabled={busy}
+            aria-label={tr("settings.download.nameFormat.title")}
+            onChange={(e) => void chooseNameFormat(e.target.value as "artist" | "song")}
+            wrapperClassName="w-40 max-w-full"
+          >
+            <option value="artist">{tr("settings.download.nameFormat.artistFirst")}</option>
+            <option value="song">{tr("settings.download.nameFormat.songFirst")}</option>
+          </Select>
+        </SettingRow>
+        <SettingRow controlClassName="max-w-full"
+          title={tr("settings.download.concurrency.title")}
+          description={tr("settings.download.concurrency.description")}
+        >
+          <Segmented
+            value={concurrency}
+            disabled={busy}
+            label={tr("settings.download.concurrency.title")}
+            options={(CONCURRENCY_CHOICES.includes(concurrency)
+              ? CONCURRENCY_CHOICES
+              : [...CONCURRENCY_CHOICES, concurrency]
+            ).map((count) => ({ value: count, label: String(count), title: tr("settings.download.concurrency.ariaSet", { n: count }) }))}
+            onChange={chooseConcurrency}
+          />
+        </SettingRow>
+      </SettingsGroup>
+      <SettingsGroup title={tr("settings.group.metadata")} icon={FileMusic}>
+        <SettingRow
+          title={tr("settings.download.saveCover.title")}
+          description={
+            storage === "embed"
+              ? tr("settings.download.saveCover.descriptionEmbed")
+              : tr("settings.download.saveCover.descriptionSidecar")
+          }
+        >
+          <Switch label={tr("settings.download.saveCover.title")} checked={saveCover} onToggle={() => void chooseSaveCover(!saveCover)} />
+        </SettingRow>
+        <SettingRow
+          title={tr("settings.download.saveLyric.title")}
+          description={
+            storage === "embed"
+              ? tr("settings.download.saveLyric.descriptionEmbed")
+              : tr("settings.download.saveLyric.descriptionSidecar")
+          }
+        >
+          <Switch label={tr("settings.download.saveLyric.title")} checked={saveLyric} onToggle={() => void chooseSaveLyric(!saveLyric)} />
+        </SettingRow>
+        <SettingRow
+          title={tr("settings.download.storage.title")}
+          description={tr("settings.download.storage.description")}
+        >
+          <Select
+            value={storage}
+            disabled={busy}
+            aria-label={tr("settings.download.storage.title")}
+            onChange={(e) => void chooseStorage(e.target.value as ipc.DownloadStorageMode)}
+            wrapperClassName="w-40 max-w-full"
+          >
+            <option value="embed">{tr("settings.download.storage.embed")}</option>
+            <option value="sidecar">{tr("settings.download.storage.sidecar")}</option>
+          </Select>
+        </SettingRow>
+      </SettingsGroup>
       {error && <p className="py-2 text-xs text-destructive">{error}</p>}
     </div>
   );

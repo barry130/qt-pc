@@ -514,6 +514,7 @@ impl AstralRequester {
                 return Err("Astral request is not an owned endpoint".to_owned());
             }
         }
+        let plugin_catalog = request.url.ends_with("/app/source/plugins");
         let mut req = self
             .client
             .request(request.method, &request.url)
@@ -527,15 +528,32 @@ impl AstralRequester {
         if let Some(body) = request.json_body {
             req = req.json(&body);
         }
-        let response = req
-            .send()
-            .await
-            .map_err(|_| "Astral 请求失败，请检查网络连接".to_owned())?;
+        let response = req.send().await.map_err(|err| {
+            if !plugin_catalog {
+                "Astral 请求失败，请检查网络连接"
+            } else if err.is_timeout() {
+                "官方插件目录请求超时，请稍后刷新或从文件安装"
+            } else {
+                "无法连接官方插件目录，请检查服务地址或网络连接"
+            }
+            .to_owned()
+        })?;
         let status = response.status().as_u16();
-        let body = response
-            .text()
-            .await
-            .map_err(|_| "Astral 响应读取失败".to_owned())?;
+        let body = if plugin_catalog {
+            match status {
+                200..=299 | 401 => {}
+                404 | 405 | 410 => return Err("当前服务器未提供新版插件目录，请更新服务端或从文件安装".into()),
+                403 => return Err("当前账号无权访问插件目录".into()),
+                _ => return Err(format!("官方插件目录暂不可用（HTTP {status}）")),
+            }
+            let bytes = crate::commands::read_source_body(response, 4 * 1024 * 1024).await?;
+            String::from_utf8(bytes).map_err(|_| "插件目录响应编码无效".to_owned())?
+        } else {
+            response
+                .text()
+                .await
+                .map_err(|_| "Astral 响应读取失败".to_owned())?
+        };
         Ok(AstralHttpResponse { status, body })
     }
 }
@@ -559,7 +577,20 @@ impl AstralHttpTransport for ReqwestAstralTransport {
     ) -> std::pin::Pin<
         Box<dyn std::future::Future<Output = Result<AstralHttpResponse, String>> + Send + '_>,
     > {
-        Box::pin(async move { AstralRequester::new(shared_http()).send(request).await })
+        Box::pin(async move {
+            // Session and catalog requests must not be forwarded to another origin.
+            static API: std::sync::OnceLock<std::sync::RwLock<(u64, reqwest::Client)>> =
+                std::sync::OnceLock::new();
+            let client = crate::net_config::shared_async_client(&API, || {
+                crate::net_config::configure(reqwest::Client::builder())
+                    .redirect(reqwest::redirect::Policy::none())
+                    .timeout(std::time::Duration::from_secs(15))
+                    .pool_max_idle_per_host(0)
+                    .build()
+                    .expect("Astral API client")
+            });
+            AstralRequester::new(client).send(request).await
+        })
     }
 
     fn upload(
@@ -1190,12 +1221,12 @@ impl AstralClient {
         shared_http()
     }
 
-    /// 当前生效的后端基地址（音源包 manifest 直拼 URL 用）
+    /// 当前生效的后端基地址（平台插件目录 直拼 URL 用）
     pub fn base_url(&self) -> &str {
         &self.base_url
     }
 
-    /// 当前登录态下的 satoken（未登录 / 已登出为 None）。音源包 manifest 等
+    /// 当前登录态下的 satoken（未登录 / 已登出为 None）。平台插件目录 等
     /// 走 builtin_client 的自拼请求也需要随登录态附带 satoken。
     pub fn token(&self) -> Option<String> {
         self.session.read().expect("session lock").token.clone()
@@ -1411,7 +1442,63 @@ impl AstralClient {
             .await
     }
 
-    /// 免认证 POST（音源包装载结果上报等公开端点）
+    pub async fn plugin_routes(
+        &self,
+        epoch: u64,
+        uid: &str,
+        body: Option<Value>,
+    ) -> Result<Value, String> {
+        {
+            let session = self.session.read().map_err(|_| ERR_SESSION_CHANGED.to_owned())?;
+            if session.token.is_none() || session.verified_uid.as_deref() != Some(uid) {
+                return Err(ERR_SESSION_CHANGED.to_owned());
+            }
+        }
+        self.request_for_epoch(
+            epoch,
+            AstralCall {
+                method: if body.is_some() { reqwest::Method::POST } else { reqwest::Method::GET },
+                path: "app/user/plugin-routes",
+                query: &[],
+                json_body: body,
+                extra_headers: &[],
+                auth: true,
+            },
+        )
+        .await
+    }
+
+    /// The public plugin catalog can include additional channels for signed-in users.
+    pub async fn plugin_catalog(&self) -> Result<Value, String> {
+        self.get(
+            "app/source/plugins",
+            &[
+                ("grantVersion", "1"),
+                ("platform", &crate::app_config::PLATFORM_CODE.to_string()),
+                ("hostApiVersion", &crate::app_config::HOST_API_VERSION.to_string()),
+                ("appVersionCode", &version_code().to_string()),
+            ],
+            self.has_token(),
+        )
+        .await
+    }
+
+    /// Only a native, short-lived public key crosses the plugin authorization boundary.
+    pub(crate) async fn plugin_grant(
+        &self, id: &str, code: u64, hash: &str, public_key: &str,
+    ) -> Result<Value, String> {
+        if !self.base_url().starts_with("https://") || !crate::runtime_config::backend_configured() {
+            return Err("官方插件授权需要已配置的 HTTPS 服务".into());
+        }
+        let request = json!({
+            "pluginId": id, "sourceVersionCode": code, "sha256": hash, "publicKey": public_key,
+            "platform": crate::app_config::PLATFORM_CODE, "appVersionCode": version_code(),
+            "hostApiVersion": crate::app_config::HOST_API_VERSION,
+        });
+        self.post_json("app/source/authorize", request, &[], self.has_token()).await
+    }
+
+    /// 免认证 POST（平台插件加载结果上报等公开端点）
     pub async fn post_json_public(&self, path: &str, body: Value) -> Result<Value, String> {
         self.request(reqwest::Method::POST, path, &[], Some(body), &[], false)
             .await
@@ -4180,7 +4267,7 @@ mod tests {
     #[test]
     fn sanitize_err_strips_urls_keeps_reason() {
         // reqwest 网络错误的典型形态（带请求地址）
-        let e = "error sending request for url (https://api.example.com/api/v1/app/source/manifest?platform=1103)";
+        let e = "error sending request for url (https://api.example.com/api/v1/app/source/plugins?platform=1103&hostApiVersion=2)";
         assert_eq!(sanitize_err(e), "error sending request for url (…)");
         let e2 = "Astral 请求失败: https://cdn.example.com/p/xyz/1 超时";
         assert_eq!(sanitize_err(e2), "Astral 请求失败: … 超时");

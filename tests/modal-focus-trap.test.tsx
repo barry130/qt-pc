@@ -17,6 +17,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import * as React from "react";
 
 import { Modal } from "@/components/ui/modal";
+import { Select } from "@/components/ui/form";
 
 afterEach(() => {
   cleanup();
@@ -25,6 +26,7 @@ afterEach(() => {
 function Harness(props: {
   onClose: () => void;
   withAutoFocus?: boolean;
+  withSelect?: boolean;
 }): React.JSX.Element {
   const [open, setOpen] = React.useState(false);
   return (
@@ -47,6 +49,10 @@ function Harness(props: {
         }
       >
         {props.withAutoFocus ? <input aria-label="名称" autoFocus /> : <p>内容</p>}
+        {props.withSelect && <Select aria-label="用途" defaultValue="play">
+          <option value="play">播放</option>
+          <option value="download">下载</option>
+        </Select>}
       </Modal>
     </div>
   );
@@ -131,6 +137,25 @@ describe("useFocusTrap / Modal 焦点管理", () => {
 
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(document.activeElement).toBe(opener);
+  });
+
+  it("Esc 先关闭下拉选项，再关闭弹层", () => {
+    const onClose = vi.fn();
+    render(<Harness onClose={onClose} withSelect />);
+    openModal();
+    const select = screen.getByRole("combobox", { name: "用途" });
+    select.focus();
+    fireEvent.keyDown(select, { key: "ArrowDown" });
+    expect(screen.getByRole("listbox", { name: "用途" })).toBeTruthy();
+
+    fireEvent.keyDown(select, { key: "Escape" });
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(document.activeElement).toBe(select);
+    expect(onClose).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(select, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("焦点不在弹层里时 Esc 仍然能关闭", () => {

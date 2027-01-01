@@ -42,6 +42,7 @@ const api = vi.hoisted(() => ({
   // 并回 `full`（合并前是否有任一源满页）—— 宿主拿不到各源原始条数，只能信它。
   searchMergedPage: vi.fn(async (..._args: unknown[]) => ({ tracks: [] as unknown[], full: false })),
   getAllHotWords: vi.fn(async () => [] as string[]),
+  getHotWords: vi.fn(async () => [] as string[]),
 }));
 vi.mock("@/source-scripts", () => ({
   ...api,
@@ -61,9 +62,9 @@ vi.mock("@/lib/search-history", () => ({
 }));
 
 // 聚合搜索音源设置（音源平台管理页卡内开关；2026-11-14 合三为一后从设置页迁入）：
-// 本文件只关心取全量，按默认「全部音源」处理
+const preferences = vi.hoisted(() => ({ sources: null as string[] | null }));
 vi.mock("@/lib/aggregate-sources", () => ({
-  readAggregateSources: vi.fn(async () => null),
+  readAggregateSources: vi.fn(async () => preferences.sources),
 }));
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => ({})) }));
@@ -96,7 +97,7 @@ function track(id: string, platform = "qq"): Track {
  * 行内的平台标显示的是 `short`（简称），所以这里让 short 带着「源」前缀、
  * name 用另一份文案 —— 断言命中 `源qq` 就说明确实读的是简称。
  */
-function seedRegistry(entries: { id: string; searchPageMax: number }[]): void {
+function seedRegistry(entries: { id: string; searchPageMax: number; search?: boolean }[]): void {
   useSourceRegistryStore.setState({
     sources: entries.map((e) => ({
       id: e.id,
@@ -104,6 +105,7 @@ function seedRegistry(entries: { id: string; searchPageMax: number }[]): void {
       short: `源${e.id}`,
       color: "#000000",
       searchPageMax: e.searchPageMax,
+      features: { search: e.search ?? true },
     })),
     qualities: [],
     ready: true,
@@ -119,6 +121,7 @@ function expectNoScrollFooter(container: HTMLElement): void {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  preferences.sources = null;
   router.search = { q: "" };
   router.navigate.mockClear();
   useMusicSourceStore.setState({ activeSourceId: "qq", aggregateMode: false });
@@ -140,6 +143,81 @@ describe("搜索页一次拉全量", () => {
     expect(api.searchMusic).not.toHaveBeenCalled();
     expect(api.searchMergedPage).not.toHaveBeenCalled();
     expect(api.getAllHotWords).not.toHaveBeenCalled();
+  });
+
+  it("只找到其他版本时可主动补搜，已排除的平台不影响每页条数", async () => {
+    router.search = { q: "《稻香》" };
+    preferences.sources = ["qq", "wyy"];
+    seedRegistry([
+      { id: "qq", searchPageMax: 50 },
+      { id: "wyy", searchPageMax: 30 },
+      { id: "bili", searchPageMax: 2 },
+    ]);
+    api.searchMusic.mockResolvedValueOnce([{ ...track("live"), title: "稻香", version: "Live" }]);
+    api.searchMergedPage.mockResolvedValueOnce({ tracks: [{ ...track("studio", "wyy"), title: "稻香" }], full: false });
+    const page = render(<SearchPage />);
+    const retry = await page.findByText("开启聚合搜索再试");
+    expect(api.searchMusic).toHaveBeenCalledWith("稻香", "qq", 1, 50);
+    expect(api.searchMergedPage).not.toHaveBeenCalled();
+    fireEvent.click(retry);
+    await waitFor(() => expect(page.container.textContent).toContain("源wyy"));
+    expect(api.searchMergedPage).toHaveBeenCalledTimes(1);
+    expect(api.searchMergedPage).toHaveBeenCalledWith("稻香", 1, 30, {
+      sources: ["qq", "wyy"], preferSource: "qq",
+    });
+    expect(page.queryByText("开启聚合搜索再试")).toBeNull();
+  });
+
+  it("全关时不触发聚合和热搜，仍可切回当前音源", async () => {
+    router.search = { q: "稻香" };
+    preferences.sources = [];
+    useMusicSourceStore.setState({ aggregateMode: true });
+    const page = render(<SearchPage />);
+    fireEvent.click(await page.findByText("只搜当前音源"));
+    await waitFor(() => expect(api.searchMusic).toHaveBeenCalledWith("稻香", "qq", 1, 2));
+    expect(api.searchMergedPage).not.toHaveBeenCalled();
+    expect(api.getAllHotWords).not.toHaveBeenCalled();
+  });
+
+  it("禁用搜索的平台不参与补搜提示", async () => {
+    router.search = { q: "晴天" };
+    seedRegistry([{ id: "qq", searchPageMax: 30 }, { id: "offline", searchPageMax: 1, search: false }]);
+    const page = render(<SearchPage />);
+    await page.findByText("没有找到相关内容");
+    expect(page.queryByText("开启聚合搜索再试")).toBeNull();
+  });
+
+  it("当前平台关闭歌曲搜索时可主动聚合，恢复能力后能再查单源", async () => {
+    router.search = { q: "清晨的风" };
+    const current = { id: "qq", searchPageMax: 30 };
+    const other = { id: "wyy", searchPageMax: 20 };
+    seedRegistry([{ ...current, search: false }, other]);
+    const page = render(<SearchPage />);
+    await page.findByText(/当前音源未启用歌曲搜索/);
+    expect(api.searchMusic).not.toHaveBeenCalled();
+    fireEvent.click(await page.findByText("开启聚合搜索再试"));
+    await waitFor(() => expect(api.searchMergedPage).toHaveBeenCalledTimes(1));
+    fireEvent.click(page.getByText("聚合搜索"));
+    await page.findByText(/当前音源未启用歌曲搜索/);
+    expect(api.searchMusic).not.toHaveBeenCalled();
+    act(() => seedRegistry([current, other]));
+    await waitFor(() => expect(api.searchMusic).toHaveBeenCalledWith("清晨的风", "qq", 1, 30));
+  });
+
+  it("只有一个候选音源时不提示补搜，编辑中的新词不会沿用旧提示", async () => {
+    router.search = { q: "我祝你" };
+    preferences.sources = ["qq"];
+    seedRegistry([{ id: "qq", searchPageMax: 30 }, { id: "wyy", searchPageMax: 50 }]);
+    api.searchMusic.mockResolvedValueOnce([]).mockResolvedValueOnce([]);
+    const first = render(<SearchPage />);
+    await first.findByText("没有找到相关内容");
+    expect(first.queryByText("开启聚合搜索再试")).toBeNull();
+    first.unmount();
+    preferences.sources = null;
+    const second = render(<SearchPage />);
+    await second.findByText("开启聚合搜索再试");
+    fireEvent.change(second.getByDisplayValue("我祝你"), { target: { value: "其他" } });
+    expect(second.queryByText("开启聚合搜索再试")).toBeNull();
   });
 
   it("首页失败时只显示重试，不同时提示加载中或没有结果", async () => {

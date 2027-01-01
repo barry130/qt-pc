@@ -174,10 +174,10 @@ describe("independent recommendation source controls", () => {
     expect(within(fm).getByRole("radio", { name: "平台账号" }).getAttribute("aria-checked")).toBe("true");
     const select = screen.getByRole("combobox", { name: "私人 FM 平台" }) as HTMLSelectElement;
     expect(select.value).toBe(sourceId);
-    expect(within(select).getByRole("option", { name: /当前音源包不支持/ }).hasAttribute("disabled")).toBe(true);
+    expect(within(select).getByRole("option", { name: /当前音源插件不支持/ }).hasAttribute("disabled")).toBe(true);
     expect(screen.getByRole("alert").textContent).toContain("不支持");
     expect(useRecommendationSourceStore.getState().fm).toEqual({ origin: "account", sourceId });
-    fireEvent.click(screen.getByRole("button", { name: "音源包设置" }));
+    fireEvent.click(screen.getByRole("button", { name: "插件中心" }));
     await vi.waitFor(() => expect(router.state.location.pathname).toBe("/settings/source-package"));
   });
   it("offers only declared account capabilities: NetEase daily/FM and Kugou daily, not QQ or Kugou FM", async () => {

@@ -25,6 +25,10 @@ pub mod external_open;
 pub mod file_assoc;
 pub mod file_logger;
 pub mod ipc_guard;
+#[cfg(target_os = "windows")]
+mod island_monitor;
+#[cfg(target_os = "windows")]
+mod island_window;
 /// 库体检（B11）：丢文件 / 零播放 / 超长未分轨三张清单，只读查询 + 忽略清单
 pub mod library_health;
 /// 重复文件检测与只读整理预览
@@ -46,7 +50,6 @@ mod mp4_tag_layout;
 /// 全局网络配置：代理与单源超时（第二波）
 pub mod net_config;
 pub mod net_guard;
-pub mod pack_safety;
 pub mod pack_signature;
 pub mod playlist_cloud;
 pub mod playlist_cover;
@@ -94,10 +97,8 @@ use tauri_plugin_single_instance as single_instance;
 /// 智能歌单（A5，对照分析文档 §4.5）：规则存库、曲目现算。
 pub mod smart_playlist;
 pub mod smtc;
-pub mod source_bundle;
 pub mod source_engine_policy;
 pub mod source_install;
-pub mod source_pack_header;
 pub mod source_policy;
 pub mod source_window;
 pub mod style_analysis;
@@ -170,19 +171,22 @@ pub(crate) async fn resolve_play_url_script(
     cache: &PlayUrlCache,
     track: &Track,
     quality: Quality,
+    purpose: crate::provider::url_cache::PlayPurpose,
 ) -> CmdResult<ResolvedPlayUrl> {
-    let key = PlayUrlCache::cache_key(track.platform.as_str(), &track.id, quality_str(&quality));
+    let key = purpose.key(track.platform.as_str(), &track.id, quality_str(&quality));
     if let Some(hit) = cache.get(&key) {
         return Ok(hit);
     }
     let generation = cache.generation();
-    let reply = match crate::playurl_bridge::ask_frontend(app, track, quality).await {
+    let reply = match crate::playurl_bridge::ask_frontend(app, track, quality, purpose, generation).await {
         crate::playurl_bridge::AskOutcome::Url {
+            request_id,
             url,
             referer,
             size,
             actual_quality,
         } => crate::provider::url_cache::ResolvedPlayUrl {
+            preload_request_id: matches!(purpose, crate::provider::url_cache::PlayPurpose::Preload).then_some(request_id),
             url,
             referer,
             size,
@@ -273,6 +277,11 @@ pub fn run() {
                     // 不退出应用：用户按关闭想的是「退出迷你模式」。
                     api.prevent_close();
                     let _ = crate::mini_window::hide(window.app_handle());
+                }
+                #[cfg(target_os = "windows")]
+                if window.label() == ipc_guard::ISLAND_WINDOW_LABEL {
+                    api.prevent_close();
+                    island_window::request_change(window.app_handle(), Some(false));
                 }
             }
         })
@@ -516,6 +525,11 @@ pub fn run() {
                 });
             }
 
+            #[cfg(target_os = "windows")]
+            if let Err(e) = island_window::restore(&handle) {
+                log::warn!("[island] 恢复失败：{e}");
+            }
+
             // 托盘注册：失败（Linux GNOME 无托盘扩展、无 StatusNotifier 宿主等）
             // 不能只记日志——「点关闭 = 收进托盘」的关闭语义在没有托盘时等于
             // 用户没有任何退出入口（主窗口藏起来后只能 kill）。因此托盘没建成
@@ -563,27 +577,26 @@ pub fn run() {
             cmd_set_local_first,
             cmd_resolve_local_file,
             cmd_invalidate_play_url,
-            source_bundle::cmd_source_chain_overlay,
             source_install::cmd_source_state,
             source_policy::cmd_source_policy_get,
             source_policy::cmd_source_policy_set,
-            source_install::cmd_source_discover_updates,
-            source_install::cmd_source_apply_update,
-            source_install::cmd_source_install_from_url,
-            source_install::cmd_source_install_from_text,
-            source_install::cmd_source_install_local_file,
-            source_install::cmd_source_stage_from_url,
-            source_install::cmd_source_stage_from_file,
-            source_install::cmd_source_install_staged,
-            source_install::cmd_source_activate_pack,
-            source_install::cmd_source_uninstall_pack,
-            source_install::cmd_source_pack_describe,
-            source_install::cmd_source_pack_verified,
-            source_install::cmd_source_pack_load_failed,
-            source_install::cmd_source_meta_loaded,
-            source_install::cmd_source_meta_load_failed,
-            source_install::cmd_source_report,
-            source_install::cmd_source_engine_log,
+            source_install::cmd_source_plugin_read,
+            source_install::cmd_source_plugin_external,
+            source_install::cmd_source_plugin_identified,
+            source_install::cmd_source_plugin_decrypt,
+            source_install::cmd_source_plugin_discard,
+            source_install::cmd_source_plugin_unlock,
+            source_install::cmd_source_plugin_catalog,
+            source_install::cmd_source_plugin_stage,
+            source_install::cmd_source_plugin_file,
+            source_install::cmd_source_plugin_install,
+            source_install::cmd_source_plugin_migrate,
+            source_install::cmd_source_plugin_change,
+            source_install::cmd_source_plugin_routes,
+            source_install::cmd_source_plugin_sync,
+            source_install::cmd_source_plugin_repositories,
+            source_install::cmd_source_plugin_failed,
+            source_install::cmd_source_plugin_report,
             web_login::source_web_login_open,
             web_login::source_web_login_capture,
             web_login::source_web_login_close,
@@ -949,6 +962,22 @@ pub fn run() {
             cmd_test_net_config,
             // 迷你播放器窗口（第二波 §3.21.7.2）
             cmd_toggle_mini_player,
+            #[cfg(target_os = "windows")]
+            island_window::get_island_options,
+            #[cfg(target_os = "windows")]
+            island_window::set_island_options,
+            #[cfg(target_os = "windows")]
+            island_window::preview_island_options,
+            #[cfg(target_os = "windows")]
+            island_window::get_island_enabled,
+            #[cfg(target_os = "windows")]
+            island_window::set_island_enabled,
+            #[cfg(target_os = "windows")]
+            island_window::set_island_expanded,
+            #[cfg(target_os = "windows")]
+            island_window::island_action,
+            #[cfg(target_os = "windows")]
+            island_window::sample_island_monitor,
             cmd_get_file_association_state,
             cmd_register_file_associations,
             cmd_unregister_file_associations,

@@ -1,11 +1,13 @@
 # 轻听 PC 版（QuietMusic）
 
-Windows / Linux / macOS 桌面端轻量级**本地音乐播放器**。基于 **Tauri 2 + React 19 + Rust**（同一份代码按平台编译打包）：本地音乐库开箱即用，无损音质、桌面歌词、下载与云同步收藏；另提供可选的「音源包」机制，安装后可扩展在线试听。
+Windows / Linux / macOS 桌面端**本地音乐播放器**。基于 Tauri 2、React 19 和 Rust，支持无损播放、桌面歌词、下载与云同步收藏。在线服务按音乐平台安装插件。
 
 ## 功能特性
 
-- **本地音乐库**：扫描目录或直接添加音频文件，读取元数据（MP3 / FLAC / WAV / Ogg Vorbis / Opus / AAC / M4A），支持标题、歌手、专辑、文件名及拼音检索，丢失文件可重新定位；曲库支持按歌曲、歌手、专辑和文件夹浏览——**开箱即用，无需任何音源包**
-- **可扩展在线试听**：通过「设置 → 音源包」从链接安装音源包（支持自动更新和自定义直链），统一搜索、播放、歌词、歌单，跨源自动回退取址，当前源不支持时自动换源匹配同一首歌
+- **本地音乐库**：扫描目录或直接添加音频文件，读取元数据（MP3 / FLAC / WAV / Ogg Vorbis / Opus / AAC / M4A），支持标题、歌手、专辑、文件名及拼音检索，丢失文件可重新定位；曲库支持按歌曲、歌手、专辑和文件夹浏览——**开箱即用，无需任何平台插件**
+- **平台插件**　打开「设置 → 插件中心」，选择音乐平台，核对权限和版本后安装。每个平台独立提供搜索、歌单、歌词和播放线路，可单独更新、固定、回退和卸载。
+- **播放与换源**　在插件的「配置」中调整线路顺序，按音质、播放、下载和预加载分别设置。跨平台换源只使用你允许的线路。播放页可以临时切换或记住单曲选择。
+- **线路与数据设置**　按需开关平台的数据能力，设置歌词和封面来源，或添加匿名 HTTP 线路。轻听账号可手动同步官方线路偏好，自定义请求和账号授权保留在本机。
 - **音质切换**：128K / 320K / 无损（FLAC）/ 无损 24bit（Hi-Res）；登录后展示当前服务可用的音质档位，播放与下载音质相互独立
 - **音效 DSP**：十段均衡器（±12dB 防削波，含预设）、响度归一化、淡入淡出，倍速播放（默认倍速全局记忆）
 - **音频输出**默认使用共享模式，可在播放设置中选择自适应采样率。Windows 还支持 WASAPI 独占输出，设备不可用时回退到共享模式。
@@ -17,6 +19,8 @@ Windows / Linux / macOS 桌面端轻量级**本地音乐播放器**。基于 **T
 - **播客字幕**：节目字幕、SRT / VTT 导入、云端转写与 whisper.cpp 本地识别；支持自动边播边识别、双语阅读、桌面字幕和本地英译中，详见 [播客字幕](docs/podcast-subtitles.md)
 - **DLNA 投屏**：发现局域网电视/音箱，投放在线或本地音频，按设备能力控制播放、进度和音量，详见 [投屏说明](docs/DLNA.md)
 - **桌面歌词**：独立置顶歌词窗口，支持锁定 / 穿透、快捷键呼出（Ctrl+Alt+K）与自定义样式，逐行 / 逐字同步
+- **灵动岛（Windows）** 默认关闭。在「设置 → 灵动岛」或托盘开启。播放时长歌词自动滚动，暂停时显示歌名和歌手。收起与展开可分别选择宽度和 1–3 行歌词，或让两种状态同步。调整立即生效并自动保存。可切换日历、开启鼠标穿透，通过托盘或快捷键展开。
+- **系统监控（默认关闭）** 展开时可查看 CPU、内存、GPU、上下行网速、轻听及其子进程的占用和进程排行（Top 3 或 Top 5），刷新间隔可选 2、5 或 10 秒。在「收起时显示」中选择网速、CPU、内存或 GPU 后，灵动岛收起时每秒只采集所选指标。选择「关闭」即可停止收起时的采样。
 - **系统集成**：系统媒体控制（Windows SMTC / Linux MPRIS / macOS 正在播放，媒体键与蓝牙耳机按键可用）、任务栏缩略图播放控制按钮（Windows）、托盘菜单、开机自启
 - **屏蔽规则**：按歌手 / 关键词屏蔽不喜欢的歌曲（歌名 / 歌手拆词匹配，与移动端同口径）
 - **下载与历史**：无损 / 高音质下载，进度写库、按状态和关键词筛选任务；最近播放可按音源、日期、时段和关键词筛选，并分批加载更早记录
@@ -42,7 +46,7 @@ Windows / Linux / macOS 桌面端轻量级**本地音乐播放器**。基于 **T
   <tr>
     <td align="center"><img src="docs/screenshots/04-source-accounts.jpg" width="320" alt="音源管理"><br>音源管理</td>
     <td align="center"><img src="docs/screenshots/05-playing.jpg" width="320" alt="播放页"><br>播放页</td>
-    <td align="center"><img src="docs/screenshots/06-settings-source-pack.jpg" width="320" alt="设置与音源包"><br>设置与音源包</td>
+    <td align="center"><img src="docs/screenshots/06-settings-source-pack.jpg" width="320" alt="设置与插件中心"><br>设置与插件中心</td>
   </tr>
   <tr>
     <td align="center"><img src="docs/screenshots/07-appearance.jpg" width="320" alt="外观与皮肤"><br>外观与皮肤</td>
@@ -133,7 +137,7 @@ pnpm config:check    # 只校验（已挂进 pnpm build / pnpm test：手改派�
 - 自有域名、生产后端地址、官网地址走**另一条独立的私有链路**（`app.config.local.json`
   → `private_config.rs` → `runtime_config.rs`），既不进仓库，也不参与一致性校验。
 - 工具独占的配置（tsconfig 选项、vite 构建目标、Cargo 依赖与 profile、NSIS 模板）留在各自文件，
-  不重复记录；完整字段表、护栏位置、私有配置查找顺序、音源包机制、安装包行为见
+  不重复记录；完整字段表、护栏位置、私有配置查找顺序、平台插件机制、安装包行为见
   [`docs/CONFIG.md`](docs/CONFIG.md)。
 
 ## 测试
@@ -191,13 +195,13 @@ qt-pc/
 │   ├── hooks/               # 位置插值、播放事件订阅、分页列表、歌词偏移等
 │   ├── lib/                 # 工具：router / lazyPage（路由级代码分割）/ lrc / skins / storageKeys / source-switch …
 │   ├── services/ipc.ts      # 所有 Tauri invoke 的唯一出口
-│   ├── source-scripts/      # 音源包宿主 facade：统一入口 / 命中线路记账 / 版本检查 / qt-contract（宿主契约）
-│   ├── source-engine/       # 引擎页客户端（跑音源包取链）
-│   ├── stores/              # Zustand：播放 / 队列 / 认证 / 外观 / 屏蔽规则 / 下载 / 数据包注册 …
+│   ├── source-scripts/      # 平台插件宿主 facade：统一入口 / 命中线路记账 / 版本检查 / qt-contract（宿主契约）
+│   ├── source-engine/       # 引擎页客户端（跑平台插件取链）
+│   ├── stores/              # Zustand：播放 / 队列 / 认证 / 外观 / 屏蔽规则 / 下载 / 插件注册 …
 │   └── types/               # 与 Rust serde 模型一一对应的 TS 类型
 ├── src-tauri/               # Rust 后端
 │   ├── src/audio/           # 音频引擎（专属线程 + 命令通道）、DSP 音效、队列、HTTP Range 读取
-│   ├── src/provider/        # 音源类型 / 取址缓存（原生 Provider 已删除，取链走音源包线路）
+│   ├── src/provider/        # 音源类型 / 取址缓存（原生 Provider 已删除，取链走平台插件线路）
 │   ├── src/db/              # SQLite 存储与迁移
 │   │   └── store/           # 存取层按域拆分：tracks / local / likes / playlists / history / stats / downloads / session / settings
 │   ├── src/app_config.rs    # 配置生成物（唯一读取入口，勿手改）
@@ -224,7 +228,7 @@ qt-pc/
 |---|---|
 | [`DESIGN.md`](DESIGN.md) | 架构设计、模块边界、接口契约 |
 | [`REQUIREMENTS.md`](REQUIREMENTS.md) | 功能需求与验收标准 |
-| [`docs/CONFIG.md`](docs/CONFIG.md) | **唯一配置源 `app.config.json`**：字段表、同步器用法、发布流程、音源包机制、安装包行为与护栏 |
+| [`docs/CONFIG.md`](docs/CONFIG.md) | **唯一配置源 `app.config.json`**：字段表、同步器用法、发布流程、平台插件机制、安装包行为与护栏 |
 | [`docs/PACKAGING.md`](docs/PACKAGING.md) | 三平台打包流程（Windows NSIS / Linux deb+AppImage / macOS app+dmg）、自动发版与常见失败 |
 | [`docs/plan-playlist-merge.md`](docs/plan-playlist-merge.md) | 收藏 / 歌单模型重构方案 |
 | [`docs/collection-matching.md`](docs/collection-matching.md) | 跨源同曲匹配阈值、版本选择与播放源偏好 |
@@ -238,9 +242,10 @@ qt-pc/
 ## 已知限制
 
 - Opus 支持单声道、立体声。APE / WMA / DSD 暂无解码支持。
-- 在线能力依赖音源包：未安装时搜索/榜单/在线歌单不可用（本地音乐不受影响）
+- 覆盖升级请保留应用数据。客户端会按原来启用的官方音源自动安装平台插件，沿用平台选择、账号、歌单、收藏、历史和下载。目录暂时为空时，待官方发布后在「设置 → 插件中心」点「继续迁移」。
+- 第三方插件需要手动确认。用文件或 HTTPS 链接导入 LX 脚本后，在对应的已安装平台里调整线路顺序。MusicFree 插件会作为独立平台出现。粘贴 MusicFree 订阅链接或选择订阅 JSON 文件后，逐项预览并确认安装。常用链接可以添加到「插件目录」，刷新时会重新获取列表。加密插件需要作者单独提供的解锁码，应用重启后需重新解锁。
 - 部分音源的无损取址在无无损源时会回退到有损（下载扩展名按实际返回的 URL 决定）
-- 逐字歌词、音译歌词仅在音源包支持时可用（qrc / krc 加密歌词暂未实现）
+- 逐字歌词、音译歌词仅在平台插件支持时可用（qrc / krc 加密歌词暂未实现）
 
 平台相关：
 

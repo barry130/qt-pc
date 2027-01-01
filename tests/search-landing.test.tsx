@@ -35,7 +35,8 @@ const api = vi.hoisted(() => ({
   searchAlbums: vi.fn(async (..._args: unknown[]) => [] as unknown[]),
   searchAllBatches: vi.fn(async (..._args: unknown[]) => [] as unknown[]),
   searchMergedPage: vi.fn(async (..._args: unknown[]) => ({ tracks: [] as unknown[], full: false })),
-  getAllHotWords: vi.fn(async () => ["稻香", "晴天", "夜曲"] as string[]),
+  getAllHotWords: vi.fn(async () => ["聚合热词"]),
+  getHotWords: vi.fn(async (_source: string) => ["稻香", "晴天", "夜曲"]),
 }));
 vi.mock("@/source-scripts", () => ({
   ...api,
@@ -66,6 +67,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => ({})) }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => vi.fn()) }));
 
 import { SearchPage } from "@/components/SearchPage";
+import { readAggregateSources } from "@/lib/aggregate-sources";
 import { useMusicSourceStore } from "@/stores/musicSource";
 import { useSourceRegistryStore } from "@/stores/sourceRegistry";
 
@@ -92,6 +94,14 @@ afterEach(() => {
 });
 
 describe("搜索首页", () => {
+  it("关闭全部聚合音源后单源首页仍显示当前音源的热词", async () => {
+    vi.mocked(readAggregateSources).mockResolvedValueOnce([]);
+    const page = render(<SearchPage />);
+    await page.findByText("稻香");
+    expect(api.getHotWords).toHaveBeenCalledWith("qq");
+    expect(api.getAllHotWords).not.toHaveBeenCalled();
+  });
+
   it("方向键选择建议、回车提交；输入焦点始终留在搜索框", async () => {
     historyStore.current = ["夜曲现场", "夜曲钢琴版"];
     const { getByRole } = render(<SearchPage />);

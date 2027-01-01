@@ -8,10 +8,13 @@ import type {
 } from "@/types";
 import * as ipc from "@/services/ipc";
 import { peekQualityCeiling, normalizeQualityForSource, resolvePlayUrlWithFallback } from "@/lib/quality-fallback";
+import type { PreferredLine } from "@/source-scripts/source-update";
 import { sourcePlayQualityOf } from "@/lib/source-quality";
 import { qualityShortLabel } from "@/lib/quality";
 import { toast } from "@/stores/toast";
 import { requestFmNext } from "@/lib/fm-navigation";
+import { broadcastPlayUrlLine } from "@/lib/play-url-broadcast";
+import { commitPreloadLine } from "@/source-scripts/playurl-line";
 
 let finishPreparation: (() => void) | undefined;
 
@@ -136,7 +139,13 @@ export function isPlayActionCurrent(ticket: number): boolean {
 const preparedActionBrand: unique symbol = Symbol("PreparedPlayAction");
 /** An original click's reservation, never a new intent created after persistence. */
 export interface PreparedPlayAction { readonly [preparedActionBrand]: true }
-type PreparedRecord = { gen: number; nativeTicket: number; expectedRevision?: number; phase: "reserved" | "bound" | "consumed" | "released" };
+type PreparedRecord = {
+  gen: number;
+  nativeTicket: number;
+  expectedRevision?: number;
+  phase: "reserved" | "bound" | "consumed" | "released";
+  selected?: { track: Track; publish: () => void };
+};
 const preparedActions = new WeakMap<PreparedPlayAction, PreparedRecord>();
 const preparedDependencies = new WeakMap<Promise<unknown>, PreparedRecord>();
 
@@ -154,6 +163,26 @@ export async function reservePlayAction(expectedRevision?: number): Promise<Prep
 export function isPreparedPlayActionCurrent(handle: PreparedPlayAction): boolean {
   const record = preparedActions.get(handle);
   return record?.phase === "reserved" && record.gen === playActionSeq;
+}
+
+/** Resolve before saving. A failed selection cannot overwrite the durable preference. */
+export async function resolvePreparedLine(handle: PreparedPlayAction, track: Track, preferred: PreferredLine): Promise<number> {
+  const record = preparedActions.get(handle);
+  if (!record || !isPreparedPlayActionCurrent(handle)) throw new Error("播放操作已取消");
+  const quality = normalizeQualityForSource(track.platform, sourcePlayQualityOf(track.platform));
+  const result = await resolvePlayUrlWithFallback(track, quality, {
+    preferred: { ...preferred, strict: true }, refresh: true, playIntent: record.nativeTicket,
+    current: () => isPreparedPlayActionCurrent(handle),
+    deferLine: publish => { record.selected = { track, publish }; },
+  });
+  if (!result.url || !record.selected) throw new Error("这条线路暂时无法播放");
+  return record.nativeTicket;
+}
+
+function preparedLine(dependency: Promise<unknown> | undefined, track: Track | undefined) {
+  const selected = dependency ? preparedDependencies.get(dependency)?.selected : undefined;
+  return selected && selected.track.platform === track?.platform && selected.track.id === track.id
+    ? selected.publish : undefined;
 }
 
 /** Preserve the actual cleanup promise passed through the existing callback. */
@@ -205,18 +234,9 @@ export function currentLiveRevision(): number {
   return liveRevision;
 }
 
-/**
- * 后端报 0 的流内时长用**当前曲目声明的时长**兜底：B 站 DASH 音轨是分片 MP4
- * （fMP4），mvhd 不带总时长，symphonia 拿不到 total_duration → duration_ms
- * 恒 0，表现为结束时间恒 00:00、进度条与拖动 seek 一起失效。声明时长来自
- * 包元数据（搜索结果解析，秒）；音乐榜条目源接口不下发时长，仍为 0（诚实未知）。
- */
-function effectiveDurationMs(incoming: number): number {
-  if (incoming > 0) return incoming;
-  const { queue, queueIndex } = usePlayerStore.getState();
-  const track = queueIndex === null ? undefined : queue[queueIndex];
-  const declared = Math.round((track?.duration ?? 0) * 1000);
-  return declared > 0 ? declared : 0;
+/** 播放边界只来自本次挂载的媒体，目录中的版本和实际音轨可能不同。 */
+function mediaDurationMs(value: number): number {
+  return Number.isFinite(value) && value > 0 ? value : 0;
 }
 
 /**
@@ -428,13 +448,20 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
       }
     }
 
+    // Install the cross-source lyric target before notifying playback subscribers.
+    if (incoming.preloadRequestId != null && incoming.preloadRequestId !== cur?.preloadRequestId &&
+        incoming.track && incoming.playUrl && !incoming.isLocal &&
+        (incoming.status === "playing" || incoming.status === "paused")) {
+      commitPreloadLine(incoming.preloadRequestId, incoming.track, incoming.quality);
+      broadcastPlayUrlLine(incoming.track, incoming.quality);
+    }
     set({
       state: { ...incoming, positionMs: anchorMs },
       positionAnchorValue: anchorMs,
       positionAnchorMs: performance.now(),
       // 进度标量跟随快照：暂停/停止之后不再有 tick，进度条得靠它显示
       positionMs: anchorMs,
-      durationMs: effectiveDurationMs(incoming.durationMs),
+      durationMs: mediaDurationMs(incoming.durationMs),
       bufferedMs: incoming.bufferedMs,
     });
   },
@@ -451,7 +478,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
       if (!confirmed && !expired) {
         // 位置冻结在乐观目标，但时长/缓冲照常跟随，进度条信息不失真
         set({
-          durationMs: effectiveDurationMs(t.durationMs),
+          durationMs: mediaDurationMs(t.durationMs),
           bufferedMs: t.bufferedMs,
         });
         return;
@@ -465,7 +492,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
       positionAnchorValue: t.positionMs,
       positionAnchorMs: performance.now(),
       positionMs: t.positionMs,
-      durationMs: effectiveDurationMs(t.durationMs),
+      durationMs: mediaDurationMs(t.durationMs),
       bufferedMs: t.bufferedMs,
     });
   },
@@ -517,10 +544,12 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
       if (gen !== playActionSeq) return;
       if (beforeResolve) await beforeResolve;
       if (gen !== playActionSeq) return;
-      await preResolvePlayUrl(track, gen);
+      const publish = preparedLine(beforeResolve, track);
+      if (!publish) await preResolvePlayUrl(track, gen);
       if (gen !== playActionSeq) return;
       // 队列增删全在 Rust 引擎线程原子完成，前端只镜像 queue-changed。
       await ipc.playTrack(track, sourcePlayQualityOf(track.platform), playIntent);
+      if (gen === playActionSeq) publish?.();
     } finally {
       abandonPlayIntent(playIntent);
     }
@@ -547,13 +576,15 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
       if (!current()) return { applied: false, ticket: gen, target: null };
       if (beforeResolve) await beforeResolve;
       if (!current()) return { applied: false, ticket: gen, target: null };
-      if (pausedPositionMs === undefined) await preResolvePlayUrl(tracks[startIndex], gen, signal);
+      const publish = preparedLine(beforeResolve, tracks[startIndex]);
+      if (pausedPositionMs === undefined && !publish) await preResolvePlayUrl(tracks[startIndex], gen, signal);
       if (!current()) return { applied: false, ticket: gen, target: null };
       const receipt = pausedPositionMs !== undefined
         ? await ipc.playQueue(tracks, startIndex, playIntent, expectedRevision, pausedPositionMs)
         : expectedRevision === undefined
           ? await ipc.playQueue(tracks, startIndex, playIntent)
           : await ipc.playQueue(tracks, startIndex, playIntent, expectedRevision);
+      if (receipt.applied && current()) publish?.();
       return { applied: receipt.applied, ticket: gen, target: receipt.target,
         ...(receipt.queueRevision === undefined ? {} : { queueRevision: receipt.queueRevision }) };
     } finally {

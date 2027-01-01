@@ -402,9 +402,7 @@ impl ListenLifecycle {
         {
             s.last_pos_ms = position_ms;
             s.last_seen = self.clock.instant();
-            if duration_ms > 0 {
-                s.duration_ms = duration_ms as i64;
-            }
+            s.duration_ms = duration_ms as i64;
             return ListenMount {
                 db: self.db.clone(),
                 track: track.clone(),
@@ -431,11 +429,20 @@ impl ListenLifecycle {
             account_id: ctx.account_id,
             account_epoch: ctx.account_epoch,
         });
-        self.reporter.now_playing(track.clone());
+        let mut playing = track.clone();
+        playing.duration = duration_ms as f64 / 1000.0;
+        self.reporter.now_playing(playing);
         ListenMount {
             db: self.db.clone(),
             track: track.clone(),
             schedule: self.schedule,
+        }
+    }
+
+    /// 接收端可能在首次播放后才报告音轨长度。
+    pub fn update_duration(&mut self, duration_ms: u64) {
+        if let Some(session) = &mut self.session {
+            session.duration_ms = duration_ms as i64;
         }
     }
 
@@ -511,11 +518,7 @@ impl ListenLifecycle {
                 } else {
                     normalize_end_reason(end_reason.unwrap_or("user_stop"))
                 };
-                let duration_ms = if s.duration_ms > 0 {
-                    s.duration_ms
-                } else {
-                    (s.track.duration.max(0.0) * 1000.0).round() as i64
-                };
+                let duration_ms = s.duration_ms;
                 let valid_duration_ms = if duration_ms > 0 && duration_ms <= 86_400_000 {
                     Some(duration_ms)
                 } else {

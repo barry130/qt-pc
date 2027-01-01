@@ -2,7 +2,7 @@
  * 门面 `searchMergedPage`（聚合搜索的合并去重入口）测试。
  *
  * 搜索页「聚合」模式要的是**一条**已去重、按相关性排好序的列表，这层判断属音源层
- * （各平台标题写法、版本后缀、元数据完整度），所以由数据包 `searchMerged` 入口给；
+ * （各平台标题写法、版本后缀、元数据完整度），所以由插件宿主 `searchMerged` 入口给；
  * 宿主只拿 `{ tracks, full }` 渲染。本文件锁住三件容易写坏的事：
  *
  * 1. 应答映射：`{source, song}` → `Track`，并按「聚合搜索音源」勾选集再过滤一遍
@@ -10,7 +10,7 @@
  * 2. `full` 必须原样透传：分页收尾只能信包侧按**合并前各源原始条数**算出来的值，
  *    宿主拿合并后的条数比 `size` 会永远判成到底。
  * 3. 2026-10-24 起旧包缺入口时**不再**退回 app 侧本地合并（`mergeAggregateTracks`
- *    已删除，DESIGN §1.2）：直接报「数据包版本过旧」，让人去更新包，而不是拿一份
+ *    已删除，DESIGN §1.2）：直接报「插件需要更新」，让人去更新包，而不是拿一份
  *    与包内规则不同的合并结果凑合用。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -40,7 +40,7 @@ function song(id: string, name: string, singer = "歌手") {
 }
 
 /** 缺入口的错误串：真实链路里 engineInvoke 抛的就是这一句（含「缺少」二字） */
-const MISSING_ENTRY = "当前数据包缺少「searchMerged」接口，请到「设置 → 音源包」更新数据包";
+const MISSING_ENTRY = "入口不存在: searchMerged";
 
 function callsOf(entry: string) {
   return engineMock.calls.filter((call) => call.entry === entry);
@@ -55,7 +55,7 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-describe("searchMergedPage：数据包有 searchMerged 入口", () => {
+describe("searchMergedPage：插件宿主有 searchMerged 入口", () => {
   it("映射成 Track 并透传 full；`sources` 勾选集传下去并再过滤一遍应答", async () => {
     const mod = await import("@/source-scripts");
     engineMock.payloads.set("searchMerged", {
@@ -116,8 +116,8 @@ describe("searchMergedPage：数据包有 searchMerged 入口", () => {
   });
 });
 
-describe("searchMergedPage：旧数据包没有 searchMerged 入口", () => {
-  it("报「数据包版本过旧」并提示去更新，不再退回 searchAll + 本地合并", async () => {
+describe("searchMergedPage：旧插件宿主没有 searchMerged 入口", () => {
+  it("报「插件需要更新」并提示去更新，不再退回 searchAll + 本地合并", async () => {
     const mod = await import("@/source-scripts");
     engineMock.errors.set("searchMerged", MISSING_ENTRY);
     engineMock.payloads.set("searchAll", {
@@ -128,17 +128,17 @@ describe("searchMergedPage：旧数据包没有 searchMerged 入口", () => {
     });
 
     await expect(mod.searchMergedPage("晴天", 1, 2, { preferSource: "qq" })).rejects.toThrow(
-      /数据包版本过旧：当前数据包缺少 searchMerged 入口/,
+      /当前平台插件未提供/,
     );
     expect(callsOf("searchMerged")).toHaveLength(1);
     // 关键：不再拉分批做本地合并
     expect(callsOf("searchAll")).toHaveLength(0);
   });
 
-  it("错误文案指向「设置 → 音源包」，用户知道该去哪更新", async () => {
+  it("错误文案指向「插件中心」，用户知道该去哪更新", async () => {
     const mod = await import("@/source-scripts");
     engineMock.errors.set("searchMerged", MISSING_ENTRY);
 
-    await expect(mod.searchMergedPage("晴天", 1, 20)).rejects.toThrow(/设置 → 音源包/);
+    await expect(mod.searchMergedPage("晴天", 1, 20)).rejects.toThrow(/插件中心/);
   });
 });

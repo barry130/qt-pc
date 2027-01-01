@@ -29,6 +29,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use crate::provider::types::{Quality, Track};
+use crate::provider::url_cache::PlayPurpose;
 use tauri::{AppHandle, Emitter};
 
 /// 前端脚本桥是否已就绪（主窗口挂载后由 `script_bridge_ready` 置位）。
@@ -88,24 +89,7 @@ const MAX_INFLIGHT: usize = 32;
 /// 在途请求全局表；应答迟到（超时后才回来）时条目已被移除，直接丢弃
 static PENDING: Mutex<Option<Pending>> = Mutex::new(None);
 
-/// 引擎等待前端应答的上限。
-///
-/// **这里必须严格大于前端 `RESOLVE_TIMEOUT_MS`（现 9.5s）加两次 IPC 往返余量。**
-/// 前端应答要走的完整路径是
-///   引擎 → play_url_request → 前端 resolvePlayUrl → engineResolve
-///   （等引擎窗口，见 qt-pc/src/source-engine/client.ts）→ set_resolved_play_url
-///   → resolve_play_url_reply
-/// 即"前端等引擎" + 两次 IPC 往返。两边相等就是零余量：只要引擎侧链预算被跑满，
-/// 应答必然晚于本超时到达，被当成"前端没答"丢弃，慢但能成功的取链就一律变成
-/// "该歌曲暂时无法播放"，连挂 5 首还会停掉自动切歌。
-///
-/// 取值 14s = 9.5s + 4.5s（两次 IPC + 引擎页调度抖动）。改 client.ts 的
-/// `RESOLVE_TIMEOUT_MS` 时必须同步复核这里。
-///
-/// 为什么不再放大到 20s：链内真实预算只有 `CHAIN_BUDGET_MS = 9s` + 宽限 250ms
-/// （= 9250ms，见 qt-sources/src/budget.ts），外层等 14s 已覆盖 9250ms 预算 +
-/// 调度抖动。再大只是让「网络慢」变成「白等」——用户看到的是每首卡十几秒才失败，
-/// 5 首就是一分钟起步，那正是弱网下「疯狂不可用」的手感来源。
+/// Covers the host's 9.5s budget, script loading and two IPC round trips.
 const ASK_TIMEOUT: Duration = Duration::from_secs(14);
 
 /// 引擎取链的结果（`ask_frontend` 的返回）。
@@ -117,6 +101,7 @@ const ASK_TIMEOUT: Duration = Duration::from_secs(14);
 pub enum AskOutcome {
     /// 前端给出了可播地址，外加宿主取字节/命名要用的三个伴随字段
     Url {
+        request_id: u64,
         url: String,
         /// 取字节时要带的 Referer（空串 = 不发）
         referer: String,
@@ -140,6 +125,7 @@ struct PlayUrlRequest {
     request_id: u64,
     track: Track,
     quality: Quality,
+    purpose: PlayPurpose,
 }
 
 /// 前端主窗口挂载后调用：置就绪标志
@@ -149,17 +135,6 @@ pub fn set_ready() {
 
 fn is_ready() -> bool {
     BRIDGE_READY.load(Ordering::Acquire)
-}
-
-/// 单飞键：与播放地址缓存同口径（platform:trackId:quality）。
-/// 复用 `PlayUrlCache::cache_key` 是为了让"缓存未命中 → 问前端 → 同键合并"
-/// 永远是同一个键，改一处不会漏另一处。
-fn flight_key(track: &Track, quality: &Quality) -> String {
-    crate::provider::url_cache::PlayUrlCache::cache_key(
-        track.platform.as_str(),
-        &track.id,
-        crate::quality_str(quality),
-    )
 }
 
 /// 摘掉一次在途请求（应答到达 / 超时 / 事件发送失败共用）。
@@ -282,13 +257,21 @@ pub fn reply(request_id: u64, reply: BridgeReply) {
 
 /// 引擎取链前问一次前端脚本线路。
 /// 返回分级结果：地址 / 明确无地址 / 等待超时（见 `AskOutcome`）。
-pub async fn ask_frontend(app: &AppHandle, track: &Track, quality: Quality) -> AskOutcome {
+pub async fn ask_frontend(
+    app: &AppHandle,
+    track: &Track,
+    quality: Quality,
+    purpose: PlayPurpose,
+    generation: u64,
+) -> AskOutcome {
     if !is_ready() {
         // 前端主窗口还没挂载：这是启动期的正常状态，不是「这首歌没地址」，
         // 也不能计入熔断（否则冷启动弱网会一路熔断到停止自动切歌）。
         return AskOutcome::Stalled;
     }
-    let key = flight_key(track, &quality);
+    // A caller after a policy edit must never join a flight using the old policy.
+    let route = purpose.key(track.platform.as_str(), &track.id, crate::quality_str(&quality));
+    let key = format!("{generation}:{route}");
     let (tx, rx) = tokio::sync::oneshot::channel::<BridgeReply>();
     let (request_id, need_emit) = match register(key, tx) {
         Some(v) => v,
@@ -300,6 +283,7 @@ pub async fn ask_frontend(app: &AppHandle, track: &Track, quality: Quality) -> A
             request_id,
             track: track.clone(),
             quality,
+            purpose,
         };
         if let Err(e) = app.emit("play_url_request", &payload) {
             log::warn!("[playurl] 取链请求发送失败，本次取链按失败处理: {e}");
@@ -312,20 +296,14 @@ pub async fn ask_frontend(app: &AppHandle, track: &Track, quality: Quality) -> A
         Ok(Ok(r)) if r.policy_error.is_some() => AskOutcome::PolicyBlocked(
             r.policy_error.unwrap_or_else(|| "音乐源设置已变化，请重新播放".into()),
         ),
-        // 前端带了 stalled 标记上来：它已判定这是环境问题，优先采信
-        Ok(Ok(r)) if r.stalled && !r.url.is_empty() => AskOutcome::Url {
+        Ok(Ok(r)) if !r.url.is_empty() => AskOutcome::Url {
+            request_id,
             url: r.url,
             referer: r.referer,
             size: r.size,
             actual_quality: r.actual_quality,
         },
         Ok(Ok(r)) if r.stalled => AskOutcome::Stalled,
-        Ok(Ok(r)) if !r.url.is_empty() => AskOutcome::Url {
-            url: r.url,
-            referer: r.referer,
-            size: r.size,
-            actual_quality: r.actual_quality,
-        },
         // 前端明确回空且没标 stalled：脚本链跑完了但没给出地址 —— 这才是「歌没地址」
         Ok(Ok(_)) => AskOutcome::NoUrl,
         // 应答通道被丢弃（超时清理 / 容量淘汰 / 同键已作废）：环境问题

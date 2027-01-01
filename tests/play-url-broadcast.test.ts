@@ -23,7 +23,7 @@ import {
   PLAY_URL_LINE_EVENT,
   PLAY_URL_LINE_REQUEST_EVENT,
 } from "@/lib/play-url-broadcast";
-import { clearPlayUrlLines, rememberPlayUrlLine } from "@/source-scripts/playurl-line";
+import { clearPlayUrlLines, playUrlHitLine, rememberPlayUrlLine, stagePreloadLine } from "@/source-scripts/playurl-line";
 import type { PlayUrlLine } from "@/source-engine/client";
 import type { Quality, Track } from "@/types";
 
@@ -73,6 +73,31 @@ describe("broadcastPlayUrlLine", () => {
     const line = payload.line as PlayUrlLine;
     expect(line.id).toBe("cross:kw=228908");
     expect(line.targetSong?.id).toBe("228908");
+  });
+
+  it("只在无缝接力时按实际请求发布线路，同曲迟到预载和后续心跳不覆盖歌词", async () => {
+    const { usePlayerStore } = await import("@/stores/player");
+    const initial = usePlayerStore.getInitialState().state;
+    if (!initial) throw new Error("player state missing");
+    const apply = usePlayerStore.getState().applySnapshot;
+    const receipt = { platform: track.platform, id: track.id, quality: "128" };
+    stagePreloadLine(8, { ...receipt, line: crossLine });
+    stagePreloadLine(7, { ...receipt, line: null });
+    expect(playUrlHitLine(track, "320")).toBeNull();
+    expect(emitMock).not.toHaveBeenCalled();
+    const snapshot = { ...initial, track, trackId: track.id, status: "playing" as const,
+      quality: "320", playUrl: "https://audio.invalid/stream", preloadRequestId: 8 };
+    apply(snapshot);
+    apply({ ...snapshot, positionMs: 100 });
+    expect(playUrlHitLine(track, "320")).toEqual(crossLine);
+    expect(playUrlHitLine(track, "128")).toEqual(crossLine);
+    expect(emitMock).toHaveBeenCalledExactlyOnceWith(PLAY_URL_LINE_EVENT, {
+      platform: track.platform, id: track.id, line: crossLine,
+    });
+    apply({ ...snapshot, preloadRequestId: 7 });
+    expect(playUrlHitLine(track, "320")).toBeNull();
+    expect(emitMock).toHaveBeenLastCalledWith(PLAY_URL_LINE_EVENT, expect.objectContaining({ line: null }));
+    apply(initial);
   });
 
   it("没有线路记忆时也照发一条 line=null（让对端知道这首没被跨源接走）", () => {

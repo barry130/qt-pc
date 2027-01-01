@@ -42,10 +42,10 @@ pnpm config:check    # 只校验，不一致退出码 1（已挂进 pnpm build /
 | `product.identifier` | `com.qt.quietmusic` | `tauri.conf.json` `identifier` | 注册表路径、数据目录派生（**发布后不可改**） |
 | `version.name` | `1.0.8` | `package.json` / `tauri.conf.json` / `Cargo.toml` / `Cargo.lock` / `app_config.rs` | 安装包版本、关于页、`/app/version/check` |
 | `version.code` | `108` | `app_config.rs`（`VERSION_CODE`） | `/app/update?version=`、后台 `qt_app_update` 记录 |
-| `sourcePack.hostApiVersion` | `1` | `source-update.ts`、`app_config.rs` | 宿主契约版本（与 Rust `HOST_API_VERSION` 同源） |
+| `sourcePlugin.hostApiVersion` | `2` | `source-update.ts`、`app_config.rs` | 宿主契约版本（与 Rust `HOST_API_VERSION` 同源） |
 | `backend.dev` | `http://localhost:27000/api/v1/` | `app_config.rs`（`DEV_BASE_URL`） | **本机联调**后端地址（公开仓库只留这一个） |
 | `backend.active` | `prod` | `app_config.rs`（`DEFAULT_BASE_URL`） | **当前生效**的后端；联调改 `dev` 后同步重编 |
-| `platform.windows` / `.linux` / `.macos` | `1103` / `1104` / `1105` | `app_config.rs`（`UPDATE_TYPE` 字符串、`PLATFORM_CODE` 数值，均按 `target_os` 三选一） | 更新/消息/统计的平台号，以及音源包 manifest 请求与装载上报的 `platform` 字段 |
+| `platform.windows` / `.linux` / `.macos` | `1103` / `1104` / `1105` | `app_config.rs`（`UPDATE_TYPE` 字符串、`PLATFORM_CODE` 数值，均按 `target_os` 三选一） | 更新/消息/统计的平台号，以及平台插件目录请求与装载上报的 `platform` 字段 |
 | `devServer.port` / `.hmrPort` | `1420` / `1421` | `tauri.conf.json` `build.devUrl`；vite 直接读 JSON | 开发服务器端口 |
 
 > `backend.prod` **已从本文件移除**：生产后端地址是自有地址，见 §2.1。
@@ -172,28 +172,21 @@ node scripts/sync-config.mjs      # 或 pnpm config:sync
 > **`version.code` 是发版版本号**（`major*100 + minor*10 + patch`：1.0.0 → 100、1.0.8 → 108），
 > 必须与后台 `qt_app_update` 记录一致 —— 更新检查就是拿它比大小。传错等于「永远没有更新」。
 
-## 5. 音源包（`sourcePack`）
+## 5. 平台插件（`sourcePlugin`）
 
-应用**不内置任何音源包**：仓库公开定位为本地音乐播放器，第三方音源实现
-不入库、不进安装包。在线能力按需获取，有两条路：
+`app.config.json` 的 `sourcePlugin.hostApiVersion` 为 `2`。同步器将版本写入 `source-update.ts` 和 `app_config.rs`。应用只携带插件宿主，用户从「设置 → 插件中心」选择平台。
 
-- **官方包（`source: "official"`）**：后端 astral manifest 下发 `source-bundle.js`
-  直链，客户端校验（https、公网地址、非空、含 `createSourceLayer` 导出）后
-  下载安装；后台每次发版生成 `yyyyMMddNN` 版本号，客户端据此自动更新。
-- **自定义包（`source: "custom"`）**：用户在「设置 → 音源包」粘贴任意
-  `source-bundle.js` 直链安装。**不自动更新**（更新判定直接跳过），升级 =
-  重新粘贴链接；目录名用负数时间戳，与官方版本号永不冲突。
+- 官方目录通过 `GET /app/source/plugins` 返回 schema 4，查询条件包含系统编号、应用版本号和宿主版本。Astral 从 CNB 读取发行目录并核验签名，只向符合投放条件的客户端返回已发布的插件信息。客户端下载文件时直连记录中的 CNB 发行地址，并核对大小、SHA-256 与签名。
+- 安装入口支持目录、HTTPS 链接与本地文件。官方脚本为 `.qtplugin`，原生端核对 Ed25519 签名、系统、版本、清单和大小。下载按公网 HTTPS 规则校验。自定义 HTTP 插件使用 JSON，限声明式模板和获准域名。
+- LX 和 MusicFree 支持导入 `.js` 文件。前者给已安装平台添加可排序的线路，后者注册独立平台。兼容脚本通过 QuickJS WASM 执行，只能发起匿名请求。加密的 `.qtplugin` 用作者单独提供的解锁码打开，重启后需重新解锁。
+- 插件文件按摘要保存到数据根下的 `source-plugins/`。安装以预览时的修订号为准。可保留上个版本，手动回退后固定。官方撤销优先于本地固定，恢复需用户确认并重新核对官方目录。
+- 覆盖升级时从原数据根读取 `source-bundle/state.json`。按旧版单包、统一包或数据与播放分槽记录识别生效的官方内容。旧包和平台插件的版本号独立计数。仅启用一面的用户保留原使用范围，平台总开关和顺序仍用原偏好。
+- 客户端只向官方目录请求当前系统兼容的签名版本。旧线路表只迁移可识别的线路标识、顺序、停用状态和允许借用的目标，已有插件配置优先。旧脚本、地址与凭据不会写入插件。
+- 公开预览版没有正式服务配置。目录未配置或请求失败时，宿主可以从应用资源目录下的 `offline-plugins/` 读取各平台独立文件，如 `quietmusic.qq.qtplugin`。Windows 将这个目录放在 `quietmusic.exe` 旁。目录仅接收与宿主公钥配套的官方签名文件，忽略外部索引，不加载链接文件。缺少的平台保持待迁移；已撤销版本仍需在线核对恢复授权。默认公开构建只包含宿主。
+- 成功的平台按修订号一并落盘，断网后在恢复联网、下次启动或点击「继续迁移」时补齐。手动安装的官方插件同样继承旧设置，已卸载的平台不会被自动装回。「停止自动迁移」保留已装插件和原文件，剩余平台可手动安装。
+- 轻听账号通过 `/app/user/plugin-routes` 手动读写官方线路偏好。云端版本冲突时重新读取并确认。读取先进入草稿，本机保存后生效。HTTP 请求模板、登录信息与授权、单曲选择仅存本机。
 
-`app.config.json` 里 `sourcePack` 只剩 `hostApiVersion` 一个字段：宿主与音源包
-之间的接口契约版本（`{request, chain kind, verifyPlayable}`）。**改它等于
-换契约**：旧包要求的版本更高时会拒绝加载，后端 manifest 的
-`hostApiVersion` 与这里的值必须同源（同步器写进 `source-update.ts` 与
-`app_config.rs`，两处一致由单测守着）。
-
-> 安全闸门（两条安装路径共用）：`net_guard` 校验 https + 非内网地址、
-> 下载空文件拒绝、外层冒烟（`createSourceLayer` 字样）、安装后引擎窗口
-> 真实取链冒烟（`app_restart` 前置）。冒烟失败过的版本进 `bad` 黑名单，
-> 不再自动下载。
+按平台分发的插件与主程序分别版本化。验证账号集成时先构建可信的插件工程，再使用 `pnpm test:account-integration ../qt-sources`。入口加载 `dist/quietmusic.wyy.qtplugin` 与桌面宿主，请求由测试夹具响应。
 
 ## 6. 安装包行为（Windows，NSIS 自定义模板）
 

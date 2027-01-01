@@ -1,14 +1,30 @@
-//! 播放地址内存缓存（DESIGN §7.3）：键 `platform:trackId:quality`，10 分钟失效。
-//! R1：只进进程内存，不写 SQLite。
-//!
-//! 前端脚本包解析出的地址经 `set_resolved_play_url` 写入本缓存，
-//! 引擎播放/预取命中缓存直接使用。
+//! Process-local URL cache. Different playback purposes can have disjoint permissions.
 //!
 //! P2-5：旧实现只有"get 命中时惰性过期"，没有容量上限、也没有全量清扫 ——
 //! 长时间挂机 + 频繁换歌（每首歌都会按 音质 档缓存一条，跨源重取还会覆盖）
 //! 时表只涨不落。这里补上容量上限 + 按批清扫，超容量按"最旧"淘汰。
 
 use std::collections::HashMap;
+
+#[derive(Clone, Copy, Debug, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PlayPurpose {
+    Play,
+    Preload,
+    Download,
+}
+
+impl PlayPurpose {
+    pub fn key(self, platform: &str, id: &str, quality: &str) -> String {
+        let key = PlayUrlCache::cache_key(platform, id, quality);
+        match self {
+            Self::Play => key,
+            Self::Preload => format!("#preload:{key}"),
+            Self::Download => format!("#download:{key}"),
+        }
+    }
+}
+
 
 /// 单条缓存条目上限。
 ///
@@ -46,6 +62,7 @@ struct CacheInner {
 }
 
 struct CachedUrl {
+    preload_request_id: Option<u64>,
     url: String,
     /// 宿主取这个地址时要带的 Referer（音源包按源声明；空串 = 不发）。
     ///
@@ -77,6 +94,8 @@ struct CachedUrl {
 /// 或上游没回 Content-Range），调用方一律按"未知"处理，不得据此判失败。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedPlayUrl {
+    /// Identifies the exact speculative resolve, including when its address is reused.
+    pub preload_request_id: Option<u64>,
     pub url: String,
     pub referer: String,
     pub size: Option<u64>,
@@ -110,19 +129,22 @@ impl PlayUrlCache {
         format!("{platform}:{track_id}:{quality}")
     }
 
+    /// An explicit "play once" result belongs to the accepted native intent only.
+    pub fn intent_key(platform: &str, id: &str, generation: u64) -> String {
+        format!("#intent:{generation}:{platform}:{id}")
+    }
+
+
     /// 命中返回整条结果（含 referer / 实测体积 / 实测档位）；缓存条目自身的
     /// 时间戳原样返回，不得刷新为当前时间。
     ///
-    /// 用 `saturating_sub` 而不是裸减法：`now_ms` 来自 `SystemTime`（不是单调钟），
-    /// 系统时间被 NTP 或用户往回调时 `now < fetched_at`，裸减法在 debug 构建里
-    /// 会 panic（panic 会毒化 Mutex，之后整个缓存静默失效）、release 构建里会回绕成
-    /// 巨大值把条目误判过期。饱和后语义是"未来的时间戳 = 新鲜"，与 sweep 里的
-    /// 过期判定（`now.saturating_sub(..) <= ttl`）完全一致，正常时间走向下逐字不变。
+    /// 系统时钟回拨时，签名链接的真实年龄无法判断，按过期处理。
     pub fn get(&self, key: &str) -> Option<ResolvedPlayUrl> {
         let mut inner = self.inner.lock().ok()?;
         match inner.map.get(key) {
-            Some(c) if Self::now_ms().saturating_sub(c.fetched_at) <= self.ttl_ms => {
+            Some(c) if self.is_fresh(c, Self::now_ms()) => {
                 Some(ResolvedPlayUrl {
+                    preload_request_id: c.preload_request_id,
                     url: c.url.clone(),
                     referer: c.referer.clone(),
                     size: c.size,
@@ -157,6 +179,7 @@ impl PlayUrlCache {
         inner.map.insert(
             key,
             CachedUrl {
+                preload_request_id: resolved.preload_request_id,
                 url: resolved.url,
                 referer: resolved.referer,
                 size: resolved.size,
@@ -174,13 +197,15 @@ impl PlayUrlCache {
         true
     }
 
+    fn is_fresh(&self, entry: &CachedUrl, now: u64) -> bool {
+        entry.fetched_at > 0
+            && now.checked_sub(entry.fetched_at).is_some_and(|age| age <= self.ttl_ms)
+    }
+
     /// 全量清扫：先删过期项；仍超容量再按"最旧"（fetched_at，同刻用 seq 兜底）
     /// 淘汰到上限。只在 `set` 的批量触发点调用，理由见 `SWEEP_EVERY_INSERTS`。
     fn sweep(&self, inner: &mut CacheInner, now: u64) {
-        let ttl = self.ttl_ms;
-        inner
-            .map
-            .retain(|_, c| now.saturating_sub(c.fetched_at) <= ttl);
+        inner.map.retain(|_, c| self.is_fresh(c, now));
         if inner.map.len() <= self.max_entries {
             return;
         }
@@ -201,14 +226,25 @@ impl PlayUrlCache {
     ///
     /// 该缓存只存在进程内，清空后下一次播放会重新走前端音源脚本取链。
     pub fn clear(&self) -> usize {
+        self.clear_except_intent(None)
+    }
+
+    /// A confirmed manual route is the only entry allowed to survive its own
+    /// preference change. Login, policy and plugin changes always clear all.
+    pub fn clear_except_intent(&self, intent: Option<u64>) -> usize {
         let Ok(mut inner) = self.inner.lock() else {
             return 0;
         };
         inner.generation = inner.generation.wrapping_add(1);
         let count = inner.map.len();
-        inner.map.clear();
+        if let Some(intent) = intent {
+            let prefix = format!("#intent:{intent}:");
+            inner.map.retain(|key, _| key.starts_with(&prefix));
+        } else {
+            inner.map.clear();
+        }
         inner.inserts_since_sweep = 0;
-        count
+        count - inner.map.len()
     }
 
     /// 播放失败时作废缓存
@@ -231,6 +267,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn route_cache_separates_purpose_and_intent() {
+        let cache = PlayUrlCache::new();
+        let normal = PlayPurpose::Play.key("qq", "42", "320");
+        let once = PlayUrlCache::intent_key("qq", "42", 7);
+        cache.set(normal.clone(), ResolvedPlayUrl {
+            preload_request_id: None,
+            url: "https://example.org/stream".into(), referer: String::new(),
+            size: None, actual_quality: "320".into(), fetched_at: 0,
+        });
+        assert!(cache.get(&normal).is_some());
+        assert!(cache.get(&PlayPurpose::Download.key("qq", "42", "320")).is_none());
+        assert!(cache.get(&PlayPurpose::Preload.key("qq", "42", "320")).is_none());
+        assert!(cache.get(&once).is_none());
+        assert_ne!(once, PlayUrlCache::intent_key("qq", "42", 8));
+    }
+
+    #[test]
+    fn manual_play_invalidates_old_routes_and_unrelated_tickets() {
+        let cache = PlayUrlCache::new();
+        let selected = PlayUrlCache::intent_key("qq", "one", 8);
+        let stale = PlayUrlCache::intent_key("qq", "one", 80);
+        let ordinary = PlayPurpose::Play.key("qq", "one", "320");
+        let generation = cache.generation();
+        for key in [&selected, &stale, &ordinary] {
+            cache.set(key.clone(), hit("https://media.example.org/audio", ""));
+        }
+        assert_eq!(cache.clear_except_intent(Some(8)), 2);
+        assert!(cache.get(&selected).is_some());
+        assert!(cache.get(&stale).is_none());
+        assert!(!cache.set_if_current(ordinary, hit("stale", ""), generation));
+        assert_eq!(cache.clear(), 1);
+    }
+
+    #[test]
     fn invalidation_rejects_late_resolvers() {
         let cache = PlayUrlCache::new();
         let old = cache.generation();
@@ -246,6 +316,7 @@ mod tests {
     /// 只关心 url/referer 的用例用这个构造，其余字段按"没测出来"填。
     fn hit(url: &str, referer: &str) -> ResolvedPlayUrl {
         ResolvedPlayUrl {
+            preload_request_id: None,
             url: url.into(),
             referer: referer.into(),
             size: None,
@@ -288,6 +359,7 @@ mod tests {
         cache.set(
             "k".into(),
             ResolvedPlayUrl {
+                preload_request_id: Some(73),
                 url: "https://example.com/a.mp3".into(),
                 referer: String::new(),
                 size: Some(9_812_345),
@@ -296,6 +368,7 @@ mod tests {
             },
         );
         let got = cache.get("k").expect("should hit");
+        assert_eq!(got.preload_request_id, Some(73));
         assert_eq!(got.size, Some(9_812_345));
         assert_eq!(got.actual_quality, "320");
     }
@@ -307,6 +380,28 @@ mod tests {
         cache.set("k".into(), hit("https://example.com/a.mp3", ""));
         let got = cache.get("k").expect("should hit");
         assert!(got.referer.is_empty(), "未声明的源读出来必须是空串");
+    }
+
+    #[test]
+    fn rollback_evicts_future_urls_on_read_and_sweep() {
+        let cache = PlayUrlCache::new();
+        for key in ["read", "sweep", "boundary"] {
+            cache.set(key.into(), hit("https://example.com/a.mp3", ""));
+        }
+        {
+            let mut inner = cache.inner.lock().unwrap();
+            inner.map.get_mut("read").unwrap().fetched_at = u64::MAX;
+            inner.map.get_mut("sweep").unwrap().fetched_at = u64::MAX;
+            inner.map.get_mut("boundary").unwrap().fetched_at = 10;
+        }
+        assert!(cache.get("read").is_none());
+        let mut inner = cache.inner.lock().unwrap();
+        assert!(!inner.map.contains_key("read"));
+        cache.sweep(&mut inner, 10 + cache.ttl_ms);
+        assert!(!inner.map.contains_key("sweep"));
+        assert!(inner.map.contains_key("boundary"));
+        cache.sweep(&mut inner, 11 + cache.ttl_ms);
+        assert!(inner.map.is_empty());
     }
 
     /// 过期项要真的从表里被清掉（不只是 get 时惰性删），否则挂机久了表只涨不落

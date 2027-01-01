@@ -9,6 +9,7 @@ import { usePlayerStore } from "@/stores/player";
 import type { Chart, Track } from "@/types";
 
 const fixture = vi.hoisted(() => ({
+  allShelves: false, latest: vi.fn(), playlists: vi.fn(),
   navigate: vi.fn(), charts: vi.fn(), detail: vi.fn(), invoke: vi.fn(), source: "qq", generation: 1,
 }));
 vi.mock("@tanstack/react-router", () => ({ useNavigate: () => fixture.navigate }));
@@ -17,14 +18,17 @@ vi.mock("@/stores/sourceRegistry", () => ({
   useSourceLabel: () => fixture.source,
   useSourceRegistryStore: () => fixture.generation,
   useAnySourceSupports: () => true,
-  useSourceSupports: (_source: string, feature: string) => feature === "charts",
+  useSourceSupports: (_source: string, feature: string) => fixture.allShelves || feature === "charts",
 }));
-vi.mock("@/source-engine/client", () => ({ engineSnapshot: () => ({ phase: "ready", pack: {} }) }));
+vi.mock("@/source-engine/client", () => ({ engineSnapshot: () => ({ phase: "ready", plugins: [] }), onEnginePhaseChange: () => () => {} }));
 vi.mock("@/components/discovery/DiscoveryShortcuts", () => ({ DiscoveryShortcuts: () => null }));
 vi.mock("@/components/mine/LocalMixSection", () => ({ LocalMixSection: () => null }));
 vi.mock("@/components/notice/qt-NoticeBar", () => ({ NoticeBarHost: () => null }));
 vi.mock("@/components/common/SourceTag", () => ({ SourceTag: () => null }));
-vi.mock("@/source-scripts", () => ({ getCharts: fixture.charts, getChartDetail: fixture.detail }));
+vi.mock("@/source-scripts", () => ({
+  getCharts: fixture.charts, getChartDetail: fixture.detail,
+  getLatestSongs: fixture.latest, getRecommendations: fixture.playlists,
+}));
 vi.mock("@/lib/source-quality", () => ({ sourcePlayQualityOf: () => "320" }));
 vi.mock("@/lib/quality-fallback", () => ({
   peekQualityCeiling: () => null, normalizeQualityForSource: () => "320",
@@ -50,6 +54,7 @@ beforeEach(() => {
   clearChartDetailCache();
   fixture.source = "qq";
   fixture.generation = 1;
+  fixture.allShelves = false;
   fixture.charts.mockResolvedValue([chart]);
   fixture.detail.mockResolvedValue(tracks);
   let ticket = 0;
@@ -174,12 +179,40 @@ it("榜单预取最多同时四个，切走后在途请求完成也不再启动�
   expect(fixture.detail).toHaveBeenCalledTimes(4);
 });
 
+it("首页加载时使用读屏提示，失败仅重试当前区块，其他卡片保持可用", async () => {
+  fixture.allShelves = true;
+  let finish!: (rows: Track[]) => void;
+  fixture.latest.mockReturnValueOnce(new Promise<Track[]>((done) => { finish = done; }));
+  fixture.playlists.mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce([
+    { id: "list", platform: "qq", name: "歌单一", picUrl: "" },
+  ]);
+  render(<DiscoverPage />);
+  for (const message of ["正在加载新歌…", "正在加载歌单…", "正在加载榜单…"]) {
+    const status = screen.getByText(message);
+    expect(status.getAttribute("role")).toBe("status");
+    expect(status.classList.contains("sr-only")).toBe(true);
+  }
+  await screen.findByText("推荐歌单加载失败");
+  await screen.findByLabelText("查看榜单 热歌");
+  fireEvent.click(screen.getByRole("button", { name: "重试" }));
+  await screen.findByText("歌单一");
+  expect(screen.getByText("正在加载新歌…")).toBeTruthy();
+  await act(async () => { finish([{ ...song, title: "独立新歌" }]); });
+  expect(screen.getByText("独立新歌")).toBeTruthy();
+  expect(screen.queryByText(/正在加载(新歌|歌单|榜单)/)).toBeNull();
+  expect(fixture.latest).toHaveBeenCalledOnce();
+  expect(fixture.charts).toHaveBeenCalledOnce();
+  expect(fixture.playlists).toHaveBeenCalledTimes(2);
+});
+
 it("首页刷新期间切换音源，旧榜单列表不会覆盖新音源", async () => {
   const view = render(<DiscoverPage />);
   await screen.findByLabelText("查看榜单 热歌");
   let finish!: (rows: Chart[]) => void;
   fixture.charts.mockReturnValueOnce(new Promise<Chart[]>((done) => { finish = done; }));
   fireEvent.click(screen.getByLabelText("刷新榜单"));
+  expect(screen.getByLabelText("查看榜单 热歌")).toBeTruthy();
+  expect(screen.queryByText("正在加载榜单…")).toBeNull();
   fixture.source = "wyy";
   fixture.charts.mockResolvedValue([{ ...chart, platform: "wyy", name: "新榜" }]);
   view.rerender(<DiscoverPage />);

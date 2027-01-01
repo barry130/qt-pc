@@ -26,7 +26,7 @@ try {
     if (!declaration) throw new Error(`Missing production public window label ${name}`);
     const labelFile = join(output, target);
     writeFileSync(labelFile, `${declaration}\n`);
-    env[name === 'SOURCE_ENGINE_LABEL' ? 'SOURCE_WINDOW_LABEL_FILE' : 'LYRIC_WINDOW_LABEL_FILE'] = labelFile;
+    env[source.replace('.rs', '').toUpperCase() + '_LABEL_FILE'] = labelFile;
   }
   const target = process.env.CARGO_TARGET_DIR || join(nativeRoot, 'target', 'native-check');
   const debug = join(target, 'debug');

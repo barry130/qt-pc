@@ -9,3 +9,4 @@ export const MAIN_WINDOW_LABEL = "main";
 export const LYRICS_WINDOW_LABEL = "lyrics";
 export const SOURCE_ENGINE_WINDOW_LABEL = "source-engine";
 export const MINI_WINDOW_LABEL = "mini";
+export const ISLAND_WINDOW_LABEL = "island";

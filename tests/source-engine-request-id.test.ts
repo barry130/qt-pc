@@ -34,7 +34,7 @@ vi.mock("@tauri-apps/api/event", () => ({
     h.emits.push(payload);
     // status 查询即时回 ready（引擎应答通道由测试手动广播驱动）
     if (payload.kind === "status") {
-      broadcast({ requestId: payload.requestId, phase: "ready", code: 1, pack: null, meta: null });
+      broadcast({ requestId: payload.requestId, phase: "ready", revision: 1, plugins: [] });
     }
   }),
 }));
@@ -79,7 +79,7 @@ describe("source-engine client：广播应答 + 窗口前缀 requestId", () => {
   it("① requestId 为 `<label>#<seq>` 字符串（引擎页校验 string 后才能放行）", async () => {
     vi.resetModules();
     const client = await import("@/source-engine/client");
-    await client.queryEngineMeta(); // status（含后台重探）：main#1...
+    await client.queryEnginePlugin("wyy"); // status（含后台重探）：main#1...
     const p = client.engineResolve("wyy", song, "128");
     await flushAsync();
     const req = h.emits.find((e) => e.kind === "resolve");
@@ -99,11 +99,11 @@ describe("source-engine client：广播应答 + 窗口前缀 requestId", () => {
     h.label = "main";
     vi.resetModules();
     const modA = await import("@/source-engine/client");
-    await modA.queryEngineMeta(); // 固化 originCache = "main"
+    await modA.queryEnginePlugin("wyy"); // 固化 originCache = "main"
     h.label = "lyrics";
     vi.resetModules();
     const modB = await import("@/source-engine/client");
-    await modB.queryEngineMeta(); // 固化 originCache = "lyrics"
+    await modB.queryEnginePlugin("wyy"); // 固化 originCache = "lyrics"
 
     // 两窗口各自发起 resolve → 请求序号各自独立计数，前缀不同
     const pA = modA.engineResolve("wyy", song, "128");
@@ -131,7 +131,7 @@ describe("source-engine client：广播应答 + 窗口前缀 requestId", () => {
   it("③ number 型 requestId（账号面负数 id）漂进广播被忽略，不误中 pending", async () => {
     vi.resetModules();
     const client = await import("@/source-engine/client");
-    await client.queryEngineMeta();
+    await client.queryEnginePlugin("wyy");
     const p = client.engineResolve("wyy", song, "128");
     await flushAsync();
     const req = h.emits.find((e) => e.kind === "resolve");

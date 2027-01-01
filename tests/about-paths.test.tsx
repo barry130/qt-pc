@@ -38,7 +38,7 @@ describe("关于页数据目录", () => {
     render(<AboutSection />);
     expect(await screen.findByText("C:\\Users\\me\\AppData\\Roaming\\QuietMusic")).toBeTruthy();
     expect(screen.queryByText("便携")).toBeNull();
-    expect(screen.getByText("曲库、音源包、缓存与日志的本地落点")).toBeTruthy();
+    expect(screen.getByText("曲库、音源插件、缓存与日志的本地落点")).toBeTruthy();
   });
 
   it("便携模式：给出便携标记与可拷走说明", async () => {
@@ -53,7 +53,7 @@ describe("关于页数据目录", () => {
     expect(screen.getByText("便携")).toBeTruthy();
     expect(
       screen.getByText(
-        "便携模式：曲库、音源包、缓存与日志都在程序旁边，整个文件夹拷到新机器即可继续用",
+        "便携模式：曲库、音源插件、缓存与日志都在程序旁边，整个文件夹拷到新机器即可继续用",
       ),
     ).toBeTruthy();
   });

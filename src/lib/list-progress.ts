@@ -65,7 +65,8 @@ export function followList(list: string, tracks: Track[], target: Track, action?
     if (!members.has(song)) { stop(); return; }
     if (current && current.song !== song) flush();
     const changed = current?.song !== song;
-    const position = Math.max(0, Math.round(next.positionMs));
+    const atEnd = next.durationMs > 0 && next.positionMs >= next.durationMs;
+    const position = atEnd ? 0 : Math.max(0, Math.round(next.positionMs));
     if (changed || current?.position !== position) {
       current = { list, song, position };
       dirty = true;

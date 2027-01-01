@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 
 /**
- * 路由切换时的内容入场（120ms 淡入 + 2px 上浮，见 index.css 的 `.qt-page-enter`）。
+ * 路由切换时的内容入场（淡入 + 4px 上浮，见 index.css 的 `.qt-page-enter`）。
  *
  * 常驻缓存页（KeepAliveOutlet）不需要这个 hook：它们的容器在 `display:none` 与
  * 可见之间切换，CSS 动画会自然从头重播。这里只服务非常驻路由（详情页/搜索页/
@@ -17,15 +17,15 @@ import { useEffect, useRef, useState } from "react";
 const PAGE_ENTER_CLASS = "qt-page-enter h-full";
 
 /** 入场类名 + 高度透传（见上：h-full 不能漏） */
-export function usePageEnter(key: string): string {
+export function usePageEnter(pathname: string): string {
+  // 设置左侧导航和各分区共用一个页面，切换分区时保留外壳的可见性。
+  const key = pathname.startsWith("/settings/") ? "/settings" : pathname;
   const [className, setClassName] = useState(PAGE_ENTER_CLASS);
-  const first = useRef(true);
+  const previous = useRef(key);
 
   useEffect(() => {
-    if (first.current) {
-      first.current = false;
-      return;
-    }
+    if (previous.current === key) return;
+    previous.current = key;
     setClassName("h-full");
     const id = requestAnimationFrame(() => setClassName(PAGE_ENTER_CLASS));
     return () => cancelAnimationFrame(id);

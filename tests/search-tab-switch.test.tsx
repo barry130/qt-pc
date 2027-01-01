@@ -66,6 +66,7 @@ const api = vi.hoisted(() => ({
     full: false,
   })),
   getAllHotWords: vi.fn(async () => [] as string[]),
+  getHotWords: vi.fn(async () => [] as string[]),
 }));
 vi.mock("@/source-scripts", () => ({
   ...api,

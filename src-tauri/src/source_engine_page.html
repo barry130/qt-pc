@@ -5,112 +5,19 @@
     <title>轻听音源引擎</title>
   </head>
   <body>
-    <!--
-      音源引擎页（v3 统一包模型，与 qt-uniappx services/source-engine.uts 同口径）：
-      - 由 qtres:// 协议内嵌提供（引擎专用 CSP，动态 import 仅放行同源模块）；
-      - __TAURI_INTERNALS__ 由 Tauri 注入（withGlobalTauri 仍为 false，不用全局 API）；
-      - 数据槽（meta）：不再内置基线——数据包（install/<id>/meta-bundle.js，
-        首行 __QT_PACK__ 包头）完全在线安装；activeMetaId 指向它时本页动态
-        import（?v=versionCode 破缓存）、复验 bundleInfo 契约；未装 = 数据面
-        下线（搜索/歌单/歌词等按「未安装」口径报错，本地音乐不受影响）；
-        装载失败 → source_meta_load_failed（Rust 回滚/清槽）+ 本页下线数据面；
-      - 播放槽（play）：用户安装的播放包（install/<id>/play-bundle.js）多包
-        共存、其一生效；本页用 installPlayPack 在 meta 上下文里求值装配，
-        换包 = Rust 广播 source-pack-changed → 本页热切换，不需要重启应用；
-        生效时跑真实取链冒烟（搜索“晴天”前 5 首任一取链 + Range 预检通过）；
-      - 未安装播放包 ≠ 引擎失败：数据接口照常工作，仅取链入口按统一口径报错
-        （主窗口据此引导去设置页安装，见 client.ts / PLAY_PACK_MISSING_MESSAGE）；
-        同理未安装数据包 ≠ 引擎失败：本地音乐不受影响，主窗口首页全屏引导安装。
-      - 主窗口侧封装见 src/source-engine/client.ts。
-    -->
     <script type="module">
       "use strict";
+      /*__PLUGIN_HOST__*/
+      /*__PLUGIN_COMPAT__*/
 
       const internals = await waitInternals();
       const invoke = internals.invoke.bind(internals);
       const transformCallback = internals.transformCallback.bind(internals);
-
-      /** 包头注释前缀（与 Rust source_pack_header.rs / qt-sources 同步维护） */
-      const PACK_HEADER_PREFIX = "/*__QT_PACK__";
-      /** 冒烟口径：搜索“晴天”取前 5 首做候选，任一取链 + Range 预检通过即通过 */
-      const SMOKE_KEYWORD = "晴天";
-      const SMOKE_SIZE = 5;
-      const SMOKE_ATTEMPTS = 2;
-
-      /** meta 注册出的数据入口（搜索/歌单/…/installPlayPack/getPlayUrl） */
-      let entries = null;
-      /** meta 槽已装载快照：{id: ""(未装)|包id, code, revision} */
-      let metaLoaded = { id: "", code: 0, revision: "" };
-      /** 数据包装载失败原因（装载成功/未装时为 null） */
-      let metaError = null;
-      /** 当前已装配的播放包（null = 未装配） */
-      let activePack = null;
-      /** 播放包装配失败原因（装配成功后清空；不阻断数据接口） */
-      let packError = null;
-      /** 页面生命周期：booting → ready | error（仅宿主钩子注入失败才 error） */
-      let phase = "booting";
-      let phaseDetail = null;
-      let sourcePolicy = { version: 1, enabled: null, order: [] };
-      let policyEpoch = 0;
-      let policyError = null;
-      let policyLoading = null;
-      const LOCAL_ENTRIES = new Set(["sourceRegistry", "bundleInfo", "setAuth", "clearAuth",
-        "getSourceQualities", "parseSheet", "loadChain", "installPlayPack", "uninstallPlayPack"]);
-      const POLICY_UPGRADE = "当前数据包不支持平台总开关，请到音源包管理更新数据包";
-      function policyConfigured() {
-        return sourcePolicy.enabled !== null || sourcePolicy.order.length > 0;
-      }
-      function policyAllows(id) {
-        return sourcePolicy.enabled === null || sourcePolicy.enabled.includes(id);
-      }
-      function orderedPolicySources(catalog) {
-        return [...new Set([...sourcePolicy.order, ...catalog])]
-          .filter(id => catalog.includes(id) && policyAllows(id));
-      }
-      // Only the dedicated native read is exposed to the script window.
-      function refreshSourcePolicy() {
-        policyEpoch++;
-        const previous = policyLoading;
-        const task = (async () => {
-          if (previous) await previous;
-          try {
-            sourcePolicy = await invoke("source_policy_get");
-            if (entries && typeof entries.setSourcePolicy === "function") {
-              await entries.setSourcePolicy(sourcePolicy);
-            }
-            policyError = null;
-          } catch (error) {
-            policyError = "音乐源设置未能应用：" + String(error?.message || error);
-          }
-        })();
-        policyLoading = task;
-        void task.finally(() => { if (policyLoading === task) policyLoading = null; });
-        return task;
-      }
-      async function sourcePolicyStatus() {
-        if (policyLoading) await policyLoading;
-        const metaSupported = !!entries && typeof entries.setSourcePolicy === "function";
-        let playSupported = null;
-        if (activePack) {
-          try { playSupported = JSON.parse(await entries.bundleInfo({})).playPolicyVersion === 1; }
-          catch { playSupported = false; }
-        }
-        const message = policyError || (!entries ? "安装数据包后可管理音乐源" :
-          !metaSupported ? POLICY_UPGRADE :
-          playSupported === false ? "当前播放包不支持平台总开关，请更新播放包；自定义设置期间暂停在线取链" : "");
-        return { metaSupported, playSupported, message, configured: policyConfigured() };
-      }
-      async function guardSourcePolicy(name) {
-        if (policyLoading) await policyLoading;
-        if (LOCAL_ENTRIES.has(name)) return;
-        if (policyError) throw new Error(policyError);
-        if (policyConfigured() && (!entries || typeof entries.setSourcePolicy !== "function")) {
-          throw new Error(POLICY_UPGRADE);
-        }
-      }
-      function assertPolicyEpoch(token) {
-        if (token !== policyEpoch) throw new Error("音乐源设置已变化，请重试");
-      }
+      let status = { phase: "booting", revision: 0, plugins: [], detail: null };
+      let runtime;
+      let legacyPending = [];
+      let pending = Promise.resolve();
+      let generation = 0;
 
       async function waitInternals() {
         for (let i = 0; i < 100; i++) {
@@ -120,20 +27,9 @@
         }
         throw new Error("__TAURI_INTERNALS__ 注入失败");
       }
-
-      /**
-       * 运行时网络收紧（内容安全的第二道闸，与安装期静态扫描互为冗余）：
-       * 播放包/数据包在本页上下文里求值执行，若无限制则可以直接用
-       * fetch/XHR/WebSocket 绕过 builtin_request 的协议/内网校验自由外联。
-       *
-       * 放行面（本页自身的运行需要）：
-       * - 同源站内路径（"/script/…" 的 fetch 装载）；
-       * - Tauri IPC 端点（http(s)://ipc.localhost、ipc:// —— invoke 底层走 fetch）。
-       * 其余一律拒绝（全局 fetch、XHR、WebSocket、EventSource、Worker、sendBeacon）。
-       */
       function lockDownNetwork() {
         // Native all-frame DocumentStart reports any capability it could not
-        // freeze. Never load/evaluate an untrusted bundle after such a failure.
+        // freeze. Require the network guard before initializing plugins.
         if (window.__qtRtcLockFailures !== undefined) {
           throw new Error("音源引擎禁网能力初始化失败");
         }
@@ -178,7 +74,7 @@
             }
             endpoint = readEndpoint(new NativeURL(raw, base.href));
           } catch {
-            return Promise.reject(new Error("音源包环境禁止直接网络请求，请使用 host.request"));
+            return Promise.reject(new Error("插件环境禁止直接网络请求，请使用 host.request"));
           }
           const noCredentials = endpoint.username === "" && endpoint.password === "";
           const isIpc = endpoint.port === "" && (
@@ -192,7 +88,7 @@
             endpoint.hostname === base.hostname && endpoint.port === base.port;
           if (!noCredentials || (!sameOrigin && !isIpc)) {
             return Promise.reject(
-              new Error("音源包环境禁止直接网络请求，请使用 host.request"),
+              new Error("插件环境禁止直接网络请求，请使用 host.request"),
             );
           }
           if (!nativeFetch) return Promise.reject(new Error("fetch 不可用"));
@@ -213,7 +109,7 @@
         }
         const deny = (name) =>
           function () {
-            throw new Error("音源包环境禁止使用 " + name);
+            throw new Error("插件环境禁止使用 " + name);
           };
         Object.defineProperty(window, "XMLHttpRequest", { value: deny("XMLHttpRequest"), writable: false, configurable: false });
         for (const name of ["WebSocket", "EventSource", "Worker", "SharedWorker"]) {
@@ -243,546 +139,129 @@
         }
       }
 
-      /** 解析包首行 __QT_PACK__ 包头注释（与宿主同口径；不合法返回 null） */
-      function parsePackHeader(text) {
-        const firstLine = String(text).split("\n")[0] || "";
-        if (!firstLine.startsWith(PACK_HEADER_PREFIX) || !firstLine.endsWith("*/")) {
-          return null;
-        }
-        let header = null;
-        try {
-          header = JSON.parse(firstLine.slice(PACK_HEADER_PREFIX.length, -2));
-        } catch {
-          return null;
-        }
-        if (!header || typeof header !== "object") return null;
-        const kind = String(header.kind || "");
-        const id = String(header.id || "");
-        const code = Number(header.versionCode) || 0;
-        if (kind !== "meta" && kind !== "play") return null;
-        if (!/^[a-z0-9-]{2,32}$/.test(id)) return null;
-        if (code < 1) return null;
-        return {
-          kind,
-          id,
-          name: String(header.name || ""),
-          versionCode: code,
-          versionName: String(header.versionName || ""),
-        };
+
+      async function loadOfficial(id, revision) {
+        const script = await invoke("source_plugin_read", { id, revision });
+        return new Function(script + "\nreturn QuietMusicPlugin.default;")();
       }
 
-      function packSnapshot() {
-        return activePack
-          ? { id: activePack.id, name: activePack.name, version: activePack.version, code: activePack.code }
-          : null;
-      }
-
-      function metaSnapshot() {
-        return { id: metaLoaded.id, code: metaLoaded.code, revision: metaLoaded.revision || "" };
-      }
-
-      function report(phase, extra) {
-        return emitToAll("source-engine-status", {
-          phase,
-          pack: packSnapshot(),
-          meta: metaSnapshot(),
-          ...(extra || {}),
+      function refresh(reload) {
+        const token = ++generation;
+        pending = pending.then(async () => {
+          if (reload || !runtime) {
+            runtime?.close();
+            runtime = undefined;
+            status = { phase: "booting", revision: 0, plugins: [], detail: null };
+            const state = await invoke("source_state");
+            legacyPending = state.legacyPending || [];
+            const plugins = [];
+            const errors = [];
+            const routes = Object.create(null);
+            for (const slot of state.plugins) {
+              if (slot.locked) continue;
+              try {
+                const meta = QuietMusicHost.validateManifest(slot.manifest);
+                plugins.push(slot);
+                const settings = state.routes?.[meta.platform];
+                if (settings) routes[meta.platform] = QuietMusicHost.validateRoute(settings, meta);
+              } catch (error) {
+                errors.push(String(error.message || error));
+              }
+            }
+            status.revision = state.revision;
+            status.detail = errors.join("；") || null;
+            status.plugins = plugins.filter(slot => slot.enabled && slot.manifest.format !== "lx").map(({ manifest }) => ({
+              id: manifest.id, platform: manifest.platform, code: manifest.versionCode, version: manifest.versionName,
+            }));
+            runtime = QuietMusicHost.create({
+              plugins, routes, platform: state.platform,
+              load: id => loadOfficial(id, state.revision),
+              loadExternal: id => invoke("source_plugin_external", { id, revision: state.revision }),
+              request: (url, options) => invoke("builtin_request", { url, options: options || null }),
+              onLoad(id, success) {
+                const revision = state.revision;
+                void invoke("source_plugin_report", { id, revision, success }).catch(() => {});
+                if (!success) void invoke("source_plugin_failed", { id, revision }).catch(() => {});
+              },
+            });
+          }
+          const policy = await invoke("source_policy_get");
+          await runtime.entries.setSourcePolicy(policy || { version: 1, enabled: null, order: [] });
+          status.phase = "ready";
+        }).catch(error => {
+          runtime?.close();
+          runtime = undefined;
+          status = { phase: "error", revision: 0, plugins: [], detail: String(error.message || error) };
+        }).then(() => {
+          if (token === generation) return emitToAll("source-engine-status", status);
         });
+        return pending;
       }
 
-      /** 读 v3 安装状态（source_install.rs）：{packs:[…], activeId, activeMetaId, …} */
-      async function readState() {
-        try {
-          const state = await invoke("source_state");
-          if (!state || !Array.isArray(state.packs)) return null;
-          return state;
-        } catch {
-          return null;
-        }
-      }
-
-      /** 计算 meta 槽目标：activeMetaId 指向的数据包；未装（url 空串）=
-       *  数据面下线，不再是内置基线。包版 URL 带 ?v=versionCode 破 import
-       *  缓存（同 id 原位更新后必须重新求值）。 */
-      function metaTarget(state) {
-        const active = state && typeof state.activeMetaId === "string" ? state.activeMetaId : "";
-        if (active) {
-          const packs = (state && state.packs) || [];
-          const pack = packs.find((p) => p && p.id === active && p.kind === "meta");
-          if (pack) {
-            const code = Number(pack.versionCode) || 0;
-            return {
-              id: active,
-              code,
-              url:
-                "/script/" +
-                encodeURIComponent(String(pack.dir || pack.id)) +
-                "/meta-bundle.js?v=" + code,
-            };
-          }
-        }
-        return { id: "", code: 0, url: "" };
-      }
-
-      /**
-       * 装载 meta 槽（boot 与每次 source-meta-changed 共用）：
-       * 未装 → 清空数据面（entries=null，干净态不报错）；装了 → 取目标文本
-       * （no-store）→ 包版校验包头身份 → 动态 import → bundleInfo 契约自检
-       * （name=meta-bundle 且 hostApiVersion=1）。装载失败抛错由调用方上报。
-       */
-      async function loadMeta(state) {
-        const target = metaTarget(state);
-        if (!target.url) {
-          entries = null;
-          metaLoaded = { id: "", code: 0, revision: "" };
-          metaError = null;
-          return;
-        }
-        const res = await fetch(target.url, { cache: "no-store" });
-        if (!res.ok) throw new Error("数据包文件读取失败: HTTP " + res.status);
-        const text = await res.text();
-        if (target.id) {
-          const header = parsePackHeader(text);
-          if (!header || header.kind !== "meta") {
-            throw new Error("数据包包头非法（首行缺少 __QT_PACK__ meta 包头）");
-          }
-          if (header.id !== target.id) {
-            throw new Error("数据包 id 不符: " + header.id);
-          }
-          target.code = header.versionCode;
-        }
-        const mod = await import(target.url);
-        const e = (mod && mod.__qtEntries) || globalThis.__qtEntries || null;
-        if (!e || typeof e.bundleInfo !== "function") {
-          throw new Error("meta-bundle 数据入口注册失败");
-        }
-        const info = JSON.parse(await e.bundleInfo({}));
-        if (
-          !info ||
-          info.name !== "meta-bundle" ||
-          Number(info.hostApiVersion) !== 1
-        ) {
-          throw new Error(
-            "数据包契约不符: name=" +
-              (info && info.name) +
-              " hostApiVersion=" +
-              (info && info.hostApiVersion),
-          );
-        }
-        entries = e;
-        await refreshSourcePolicy();
-        metaLoaded = {
-          id: target.id,
-          code: target.code || 0,
-          revision: String((info && (info.metaRevision || info.version)) || ""),
-        };
-        metaError = null;
-        await invoke("source_meta_loaded", {
-          packId: target.id,
-          code: metaLoaded.code,
-        }).catch(() => {});
-      }
-
-      /** 数据包装载失败 → 上报 + 本页立刻下线数据面（entries 清空，数据接口
-       *  按「未安装」口径报错）。Rust 收到后按更新现场回滚 .prev / 清空数据槽
-       *  并广播 source-meta-changed，本页 onMetaChanged 装回旧版或进入未装态。 */
-      async function metaFailed(state, detail) {
-        entries = null;
-        metaLoaded = { id: "", code: 0, revision: "" };
-        metaError = detail;
-        await invoke("source_meta_load_failed", {
-          packId: metaTarget(state).id,
-          error: detail,
-        }).catch(() => {});
-      }
-
-      /** 根目录 chain.json 覆盖层（开发/调链用；无则用播放包内置默认链） */
-      async function rootChainOverlay() {
-        try {
-          const overlay = await invoke("source_chain_overlay");
-          return typeof overlay === "string" && overlay.trim() ? overlay : null;
-        } catch {
-          return null;
-        }
-      }
-
-      /** 播放包自带 chain.json（manifest 分发场景；包内覆盖层优先于根覆盖层） */
-      async function packChainOverlay(dir) {
-        try {
-          const res = await fetch(
-            "/script/" + encodeURIComponent(String(dir)) + "/chain.json",
-            { cache: "no-store" },
-          );
-          if (!res.ok) return null;
-          const text = await res.text();
-          return text.trim() ? text : null;
-        } catch {
-          return null;
-        }
-      }
-
-      /**
-       * 装配当前生效的播放包（boot / source-pack-changed / meta 重载后共用）。
-       *
-       * - 未选生效包 → 卸载引擎内残留并回到「数据可用 / 取链未装」态；
-       * - 装配失败 → 上报 source_pack_load_failed（更新现场由 Rust 自动回滚
-       *   .prev 并广播换包；手动装的包保留在列表里等用户处理）；
-       * - smoke=true 时追加真实取链冒烟；通过后 source_pack_verified 收摊更新现场。
-       */
-      async function applyActivePack(state, smoke) {
-        // 数据面未就绪（未装数据包/装载失败）：installPlayPack 与冒烟都依赖
-        // meta entries，装配无从谈起——回到「未装配」态且不误报播放包失败。
-        if (!entries) {
-          activePack = null;
-          packError = null;
-          return;
-        }
-        const packs = (state && state.packs) || [];
-        const pack = packs.find((p) => p && p.id === state.activeId && p.kind === "play") || null;
-        if (!pack) {
-          if (entries && typeof entries.uninstallPlayPack === "function") {
-            try {
-              await entries.uninstallPlayPack({});
-            } catch {
-              /* 引擎内本就没有包，忽略 */
-            }
-          }
-          activePack = null;
-          packError = null;
-          return;
-        }
-        try {
-          const res = await fetch(
-            "/script/" + encodeURIComponent(String(pack.dir)) + "/play-bundle.js",
-            { cache: "no-store" },
-          );
-          if (!res.ok) throw new Error("播放包文件读取失败: HTTP " + res.status);
-          const code = await res.text();
-          const installed = JSON.parse(entries.installPlayPack({ code }));
-          await refreshSourcePolicy();
-          const overlay =
-            (await packChainOverlay(pack.dir)) || (await rootChainOverlay());
-          if (overlay) entries.loadChain(overlay);
-          activePack = {
-            id: String(pack.id),
-            code: Number(pack.versionCode) || 0,
-            name: (installed.playPack && installed.playPack.name) || "",
-            version: (installed.playPack && installed.playPack.version) || "",
-          };
-          packError = null;
-          // 把装配出的真实名/版本回填给设置页展示（如 chain.11）
-          await invoke("source_pack_describe", {
-            packId: pack.id,
-            name: activePack.name,
-            version: activePack.version,
-          }).catch(() => {});
-          if (smoke) await networkSmoke();
-          if (smoke) {
-            await invoke("source_pack_verified", { packId: pack.id }).catch(() => {});
-          }
-        } catch (err) {
-          const detail = String((err && err.message) || err);
-          activePack = null;
-          packError = detail;
-          await invoke("source_pack_load_failed", {
-            packId: pack.id,
-            error: detail,
-          }).catch(() => {});
-        }
-      }
-
-      /**
-       * 真实取链冒烟（v3 口径）：搜索“晴天”取前 5 首做候选，任一首
-       * getPlayUrl + Range 预检通过 = 通过（每首最多 2 次）；候选为空 =
-       * 跳过（不下结论）。全部失败抛错 → 上层按更新失败回滚。
-       */
-      async function networkSmoke() {
-        const status = await sourcePolicyStatus();
-        if (policyError || (policyConfigured() && (!status.metaSupported || status.playSupported === false))) return;
-        const token = policyEpoch;
-        let candidates = [];
-        let smokeSource = "";
-        try {
-          const registry = JSON.parse(await entries.sourceRegistry({}));
-          const ids = (registry.sources || []).map(item => item.id);
-          smokeSource = orderedPolicySources(ids)[0] || "";
-          if (!smokeSource) return; // 全部关闭：只验装配，不为了冒烟偷偷启用平台。
-          const searched = JSON.parse(
-            await entries.search({
-              source: smokeSource,
-              keyword: SMOKE_KEYWORD,
-              page: 1,
-              size: SMOKE_SIZE,
-            }),
-          );
-          const list = searched && Array.isArray(searched.list) ? searched.list : [];
-          candidates = list.slice(0, SMOKE_SIZE);
-        } catch {
-          candidates = [];
-        }
-        if (!candidates.length) return; // 候选为空：视为通过（不下结论）
-        let lastError = "冒烟取链全部失败";
-        for (const song of candidates) {
-          for (let attempt = 0; attempt < SMOKE_ATTEMPTS; attempt++) {
-            if (token !== policyEpoch) return;
-            try {
-              const resolved = JSON.parse(
-                await entries.getPlayUrl({
-                  platform: String(song.platform || smokeSource),
-                  id: song.id,
-                  name: song.name,
-                  singer: song.singer || "",
-                  album: song.album || "",
-                  quality: "128",
-                  duration: Number(song.interval) || 0,
-                }),
-              );
-              if (!resolved || !resolved.url) throw new Error("取链返回空");
-              if (token !== policyEpoch) return;
-              const checked = JSON.parse(await entries.verifyPlayable({ url: resolved.url }));
-              if (!checked || checked.ok !== true) {
-                throw new Error("Range 预检失败: HTTP " + (checked && checked.status));
-              }
-              // 官方播放包上报冒烟结果（manifest 通道的服务端观测）
-              if (activePack && activePack.id === "play-official") {
-                await invoke("source_report", {
-                  sourceVersionCode: activePack.code,
-                  result: "ok",
-                  detail: "",
-                }).catch(() => {});
-              }
-              return;
-            } catch (err) {
-              lastError = String((err && err.message) || err);
-            }
-          }
-        }
-        if (token !== policyEpoch) return;
-        throw new Error("冒烟失败（“" + SMOKE_KEYWORD + "”前 " + candidates.length + " 首全部取链失败）：" + lastError);
-      }
-
-      async function boot() {
-        await report("booting");
-        await refreshSourcePolicy();
-        // 1) 宿主钩子必须先于 meta-bundle 注入（meta 顶层见到 __qtHost 才自注册）
-        globalThis.__qtHost = {
-          request: (url, options) => {
-            if (policyLoading) return Promise.reject(new Error("音乐源设置正在应用，请重试"));
-            if (policyError) return Promise.reject(new Error(policyError));
-            if (policyConfigured() && (!entries || typeof entries.setSourcePolicy !== "function")) {
-              return Promise.reject(new Error(POLICY_UPGRADE));
-            }
-            return invoke("builtin_request", { url, options: options || null });
-          },
-          platform: 1103,
-          // 包内诊断日志（如扫码 803 凭据提取失败的定位短语）→ 本地文件日志；
-          // 只写短语不落凭据值（包侧 AuthLog 契约），且绝不上报后端
-          log: (message) => {
-            void invoke("source_engine_log", { message: String(message) }).catch(() => {});
-          },
-        };
-        // 2) meta 槽：未装 = 数据面下线（干净态）；装载失败 → 上报 + 下线
-        const state = await readState();
-        try {
-          await loadMeta(state);
-        } catch (err) {
-          const detail = String((err && err.message) || err);
-          await metaFailed(state, detail);
-          phaseDetail = "数据包装载失败: " + detail;
-        }
-        // 3) 播放槽（meta 数据面就绪才装配；未装 meta 时取链同样按「未安装」口径报错）
-        await applyActivePack(
-          state,
-          new URLSearchParams(location.search).get("smoke") === "1",
-        );
-        phase = "ready";
-        await report("ready", { detail: packError || metaError || phaseDetail || null });
-      }
-
-      /** 宿主窗口 RPC：source-engine-request → source-engine-response（广播应答）。
-       *  任意窗口（主窗口 / 桌面歌词等副窗口）都可能发请求；requestId 由发起端
-       *  生成——音源面为 `<窗口label>#<序号>` 字符串，账号面沿用负数，两者都回。
-       *  kind "status" = 查询当前生命周期（client 绑定晚于引擎启动也能对齐状态）；
-       *  kind "resolve" = 取链（url "" = 失败/未装播放包；line = 本次命中的线路，
-       *                    null = 未知；referer = 宿主取字节要带的头（空串 = 不发）；
-        *                    error = 逐线路 trace 或「未安装」口径）；
-       *  kind "invoke"  = 数据接口（meta 入口名 + JSON 参数，result 为 JSON 文本）。 */
       async function onRequest(event) {
-        const payload = (event && event.payload) || {};
-        const requestId = payload.requestId;
-        if (typeof requestId !== "number" && typeof requestId !== "string") return;
-        if (payload.kind === "status") {
-          await emitToAll("source-engine-response", {
-            requestId,
-            phase,
-            code: activePack ? activePack.code : null,
-            detail: packError || metaError || phaseDetail,
-            pack: packSnapshot(),
-            meta: metaSnapshot(),
-          });
-          return;
-        }
-        if (payload.kind === "invoke") {
-          let result = null;
-          let error = null;
-          try {
-            const name = payload.entry == null ? "" : String(payload.entry);
-            if (name === "sourcePolicyStatus") {
-              if (payload.args && payload.args.refresh === true) await refreshSourcePolicy();
-              result = JSON.stringify(await sourcePolicyStatus());
-              await emitToAll("source-engine-response", { requestId, result, error });
-              return;
-            }
-            await guardSourcePolicy(name);
-            const token = policyEpoch;
-            const fn = entries ? entries[name] : null;
-            if (typeof fn !== "function") {
-              throw new Error(
-                entries
-                  ? "入口不存在: " + name
-                  : "未安装数据包，数据接口不可用（首页可安装）: " + name,
-              );
-            }
-            result = await fn(payload.args || {});
-            if (!LOCAL_ENTRIES.has(name)) assertPolicyEpoch(token);
-          } catch (err) {
-            result = null;
-            error = String((err && err.message) || err);
-          }
-          await emitToAll("source-engine-response", { requestId, result, error });
-          return;
-        }
-        // 取链统一走 meta 的 getPlayUrl（未装播放包时它按统一口径抛错）：
-        // 应答里 url + line（本次命中的线路 {id,name,kind}）+ referer（宿主取
-        // 字节要带的头，空串 = 不发）+ size/actualQuality（Range 预检实测的
-        // 文件总字节数与按实测码率重标后的档位，见《MusicFree 对照》§4 第 3 项）；
-        // 失败带 error = 逐线路 trace（哪条线死链/超时/预算耗尽未跑、跨源兜底有没有跑）
-        // 或「未安装播放音源包：…」的安装引导。
-        let url = "";
-        let line = null;
-        let error = null;
-        // referer：宿主（播放 range_reader / 下载 download.rs）拿这个地址去 CDN
-        // 取字节时要带的头，由包按源声明下发；空串 = 不发（宿主不许自己按域名猜）
-        let referer = "";
-        // size / actualQuality：包侧 Range 预检的实测结果，原样转发给宿主。
-        // size 为 null = 本次没读到总长（206 无 content-range、403/416 放行），
-        // actualQuality 此时等于请求档 —— 上层按请求档处理，不许自己猜一个。
-        let size = null;
-        let actualQuality = "";
-        // officialNote：官方前置线路的尝试结论（诊断用；空串 = 官方命中或未参与）。
-        // 官方失败会静默落回第三方链，宿主只看得到命中的线路名——把「为什么没
-        // 走官方」透给 UI（2026-10-25 用户排查 QQ 官方线路未生效时没法自查）。
-        let officialNote = "";
-        if (!entries) {
-          error = "未安装数据包，在线播放不可用（首页可安装）";
-        }
+        const payload = event?.payload || {};
+        const { requestId, kind, entry, args } = payload;
+        if (typeof requestId !== "string" && typeof requestId !== "number") return;
+        const reply = data => emitToAll("source-engine-response", { requestId, ...data });
         try {
-          if (entries && typeof payload.source === "string") {
-            await guardSourcePolicy("getPlayUrl");
-            const token = policyEpoch;
+          if (entry === "sourcePolicyStatus" && args?.refresh === true) await refresh(false);
+          await pending;
+          if (kind === "status") return reply(status);
+          if (entry === "inspectExternalPlugin") {
+            const token = args.token;
+            const source = await invoke("source_plugin_external", { token });
+            const state = await invoke("source_state");
+            const meta = await QuietMusicCompat.inspect(source, state.platform);
+            const manifest = QuietMusicHost.validateManifest(meta);
+            const preview = await invoke("source_plugin_identified", { token, manifest });
+            return reply({ result: JSON.stringify(preview) });
+          }
+          if (entry === "validatePluginRoute") {
+            QuietMusicHost.validateRoute(args.route, args.manifest);
+            return reply({ result: JSON.stringify({ ok: true }) });
+          }
+          if (entry === "validatePluginManifest") {
+            QuietMusicHost.validateManifest(args.manifest);
+            return reply({ result: JSON.stringify({ ok: true }) });
+          }
+          if (entry === "defaultPluginRoutes") {
+            return reply({ result: JSON.stringify({ fallback: QuietMusicHost.defaultRoutes(args.platform) }) });
+          }
+          if (!runtime) throw new Error(status.detail || "插件引擎尚未就绪");
+          if (entry === "sourcePolicyStatus") {
+            return reply({ result: JSON.stringify({ metaSupported: true, playSupported: true, message: "" }) });
+          }
+          const token = generation;
+          let output;
+          if (kind === "invoke") {
+            const fn = runtime.entries[entry];
+            if (typeof fn !== "function" || entry === "setSourcePolicy") throw new Error("入口不存在: " + entry);
+            output = { result: await fn(args || {}) };
+            if (entry === "sourceRegistry" && legacyPending.length) {
+              output.result = JSON.stringify({ ...JSON.parse(output.result), legacyPending });
+            }
+          } else if (kind === "resolve") {
             const song = payload.song || {};
-            const parsed = JSON.parse(
-              await entries.getPlayUrl({
-                platform: payload.source,
-                id: song.id,
-                name: song.name,
-                singer: song.singer,
-                album: song.album,
-                quality: payload.quality,
-                duration: song.interval,
-                // kg 各档 hash 载体（v15 官方线路按档取 hash 匹配）
-                musicId: song.musicId,
-                version: song.version,
-                isrc: song.isrc,
-                durationReliable: song.durationReliable,
-              }),
-            );
-            assertPolicyEpoch(token);
-            url = parsed.url || "";
-            line = parsed.line || null;
-            referer = typeof parsed.referer === "string" ? parsed.referer : "";
-            size = typeof parsed.size === "number" && isFinite(parsed.size) ? parsed.size : null;
-            actualQuality = typeof parsed.actualQuality === "string" ? parsed.actualQuality : "";
-            officialNote = typeof parsed.officialNote === "string" ? parsed.officialNote : "";
-          }
-        } catch (err) {
-          url = "";
-          line = null;
-          referer = "";
-          size = null;
-          actualQuality = "";
-          officialNote = "";
-          error = String((err && err.message) || err);
+            output = JSON.parse(await runtime.entries.getPlayUrl({
+              ...song, platform: payload.source, duration: song.interval, quality: payload.quality,
+              preferred: payload.preferred, purpose: payload.purpose, refresh: payload.refresh, ceiling: payload.ceiling,
+            }));
+          } else throw new Error("请求类型无效");
+          if (generation !== token) throw new Error("音乐源设置已变化，请重试");
+          await reply(output);
+        } catch (error) {
+          await reply({ url: "", result: null, error: String(error.message || error) });
         }
-        await emitToAll("source-engine-response", {
-          requestId,
-          url,
-          line,
-          error,
-          referer,
-          size,
-          actualQuality,
-          officialNote,
-        });
       }
 
-      /** Rust 在包列表/播放槽变化后广播：热切换播放包，无需重启应用 */
-      async function onPackChanged() {
-        if (!entries || phase !== "ready") return;
-        const state = await readState();
-        await applyActivePack(state, true);
-        await report("ready", { detail: packError || metaError || phaseDetail || null });
+      for (const [event, handler] of [
+        ["source-engine-request", onRequest],
+        ["source-plugins-changed", () => refresh(true)],
+        ["source-policy-changed", () => refresh(false)],
+      ]) {
+        await invoke("plugin:event|listen", { event, target: { kind: "Any" }, handler: transformCallback(handler) });
       }
-
-      /** Rust 在数据槽变化后广播（安装/启用/卸载/回滚数据包）：
-       *  幂等：目标没变（同 id 同 code）直接跳过；变了则重装 meta 槽 +
-       *  在全新 meta 上下文里重装播放包（不再冒烟——播放包此前已验证）。 */
-      async function onMetaChanged() {
-        if (phase !== "ready") return;
-        const state = await readState();
-        const target = metaTarget(state);
-        if (metaLoaded.id === target.id && metaLoaded.code === target.code && entries) {
-          return;
-        }
-        try {
-          await loadMeta(state);
-        } catch (err) {
-          const detail = String((err && err.message) || err);
-          await metaFailed(state, detail);
-          phaseDetail = "数据包装载失败: " + detail;
-        }
-        await applyActivePack(state, false);
-        await report("ready", { detail: packError || metaError || phaseDetail || null });
-      }
-
-      await invoke("plugin:event|listen", {
-        event: "source-engine-request",
-        target: { kind: "Any" },
-        handler: transformCallback(onRequest),
-      }).catch(() => {});
-      await invoke("plugin:event|listen", {
-        event: "source-policy-changed",
-        target: { kind: "Any" },
-        handler: transformCallback(() => { void refreshSourcePolicy(); }),
-      }).catch(() => {});
-      await invoke("plugin:event|listen", {
-        event: "source-pack-changed",
-        target: { kind: "Any" },
-        handler: transformCallback(onPackChanged),
-      }).catch(() => {});
-      await invoke("plugin:event|listen", {
-        event: "source-meta-changed",
-        target: { kind: "Any" },
-        handler: transformCallback(onMetaChanged),
-      }).catch(() => {});
-
-      try {
-        await boot();
-      } catch (err) {
-        phase = "error";
-        phaseDetail = String((err && err.message) || err);
-        await report("error", { detail: phaseDetail }).catch(() => {});
-      }
+      await refresh(true);
     </script>
   </body>
 </html>

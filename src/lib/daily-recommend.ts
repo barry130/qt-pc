@@ -963,7 +963,7 @@ async function loadPlaylistTracks(): Promise<{ tracks: Track[]; names: string[] 
         : ((await getPlaylistDetail(playlist.platform, playlist.id)).tracks ?? []);
       return tracks.slice(0, PLAYLIST_TRACKS_MAX);
     } catch {
-      // 在线歌单可能因为音源包缺失/网络失败读不到 —— 少一个歌单不影响出歌
+      // 在线歌单可能因为音源插件缺失/网络失败读不到 —— 少一个歌单不影响出歌
       return [] as Track[];
     }
   });
@@ -1210,7 +1210,7 @@ function pickStyleOptions(categories: PlaylistCategory[]): DailyStyleOption[] {
  * ⓪ 收藏里的歌（喜欢的单曲 + 收藏歌单，**心动模式的主力**）—— 这些歌本来就是
  *    用户明确喜欢的，直接入池，不用再搜；
  * ① 常听/收藏歌手的其它歌（`getArtistSongs`，当前音源，负责"深"）；
- * ② 按歌手名跨源搜（数据包 `searchMany` 入口，**全部音源**，负责"广" —— 用户要求
+ * ② 按歌手名跨源搜（音源插件 `searchMany` 入口，**全部音源**，负责"广" —— 用户要求
  *    "歌曲可以是全部音源的"，这一路才是真正跨源的那条）；
  * ③ 全部音源的最新音乐（`getAllLatestSongs`，探索模式的主力，也是没有播放历史
  *    时唯一能出歌的来源）。
@@ -1264,16 +1264,17 @@ export async function buildCandidatePool(
           }
         });
   // ---- ② 按歌手名跨源搜（全部音源，负责"广"）----
-  // 关键词扇出交给数据包的 `searchMany` 入口：一次 invoke 内完成「多个歌手 × 四源」，
+  // 关键词扇出交给音源插件的 `searchMany` 入口：一次 invoke 内完成「多个歌手 × 四源」，
   // 并发上限/单源超时/逐词失败隔离都在音源层实现一份（PC 与安卓共用，不再各写一套）。
   // 按 SEARCH_CONCURRENCY 分块调用：块内由包并发，块间串行 —— 这样单块超时或失败
   // 只影响这一块，与旧实现「每个歌手各自失败」的容错粒度一致。
   const bySearch: Track[][] = [];
-  // 聚合搜索只查用户勾选的音源（设置 → 音源包 → 聚合搜索音源；null = 全部）
+  // 聚合搜索只查用户勾选的音源（设置 → 插件中心 → 聚合搜索音源；null = 全部）
   const aggSources = (await readAggregateSources()) ?? undefined;
   for (let start = 0; start < singers.length; start += SEARCH_CONCURRENCY) {
     const chunk = singers.slice(start, start + SEARCH_CONCURRENCY);
     try {
+      if (aggSources?.length === 0) continue;
       const result = await searchManyBatches(chunk, 1, CROSS_SOURCE_PER_SINGER, {
         concurrency: SEARCH_CONCURRENCY,
         sources: aggSources,
@@ -1282,7 +1283,7 @@ export async function buildCandidatePool(
         ...result.groups.map((group) => group.batches.flatMap((batch) => batch.tracks)),
       );
     } catch {
-      // 数据包整体不可用（引擎重启/超时）：这一块按空结果处理，其它块照常
+      // 音源插件整体不可用（引擎重启/超时）：这一块按空结果处理，其它块照常
       bySearch.push(...chunk.map(() => [] as Track[]));
     } finally {
       chunk.forEach(() => tick());
@@ -2559,7 +2560,7 @@ export async function generateDailyRecommend(
     const report = (text: string, context?: AccountRecommendationContext): void => {
       assertCurrent(context); options.onProgress?.(text); assertCurrent(context);
     };
-    report("正在确认平台账号与音源包…");
+    report("正在确认平台账号与音源插件…");
     const context = await getAccountRecommendationContext("daily");
     assertCurrent(context);
     if (!options.force) {
@@ -2702,7 +2703,7 @@ export async function generateDailyRecommend(
       items: [],
       notice: coldStart
         ? "音源没有返回内容：点上面的风格标签试试，或稍后重试。"
-        : "音源搜索没有结果，检查一下音源包是否正常。",
+        : "音源搜索没有结果，检查一下音源插件是否正常。",
       coldStart,
       styleOptions,
       styleSeeds,

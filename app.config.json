@@ -19,8 +19,8 @@
     "name": "3.1.2",
     "code": 312
   },
-  "sourcePack": {
-    "hostApiVersion": 1
+  "sourcePlugin": {
+    "hostApiVersion": 2
   },
   "backend": {
     "dev": "http://localhost:27000/api/v1/",

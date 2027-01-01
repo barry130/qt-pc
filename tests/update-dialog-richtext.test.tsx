@@ -11,9 +11,11 @@
  * 4. 说明为空时仍显示「暂无更新说明」。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 
 vi.mock("@/services/ipc", () => ({
+  astralAppUpdate: vi.fn(),
+  getAppVersion: vi.fn(async () => ({ versionCode: 312, versionName: "3.1.2" })),
   onUpdateDownloadProgress: vi.fn(async () => () => undefined),
   resolveUpdateUrl: vi.fn(async () => ({ downloadUrl: "https://example.com/app.exe" })),
   downloadUpdateFile: vi.fn(async () => "C:/tmp/app.exe"),
@@ -21,6 +23,8 @@ vi.mock("@/services/ipc", () => ({
   runUpdateBrowser: vi.fn(async () => undefined),
 }));
 
+import { runCheck } from "@/hooks/useUpdateCheck";
+import { astralAppUpdate, runUpdateBrowser } from "@/services/ipc";
 import { UpdateDialog } from "@/components/update/UpdateDialog";
 import { useUpdateStore } from "@/stores/update";
 import type { AppUpdateInfo } from "@/types";
@@ -92,5 +96,100 @@ describe("更新弹窗的富文本更新说明", () => {
   it("说明为空：仍然显示「暂无更新说明」", () => {
     show("   ");
     expect(screen.getByText("暂无更新说明")).toBeTruthy();
+  });
+});
+
+describe("更新提醒策略", () => {
+  const request = vi.mocked(astralAppUpdate);
+  const { setUpdate, dismiss } = useUpdateStore.getState();
+  beforeEach(() => {
+    request.mockReset();
+    useUpdateStore.setState({ info: null, dismissed: false, deferredAt: 0 });
+  });
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+    localStorage.removeItem("qt-app-update-deferred-at");
+  });
+
+  it("明确选择暂不后跨版本延后七天，手动检查仍可打开，时间回拨时忽略未来记录", async () => {
+    const at = 1800000000000;
+    const now = vi.spyOn(Date, "now").mockReturnValue(at);
+    show("旧公告");
+    fireEvent.click(screen.getByText("暂不更新"));
+    expect(screen.queryByText("旧公告")).toBeNull();
+    expect(localStorage.getItem("qt-app-update-deferred-at")).toBe(String(at));
+    cleanup();
+    const later = info({ versionCode: 260102, versionInfo: "新公告" });
+    request.mockResolvedValue(later);
+    now.mockReturnValue(at + 7 * 86400000 - 1);
+    await runCheck(setUpdate, true);
+    expect(useUpdateStore.getState().dismissed).toBe(true);
+    await runCheck(setUpdate);
+    render(<UpdateDialog />);
+    expect(screen.getByText("新公告")).toBeTruthy();
+    cleanup();
+    now.mockReturnValue(at + 7 * 86400000);
+    setUpdate(later, true);
+    expect(useUpdateStore.getState().dismissed).toBe(false);
+    now.mockReturnValue(at - 1);
+    setUpdate(later, true);
+    expect(useUpdateStore.getState().dismissed).toBe(false);
+  });
+
+  it("自动检查尊重提醒类型，强制更新始终显示，网络异常保留当前结果", async () => {
+    for (const updateType of ["2", "3"]) {
+      setUpdate(info({ updateType }), true);
+      expect(useUpdateStore.getState().dismissed).toBe(true);
+    }
+    const forced = info({ updateType: "3", isForce: 1 });
+    useUpdateStore.setState({ deferredAt: Date.now() });
+    setUpdate(forced, true);
+    dismiss("later");
+    expect(useUpdateStore.getState().dismissed).toBe(false);
+    request.mockRejectedValueOnce(new Error("offline"));
+    await expect(runCheck(setUpdate)).rejects.toThrow("offline");
+    expect(useUpdateStore.getState().info).toEqual(forced);
+  });
+
+  it("Windows 仅有下载页时只显示浏览器入口，空链接不启动安装", async () => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows NT 10.0");
+    request.mockResolvedValueOnce({ ...info(), downloadUrl: null, browserUrl: " https://example.com/download " });
+    await runCheck(setUpdate);
+    render(<UpdateDialog />);
+    expect(screen.queryByText("立即更新")).toBeNull();
+    fireEvent.click(screen.getByText("浏览器下载"));
+    expect(runUpdateBrowser).toHaveBeenCalledWith("https://example.com/download");
+    cleanup();
+
+    request.mockResolvedValueOnce({ ...info(), downloadUrl: "  ", browserUrl: null });
+    await runCheck(setUpdate);
+    render(<UpdateDialog />);
+    expect(screen.queryByText("立即更新")).toBeNull();
+    expect(screen.queryByText("浏览器下载")).toBeNull();
+    expect(screen.getByText(/未提供本平台的下载地址/)).toBeTruthy();
+  });
+
+  it("Windows 仅有安装包时可直接更新，浏览器也使用当前架构直链", async () => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows NT 10.0");
+    request.mockResolvedValueOnce({ ...info(), browserUrl: null });
+    await runCheck(setUpdate);
+    render(<UpdateDialog />);
+    expect(screen.getByText("立即更新")).toBeTruthy();
+    fireEvent.click(screen.getByText("浏览器下载"));
+    expect(runUpdateBrowser).toHaveBeenCalledWith("https://example.com/app.exe");
+  });
+
+  it("同版与旧版不升级，手动检查与启动检查重叠时总是展示一次", async () => {
+    for (const versionCode of [311, 312]) {
+      request.mockResolvedValueOnce(info({ versionCode }));
+      expect(await runCheck(setUpdate)).toBeNull();
+    }
+    request.mockClear().mockResolvedValueOnce(info({ updateType: "2" }));
+    await Promise.all([runCheck(setUpdate, true), runCheck(setUpdate)]);
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(useUpdateStore.getState().dismissed).toBe(false);
+    dismiss("installed");
+    expect(useUpdateStore.getState().deferredAt).toBe(0);
   });
 });

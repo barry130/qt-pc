@@ -9,7 +9,7 @@ import { cn } from "@/lib/utils";
 
 /**
  * 标题栏音源切换器（DESIGN §6.2）——音源全局状态的唯一入口。
- * 选项清单来自数据包注册表（stores/sourceRegistry.ts），本端不内置音源列表；
+ * 选项清单来自音源插件注册表（stores/sourceRegistry.ts），本端不内置音源列表；
  * 注册表未加载完成前列表为空，当前项展示名兜底「未知」。
  *
  * **切换不整页重载**（2026-10-06：同日早先的 `location.reload()` 方案撤掉）。
@@ -18,7 +18,7 @@ import { cn } from "@/lib/utils";
  * 重新弹出——用户明确要求 astral 部分只在启动时加载，切源只刷新第三方
  * 音源数据。改为响应式重拉：依赖 activeSourceId 的页面自己重取——
  * 发现/每日新歌/歌单广场/榜单四个常驻页都把它写进了数据 effect 依赖
- * （数据包装卸另有 generation 世代驱动），搜索页的 run callback 随 id 变化
+ * （音源插件装卸另有 generation 世代驱动），搜索页的 run callback 随 id 变化
  * 触发 URL effect 重搜当前词；本地页、播放队列与正在播的曲目不受影响
  * （曲目的 platform 是它自己的属性，跨源播放本就合法）。历史包袱（每源
  * 能力快照、请求结果就地转换）都按源隔离，reload 并不能额外「收干净」。
@@ -73,7 +73,7 @@ export function MusicSourceSwitcher(): React.JSX.Element {
           className="qt-dropdown-scroll absolute left-1/2 top-full z-50 mt-1 w-36 -translate-x-1/2 rounded-xl border border-border bg-popover/95 p-1 shadow-raised backdrop-blur-xl codex:bg-popover codex:backdrop-blur-none"
         >
           {sources.length === 0 && (
-            <li className="px-3 py-1.5 text-xs text-muted-foreground">数据包未就绪</li>
+            <li className="px-3 py-1.5 text-xs text-muted-foreground">音源插件未就绪</li>
           )}
           {[...sources.filter((source) => source.id !== "local"), { id: "local", name: "本地音乐" }].map((s) => (
             <li key={s.id}>

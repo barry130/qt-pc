@@ -7,13 +7,14 @@ const state = vi.hoisted(() => ({
   reads: [] as string[],
   writes: [] as { key: string; value: string }[],
   readThrows: false,
+  pending: null as Promise<string | null> | null,
 }));
 
 vi.mock("@/services/ipc", () => ({
   getSetting: (key: string) => {
     state.reads.push(key);
     if (state.readThrows) return Promise.reject(new Error("db boom"));
-    return Promise.resolve(state.store.get(key) ?? null);
+    return state.pending ?? Promise.resolve(state.store.get(key) ?? null);
   },
   setSetting: (key: string, value: string) => {
     state.writes.push({ key, value });
@@ -79,6 +80,7 @@ describe("readAggregateSources / saveAggregateSources", () => {
     state.reads.length = 0;
     state.writes.length = 0;
     state.readThrows = false;
+    state.pending = null;
     resetAggregateSourcesCache();
   });
 
@@ -118,8 +120,27 @@ describe("readAggregateSources / saveAggregateSources", () => {
     await expect(readAggregateSources()).resolves.toEqual(["kg", "qq"]);
   });
 
-  it("保存全选（空数组）写成空串，读回来是「全部音源」", async () => {
+  it("首次读取晚于保存返回时保留新值，包括全选", async () => {
+    let finish!: (raw: string) => void;
+    state.pending = new Promise((resolve) => { finish = resolve; });
+    const reading = readAggregateSources();
+    await saveAggregateSources(null);
+    finish('["qq"]');
+    await expect(reading).resolves.toBeNull();
+    await expect(readAggregateSources()).resolves.toBeNull();
+  });
+
+  it("明确全关跨重启保留，旧数组和未知格式按全选处理", async () => {
     await saveAggregateSources([]);
+    expect(JSON.parse(state.writes[0].value)).toEqual({ version: 1, sources: [] });
+    resetAggregateSourcesCache();
+    await expect(readAggregateSources()).resolves.toEqual([]);
+    expect(parseAggregateSources("[]")).toBeNull();
+    expect(parseAggregateSources('{"version":2,"sources":[]}')).toBeNull();
+  });
+
+  it("保存全选（null）写成空串，读回来是「全部音源」", async () => {
+    await saveAggregateSources(null);
     expect(state.writes[0]).toEqual({ key: AGGREGATE_SOURCES_KEY, value: "" });
     resetAggregateSourcesCache();
     await expect(readAggregateSources()).resolves.toBeNull();

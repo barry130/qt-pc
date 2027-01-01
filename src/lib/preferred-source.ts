@@ -1,12 +1,13 @@
+import type { LineRef, PreferredLine } from "@/source-scripts/source-update";
 import type { Track } from "@/types";
 import { getSetting, setSetting } from "@/services/ipc";
 
 const KEY = "qt-song-source-choice-v1";
 const REVISION_KEY = KEY + ":revision";
-type Entry = { key: string; track: Track };
+type Entry = { key: string; track: Track; line?: LineRef };
 let cachedRaw: string | null | undefined;
 let cachedEntries: Entry[] = [];
-let cachedIndex = new Map<string, Track>();
+let cachedIndex = new Map<string, Entry>();
 let mutationEpoch = 0;
 let pendingRead: { epoch: number; promise: Promise<string | null> } | null = null;
 let pendingMigration: Promise<{ entries: Entry[]; epoch: number }> | null = null;
@@ -16,11 +17,21 @@ function clean(value: unknown): Track | null {
   if (!value || typeof value !== "object") return null;
   const t = value as Partial<Track>;
   if (typeof t.id !== "string" || !t.id || typeof t.platform !== "string" || !t.platform || t.platform === "local" || t.platform === "podcast") return null;
-  return { id: t.id, platform: t.platform, title: typeof t.title === "string" ? t.title : "", singer: typeof t.singer === "string" ? t.singer : "", album: typeof t.album === "string" ? t.album : "", picUrl: typeof t.picUrl === "string" ? t.picUrl : "", duration: typeof t.duration === "number" && Number.isFinite(t.duration) ? t.duration : 0, musicId: typeof t.musicId === "string" ? t.musicId : undefined };
+  return { id: t.id, platform: t.platform, title: typeof t.title === "string" ? t.title : "", singer: typeof t.singer === "string" ? t.singer : "", album: typeof t.album === "string" ? t.album : "", picUrl: typeof t.picUrl === "string" ? t.picUrl : "", duration: typeof t.duration === "number" && Number.isFinite(t.duration) ? t.duration : 0, musicId: typeof t.musicId === "string" ? t.musicId : undefined,
+    version: typeof t.version === "string" ? t.version : undefined,
+    isrc: typeof t.isrc === "string" ? t.isrc : undefined,
+    durationReliable: typeof t.durationReliable === "boolean" ? t.durationReliable : undefined };
+}
+
+function cleanLine(value: unknown): LineRef | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const { platform, lineId } = value as Partial<LineRef>;
+  const valid = (s: unknown): s is string => typeof s === "string" && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,79}$/.test(s);
+  return valid(platform) && valid(lineId) ? { platform, lineId } : undefined;
 }
 function publishCache(entries: Entry[], raw: string | null): void {
   cachedEntries = entries;
-  cachedIndex = new Map(entries.map(entry => [entry.key, entry.track]));
+  cachedIndex = new Map(entries.map(entry => [entry.key, entry]));
   cachedRaw = raw;
 }
 function parseEntries(raw: string | null): Entry[] {
@@ -29,8 +40,8 @@ function parseEntries(raw: string | null): Entry[] {
     if (!Array.isArray(parsed)) return [];
     return parsed.flatMap((e: unknown): Entry[] => {
       if (!e || typeof e !== "object") return [];
-      const row = e as { key?: unknown; track?: unknown }, track = clean(row.track);
-      return typeof row.key === "string" && track ? [{ key: row.key, track }] : [];
+      const row = e as { key?: unknown; track?: unknown; line?: unknown }, track = clean(row.track);
+      return typeof row.key === "string" && track ? [{ key: row.key, track, line: cleanLine(row.line) }] : [];
     });
   } catch { return []; }
 }
@@ -107,16 +118,61 @@ export async function savePreferredSource(original: Track, candidate: Track): Pr
     const stored = await readForWrite();
     const family = stored.find(e => e.key === from)?.track;
     const familyKey = family ? keyOf(family) : from;
-    const entries = stored.map(e => keyOf(e.track) === from || keyOf(e.track) === familyKey ? { key: e.key, track: target } : e);
-    const next = entries.filter(e => e.key !== from && e.key !== to);
+    const entries = stored.map(e => !e.line && (keyOf(e.track) === from || keyOf(e.track) === familyKey) ? { key: e.key, track: target } : e);
+    // The destination may have its own explicit line, independent of this alias.
+    const next = entries.filter(e => e.key !== from && (e.key !== to || e.line));
     next.push({ key: from, track: target });
-    if (to !== from) next.push({ key: to, track: target });
+    if (!next.some(e => e.key === to)) next.push({ key: to, track: target });
     await writeEntries(next);
   });
 }
+/** Explicit line settings belong to the original track. Old aliases stay readable. */
+export async function savePreferredLine(original: Track, line: LineRef, candidate?: Track): Promise<void> {
+  const selected = cleanLine(line);
+  const target = clean(candidate ?? original);
+  if (!selected || !target || !clean(original) || (candidate && target.platform !== selected.platform)) {
+    throw new Error("无效的播放线路");
+  }
+  const key = keyOf(original);
+  await serializeWrite(async () => {
+    const rows = (await readForWrite()).filter(row => row.key !== key);
+    await writeEntries([...rows, { key, track: target, line: selected }]);
+  });
+}
+
+export async function clearPreferredSource(original: Track): Promise<void> {
+  await serializeWrite(async () => {
+    const rows = await readForWrite();
+    const next = rows.filter(row => row.key !== keyOf(original));
+    if (rows.length !== next.length) await writeEntries(next);
+  });
+}
+
+export function preferredCandidate(t: Track): PreferredLine {
+  return {
+    platform: t.platform, lineId: "",
+    targetSong: { id: t.id, name: t.title, singer: t.singer, album: t.album,
+      interval: t.duration, picUrl: t.picUrl, musicId: t.musicId, version: t.version,
+      isrc: t.isrc, durationReliable: t.durationReliable },
+  };
+}
+
+export async function readPlaybackPreference(track: Track): Promise<PreferredLine | undefined> {
+  if (track.platform === "local" || track.platform === "podcast") return;
+  await read();
+  const entry = cachedIndex.get(keyOf(track));
+  if (!entry) return;
+  const target = entry.track;
+  if (entry.line) {
+    return entry.line.platform === target.platform && keyOf(target) !== keyOf(track)
+      ? { ...preferredCandidate(target), ...entry.line } : { ...entry.line };
+  }
+  return keyOf(target) !== keyOf(track) ? preferredCandidate(target) : undefined;
+}
+
 export async function preferredSource(track: Track): Promise<Track | null> {
   if (track.platform === "local" || track.platform === "podcast") return null;
   await read();
-  const target = cachedIndex.get(keyOf(track));
+  const target = cachedIndex.get(keyOf(track))?.track;
   return target && keyOf(target) !== keyOf(track) ? clean(target) : null;
 }
