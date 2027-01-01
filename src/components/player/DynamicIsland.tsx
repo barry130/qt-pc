@@ -1,6 +1,7 @@
 import { useEffect, useEffectEvent, useRef, useState, type CSSProperties } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { Activity, CalendarDays, ChevronUp, LoaderCircle, Maximize2, Music2, Pause, Play, Radio, RotateCw, SkipBack, SkipForward, X } from "lucide-react";
+import { Button, buttonClass, IconButton } from "@/components/ui";
 import { useTauriEvent } from "@/hooks/useTauriEvent";
 import { useMarqueeOverflow } from "@/hooks/useMarqueeOverflow";
 import { useLocaleStore, useT } from "@/lib/i18n";
@@ -72,10 +73,10 @@ function Lyrics({ line, count, compact = false, translation = false, scroll }: {
   const motion = { scroll, remainingMs: line.remainingMs };
   return (
     <span className={compact ? "island-compact-lines" : "island-lyrics"}>
-      {previous && line.previous && <LyricLine text={line.previous} {...motion} />}
+      {previous && line.previous && <LyricLine text={line.previous} scroll={false} />}
       <LyricLine text={line.current} current {...motion} />
       {translation && line.translation && <LyricLine text={line.translation} translation {...motion} />}
-      {count > 1 && line.next && <LyricLine text={line.next} {...motion} />}
+      {count > 1 && line.next && <LyricLine text={line.next} scroll={false} />}
     </span>
   );
 }
@@ -252,7 +253,8 @@ export function DynamicIsland() {
       }}
     >
       <div className="island-head">
-        <button ref={summary} type="button" className="island-summary" aria-label={expandLabel}
+        <button ref={summary} type="button" aria-label={expandLabel}
+          className={buttonClass({ variant: "ghost", className: "island-summary p-0 hover:bg-transparent" })}
           aria-expanded={expanded} aria-description={title + " · " + subtitle}
           onClick={togglePanel}>
           {showClock && !expanded && options.showCover
@@ -278,16 +280,16 @@ export function DynamicIsland() {
           {expanded && <ChevronUp size={16} aria-hidden="true" />}
         </button>
         {expanded && options.monitor.enabled && (
-          <button type="button" className="island-page" aria-label={monitorLabel}
+          <Button variant="ghost" className="island-page p-0" aria-label={monitorLabel}
             onClick={() => resize(true, 0, monitoring ? "music" : "monitor")}>
             {monitoring ? <Music2 size={17} /> : <Activity size={17} />}
-          </button>
+          </Button>
         )}
         {expanded && (
-          <button type="button" className="island-page" aria-label={pageLabel}
+          <Button variant="ghost" className="island-page p-0" aria-label={pageLabel}
             onClick={() => resize(true, 0, calendar ? "music" : "calendar")}>
             {calendar ? <Music2 size={17} /> : <CalendarDays size={17} />}
-          </button>
+          </Button>
         )}
       </div>
       <div className="island-panel" hidden={!expanded}>
@@ -302,25 +304,23 @@ export function DynamicIsland() {
             <Progress snapshot={snapshot} />
           )}
           <div className="island-actions">
-            <button type="button" aria-label={mainLabel} title={mainLabel}
-              onClick={() => run(islandAction("main"))}><Maximize2 size={16} /></button>
+            <IconButton size="lg" label={mainLabel} onClick={() => run(islandAction("main"))}><Maximize2 /></IconButton>
             <div className="island-transport">
-              {!live && <button type="button" aria-label={tr("player.prev")} title={tr("player.prev")}
+              {!live && <IconButton size="lg" label={tr("player.prev")}
                 disabled={!snapshot?.canSkip} onClick={() => run(islandAction("previous"))}>
-                <SkipBack size={17} fill="currentColor" />
-              </button>}
-              <button type="button" className="island-toggle" aria-label={toggleLabel} title={toggleLabel}
+                <SkipBack fill="currentColor" />
+              </IconButton>}
+              <IconButton size="lg" className="island-toggle" label={toggleLabel}
                 disabled={!snapshot?.canToggle} onClick={() => run(islandAction("toggle"))}>
-                {status === "error" ? <RotateCw size={18} />
-                  : playing ? <Pause size={18} fill="currentColor" /> : <Play size={18} fill="currentColor" />}
-              </button>
-              {!live && <button type="button" aria-label={tr("player.next")} title={tr("player.next")}
+                {status === "error" ? <RotateCw />
+                  : playing ? <Pause fill="currentColor" /> : <Play fill="currentColor" />}
+              </IconButton>
+              {!live && <IconButton size="lg" label={tr("player.next")}
                 disabled={!snapshot?.canSkip} onClick={() => run(islandAction("next"))}>
-                <SkipForward size={17} fill="currentColor" />
-              </button>}
+                <SkipForward fill="currentColor" />
+              </IconButton>}
             </div>
-            <button type="button" aria-label={closeLabel} title={closeLabel}
-              onClick={() => run(setIslandEnabled(false))}><X size={18} /></button>
+            <IconButton size="lg" label={closeLabel} onClick={() => run(setIslandEnabled(false))}><X /></IconButton>
           </div>
         </>}
       </div>

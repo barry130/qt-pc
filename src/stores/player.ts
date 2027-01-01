@@ -452,8 +452,9 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
     if (incoming.preloadRequestId != null && incoming.preloadRequestId !== cur?.preloadRequestId &&
         incoming.track && incoming.playUrl && !incoming.isLocal &&
         (incoming.status === "playing" || incoming.status === "paused")) {
-      commitPreloadLine(incoming.preloadRequestId, incoming.track, incoming.quality);
-      broadcastPlayUrlLine(incoming.track, incoming.quality);
+      if (commitPreloadLine(incoming.preloadRequestId, incoming.track, incoming.quality)) {
+        broadcastPlayUrlLine(incoming.track, incoming.quality);
+      }
     }
     set({
       state: { ...incoming, positionMs: anchorMs },

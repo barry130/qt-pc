@@ -1,5 +1,6 @@
 import { memo, useEffect, useState } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
+import { Button, IconButton } from "@/components/ui";
 import { useLocaleStore, useT } from "@/lib/i18n";
 
 // Align to each local minute, including after the machine wakes up.
@@ -58,13 +59,13 @@ export const IslandCalendar = memo(function IslandCalendar({ sundayFirst, hour12
         <time dateTime={now.toISOString()}>
           {timeLabel(now, locale, hour12)}
         </time>
-        <button type="button" aria-label={tr("island.prevMonth")} onClick={() => setSelected(new Date(year, index - 1, 1))}>
-          <ChevronLeft size={15} />
-        </button>
-        <button type="button" onClick={() => setSelected(null)}>{tr("island.today")}</button>
-        <button type="button" aria-label={tr("island.nextMonth")} onClick={() => setSelected(new Date(year, index + 1, 1))}>
-          <ChevronRight size={15} />
-        </button>
+        <IconButton size="md" label={tr("island.prevMonth")} onClick={() => setSelected(new Date(year, index - 1, 1))}>
+          <ChevronLeft />
+        </IconButton>
+        <Button variant="ghost" size="xs" onClick={() => setSelected(null)}>{tr("island.today")}</Button>
+        <IconButton size="md" label={tr("island.nextMonth")} onClick={() => setSelected(new Date(year, index + 1, 1))}>
+          <ChevronRight />
+        </IconButton>
       </div>
       <div className="island-days" data-sunday-first={sundayFirst}>
         {weekdays.map(day => <b key={day}>{day}</b>)}

@@ -1,5 +1,6 @@
 import { memo, useEffect, useState } from "react";
 import { ArrowDown, ArrowUp, ArrowDownUp, Music2 } from "lucide-react";
+import { Segmented } from "@/components/ui";
 import { formatBytes } from "@/lib/format";
 import { useT } from "@/lib/i18n";
 import { sampleIslandMonitor, type MonitorOptions, type MonitorSnapshot, type RankMetric } from "@/services/island";
@@ -79,13 +80,12 @@ function ProcessRanking({ sample, options, missing }: {
     <section className="island-ranking" aria-label={tr("island.monitorTop")}>
       <div className="island-rank-head">
         <span>{tr("island.monitorTop")} · Top {options.count}</span>
-        <div role="group" aria-label={tr("island.monitorTop")}>
-          {gauges.map(key => (key !== "gpu" || options.gpu) && (
-            <button type="button" key={key} aria-pressed={key === metric} onClick={() => setMetric(key)}>
-              {tr(labels[key])}
-            </button>
-          ))}
-        </div>
+        <Segmented<RankMetric>
+          label={tr("island.monitorTop")}
+          value={metric}
+          options={gauges.filter(key => key !== "gpu" || options.gpu).map(key => ({ value: key, label: tr(labels[key]) }))}
+          onChange={setMetric}
+        />
       </div>
       {rows?.length ? <ol className="island-rank-list">
         {rows.map(row => (

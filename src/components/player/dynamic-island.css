@@ -7,6 +7,16 @@ body.island-window {
   --island-secondary: #b4b3bf;
   --island-light: #c6bdff;
   --island-lyric-size: 14px;
+  /* 共享控件沿用小窗的固定深色表面。 */
+  --foreground: var(--island-ink);
+  --muted-foreground: var(--island-secondary);
+  --muted: #ffffff14;
+  --card: #ffffff24;
+  --border: #ffffff12;
+  --background: #ffffff20;
+  --accent: var(--background);
+  --accent-foreground: white;
+  --ring: var(--island-light);
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
@@ -23,11 +33,7 @@ body.island-window {
 }
 
 .island button {
-  display: flex;
-  align-items: center;
   cursor: pointer;
-  border-radius: 999px;
-  transition: background-color var(--motion-fast), color var(--motion-fast);
 }
 
 .island button:focus-visible {
@@ -47,6 +53,8 @@ body.island-window {
   min-width: 0;
   gap: 10px;
   height: 100%;
+  font: inherit;
+  color: inherit;
   text-align: left;
 }
 
@@ -131,8 +139,6 @@ body.island-window {
 .island[data-expanded="true"] .island-summary { height: 44px; border-radius: 11px; }
 .island button.island-page {
   position: relative;
-  flex: none;
-  justify-content: center;
   border-radius: 11px;
   color: #dbdcf8;
   background: #ffffff0e;
@@ -160,7 +166,7 @@ body.island-window {
 @keyframes island-hint {
   from { opacity: 0; }
 }
-.island button.island-page:hover, .island-month button:hover { background: #ffffff20; color: white; }
+.island button.island-page:hover { background: var(--accent); color: white; }
 .island[data-expanded="true"] .island-title { font-size: 15px; }
 .island[data-expanded="true"] .island-art { width: 44px; height: 44px; border-radius: 12px; }
 
@@ -308,7 +314,7 @@ body.island-window {
 
 .island-month strong { font-size: 15px; }
 .island-month time { margin: 0 auto 0 7px; color: #bcdfff; }
-.island-month button { justify-content: center; min-height: 28px; padding: 0 7px; color: #dad7ff; }
+.island-month button { color: #dad7ff; }
 
 @media (max-width: 359px) {
   .island-month {
@@ -320,7 +326,7 @@ body.island-window {
   }
   .island-month strong { font-size: 14px; }
   .island-month time { grid-area: 2 / 1; margin: 0; font-size: 11px; }
-  .island-month button { grid-row: 1 / 3; padding-inline: 6px; }
+  .island-month button { grid-row: 1 / 3; }
 }
 
 .island-days {
@@ -373,8 +379,8 @@ body.island-window {
 
 .island-actions { flex: none; }
 .island-transport { gap: 14px; }
-.island-actions button { justify-content: center; width: 34px; height: 34px; }
-.island-actions > button { color: var(--island-secondary); }
+.island-actions button { border-radius: 999px; width: 34px; height: 34px; }
+.island-transport button { color: var(--island-ink); }
 .island-actions button:enabled:hover { background: #ffffff1a; color: white; }
 .island-actions button:disabled { opacity: 0.38; cursor: default; }
 .island-actions .island-toggle {

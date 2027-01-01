@@ -121,26 +121,11 @@
 
 .island-ranking { border-top: 1px solid #ffffff14; }
 .island-rank-head { height: 41px; }
-.island-rank-head > div {
-  display: flex;
-  gap: 2px;
-  padding: 2px;
-  border-radius: 8px;
-  background: #ffffff0f;
-}
-
-.island-rank-head button {
-  justify-content: center;
+.island-rank-head [role="radio"] {
   font-size: 11px;
   min-width: 44px;
-  height: 23px;
-  padding: 0 7px;
-  color: var(--island-secondary);
-  border-radius: 6px;
+  padding-inline: 7px;
 }
-
-.island-rank-head button:hover { color: white; }
-.island-rank-head button[aria-pressed="true"] { background: #ffffff24; color: #fff; }
 
 .island-rank-list {
   margin: 0;

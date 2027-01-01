@@ -35,7 +35,9 @@ const track: Track = {
 } as Track;
 
 const crossLine: PlayUrlLine = {
-  id: "cross:kw=228908",
+  id: "cross:kw",
+  platform: "kw",
+  lineId: "kw-core",
   name: "kw",
   kind: "cross",
   targetSong: {
@@ -71,15 +73,23 @@ describe("broadcastPlayUrlLine", () => {
     expect(payload.platform).toBe("kg");
     expect(payload.id).toBe("abc123");
     const line = payload.line as PlayUrlLine;
-    expect(line.id).toBe("cross:kw=228908");
+    expect(line.id).toBe("cross:kw");
     expect(line.targetSong?.id).toBe("228908");
   });
 
-  it("只在无缝接力时按实际请求发布线路，同曲迟到预载和后续心跳不覆盖歌词", async () => {
+  it("只在无缝接力时按实际请求发布线路，同曲迟到预载和后续心跳不覆盖歌词", async ({ onTestFinished }) => {
     const { usePlayerStore } = await import("@/stores/player");
+    const { useSourceRegistryStore } = await import("@/stores/sourceRegistry");
+    const { crossSourceForPlayback } = await import("@/lib/localOnline");
     const initial = usePlayerStore.getInitialState().state;
     if (!initial) throw new Error("player state missing");
     const apply = usePlayerStore.getState().applySnapshot;
+    const { sources } = useSourceRegistryStore.getState();
+    useSourceRegistryStore.setState({ sources: [{ id: "kw", name: "酷我音乐", short: "酷我", color: "#000" }] });
+    onTestFinished(() => {
+      useSourceRegistryStore.setState({ sources });
+      apply(initial);
+    });
     const receipt = { platform: track.platform, id: track.id, quality: "128" };
     stagePreloadLine(8, { ...receipt, line: crossLine });
     stagePreloadLine(7, { ...receipt, line: null });
@@ -91,13 +101,33 @@ describe("broadcastPlayUrlLine", () => {
     apply({ ...snapshot, positionMs: 100 });
     expect(playUrlHitLine(track, "320")).toEqual(crossLine);
     expect(playUrlHitLine(track, "128")).toEqual(crossLine);
+    expect(crossSourceForPlayback(track, "320")).toMatchObject({ target: "kw", song: { id: "228908", platform: "kw" } });
     expect(emitMock).toHaveBeenCalledExactlyOnceWith(PLAY_URL_LINE_EVENT, {
       platform: track.platform, id: track.id, line: crossLine,
     });
     apply({ ...snapshot, preloadRequestId: 7 });
     expect(playUrlHitLine(track, "320")).toBeNull();
+    expect(playUrlHitLine(track, "128")).toBeNull();
     expect(emitMock).toHaveBeenLastCalledWith(PLAY_URL_LINE_EVENT, expect.objectContaining({ line: null }));
-    apply(initial);
+  });
+
+  it("迷你窗口没有对应预载回执时只更新播放状态，不广播空线路覆盖主窗歌词", async () => {
+    const { usePlayerStore } = await import("@/stores/player");
+    const { state, applySnapshot } = usePlayerStore.getState();
+    if (!state) throw new Error("player state missing");
+    const snapshot = { ...state, track, trackId: track.id, status: "playing" as const,
+      quality: "320", playUrl: "https://audio.invalid/stream", preloadRequestId: 21 };
+    try {
+      applySnapshot(snapshot);
+      expect(usePlayerStore.getState().state?.track).toEqual(track);
+      expect(emitMock).not.toHaveBeenCalled();
+
+      stagePreloadLine(22, { platform: "other", id: track.id, quality: "320", line: crossLine });
+      applySnapshot({ ...snapshot, preloadRequestId: 22 });
+      expect(emitMock).not.toHaveBeenCalled();
+    } finally {
+      applySnapshot(state);
+    }
   });
 
   it("没有线路记忆时也照发一条 line=null（让对端知道这首没被跨源接走）", () => {

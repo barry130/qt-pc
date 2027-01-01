@@ -242,6 +242,7 @@ it("小窗先启动也能收到主窗快照，收起后释放进度监听，关�
   expect(JSON.stringify(bus.emitTo.mock.calls)).not.toContain("private-url");
   fireEvent.click(button("展开灵动岛"));
   await screen.findByText("弦乐团");
+  await waitFor(() => expect(bus.listeners.get("position-changed")?.size).toBe(1));
   expect(screen.getByText("0:30")).toBeTruthy();
   act(() => bus.send("position-changed", { positionMs: 61000, durationMs: 120000 }));
   expect(screen.getByText("1:01")).toBeTruthy();
@@ -362,15 +363,23 @@ it("溢出才滚动，两端留出阅读空间，逐句重置并遵循减弱动�
   try {
     render(<DynamicIsland />);
     await waitFor(() => expect(bus.getOptions).toHaveBeenCalled());
-    const lyric = { current: "一段比容器长的歌词", timeMs: 1200, remainingMs: 2000 };
+    const lyric = { previous: "较长的上一句", current: "一段比容器长的歌词", next: "较长的下一句",
+      translation: "较长的译文", timeMs: 1200, remainingMs: 2000 };
     const song = { title: "测试曲", artist: "歌手", status: "playing", lyric, locale: "zh-CN" };
+    act(() => bus.send("island-options", { ...islandDefaults, lines: 3 }));
     act(() => bus.send("island-playback", song));
     const first = screen.getByText(lyric.current);
     expect(first.parentElement?.dataset.scroll).toBe("true");
     expect(first.parentElement?.style.getPropertyValue("--mq-d")).toBe("256px");
     expect(first.parentElement?.style.getPropertyValue("--mq-time")).toBe("1760ms");
+    expect(screen.getByText(lyric.previous).parentElement?.dataset.scroll).toBe("false");
+    expect(screen.getByText(lyric.next).parentElement?.dataset.scroll).toBe("false");
     act(() => bus.send("island-lyric", { ...lyric, timeMs: 3200 }));
     expect(screen.getByText(lyric.current)).not.toBe(first);
+    fireEvent.click(button("展开灵动岛"));
+    const translation = await screen.findByText(lyric.translation);
+    expect(translation.parentElement?.style.getPropertyValue("--mq-time")).toBe("1760ms");
+    expect(screen.getByText(lyric.next).parentElement?.dataset.scroll).toBe("false");
     act(() => bus.send("island-playback", { ...song, reduceMotion: true }));
     expect(screen.getByText(lyric.current).parentElement?.dataset.scroll).toBe("false");
     act(() => bus.send("island-options", { ...islandDefaults, scrollLyrics: false }));
@@ -465,14 +474,16 @@ it("监控只在选中的页面采样，区分零和缺失，切换排行复用�
   expect(screen.getByText("50%")).toBeTruthy();
   expect(screen.getByText("1.0 KB/s")).toBeTruthy();
   expect(screen.getByText("0 B/s")).toBeTruthy();
-  fireEvent.click(button("内存"));
+  const memory = screen.getByRole("radio", { name: "内存" });
+  fireEvent.click(memory);
   expect(screen.getByText("renderer")).toBeTruthy();
-  fireEvent.click(button("GPU"));
+  fireEvent.keyDown(memory, { key: "ArrowRight" });
+  expect(document.activeElement).toBe(screen.getByRole("radio", { name: "GPU" }));
   expect(screen.getAllByText("不可用").length).toBeGreaterThan(1);
   act(() => bus.send("island-options", { ...islandDefaults, monitor: {
     ...islandDefaults.monitor, enabled: true, gpu: true, top: true, compact: "cpu", openFirst: true,
   } }));
-  expect(button("GPU").getAttribute("aria-pressed")).toBe("true");
+  expect(screen.getByRole("radio", { name: "GPU", checked: true })).toBeTruthy();
   expect(bus.sample.mock.calls.filter(([compact]) => !compact)).toHaveLength(1);
   act(() => bus.send("island-options", islandDefaults));
   expect(screen.queryByRole("region", { name: "系统监控" })).toBeNull();

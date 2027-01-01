@@ -37,18 +37,21 @@ export function stagePreloadLine(requestId: number, receipt: PreloadLine): void 
   }
 }
 
-/** Publish only the line selected by the native decoder that actually took over. */
-export function commitPreloadLine(requestId: number, track: Track, quality: Quality): void {
+/** 只有取链的窗口持有回执。其他窗口也收到切歌快照，不能把缺少回执当成未命中。 */
+export function commitPreloadLine(requestId: number, track: Track, quality: Quality): boolean {
   const receipt = preloadLines.get(requestId);
-  if (!receipt?.line || receipt.platform !== track.platform || receipt.id !== track.id) {
-    const key = playUrlLineKey(track, quality);
-    lines.delete(key);
-    rawLines.delete(key);
-    misses.delete(key);
-    return;
+  if (!receipt || receipt.platform !== track.platform || receipt.id !== track.id) return false;
+  for (const tier of new Set([quality, receipt.quality])) {
+    if (receipt.line) {
+      rememberPlayUrlLine(track, tier, receipt.line, receipt.note);
+    } else {
+      const key = playUrlLineKey(track, tier);
+      lines.delete(key);
+      rawLines.delete(key);
+      misses.delete(key);
+    }
   }
-  rememberPlayUrlLine(track, quality, receipt.line, receipt.note);
-  if (receipt.quality !== quality) rememberPlayUrlLine(track, receipt.quality, receipt.line, receipt.note);
+  return true;
 }
 
 /** 记忆键：与取链缓存同口径（platform:id:quality） */

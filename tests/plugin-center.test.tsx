@@ -186,6 +186,22 @@ it("同一线路的不同音质能分别排序和取消，保存后只保留选�
   expect((reopened.getByLabelText("wyy · a · 128") as HTMLInputElement).checked).toBe(true);
 });
 
+it("线路配置和 HTTP 编辑器在窗口缩放后遵守公共弹窗限高", async () => {
+  const dialog = await renderWithRoutes()();
+  try {
+    for (const height of [640, 760, 900]) {
+      vi.stubGlobal("innerHeight", height);
+      fireEvent.resize(window);
+      expect(screen.getByRole("dialog").style.maxHeight).toBe(Math.floor(height * 0.6) + "px");
+    }
+    fireEvent.click(dialog.getByText("添加 HTTP 线路"));
+    expect(screen.getByRole("dialog").style.maxHeight).toBe("540px");
+    expect(document.activeElement).toBe(dialog.getByLabelText("名称"));
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 it("匿名 HTTP 线路保存前校验参数，编辑保留标识、排序和禁止借用设置", async () => {
   const open = renderWithRoutes();
   const dialog = await open();

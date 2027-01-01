@@ -55,7 +55,7 @@ export function HttpRouteForm({ formId, line, choices, busy, onBusy, onApply }: 
       <fieldset disabled={busy} className="min-w-0 space-y-3">
         <div className="space-y-3 rounded-xl border border-border/70 p-3">
           <label className="grid gap-1.5 font-medium">{t("plugin.name")}
-            <Input value={name} maxLength={128} onChange={e => setName(e.target.value)} />
+            <Input autoFocus value={name} maxLength={128} onChange={e => setName(e.target.value)} />
           </label>
           <div className="grid gap-2.5 sm:grid-cols-[7rem_minmax(0,1fr)]">
             <label className="grid min-w-0 gap-1.5 font-medium">{t("plugin.method")}
