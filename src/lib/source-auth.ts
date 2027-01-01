@@ -167,8 +167,8 @@ async function expireAccount(source: string, expected: SourceAuthAccount): Promi
   if (expected.expired) return true;
   invalidateMetaAuth(source);
   await writeAccounts({ ...accounts, [source]: { ...expected, expired: true } });
-  emitPlayLoginChanged();
-  void applySourceAuthForSource(source).catch(() => undefined);
+  // 等待播放授权撤销和旧预载取消后再确认失效，避免后续请求抢在清理之前。
+  await applySourceAuthForSource(source).catch(() => undefined);
   return true;
 }
 
@@ -313,7 +313,6 @@ async function saveAccount(source: string, cookie: string, user: SourceAuthUser,
   successfulMetaInjections.delete(source);
   await writeAccounts(accounts);
   await applySourceAuthForSource(source);
-  emitPlayLoginChanged();
 }
 
 /** 退出一个源的登录：清凭据 + 两面都清掉该源的注入。开关选择保留——
@@ -335,7 +334,6 @@ async function removeAccount(source: string): Promise<void> {
   } catch {
     // 引擎未就绪/旧包没有入口：内存副本随下次注入自然对齐（库里已删）
   }
-  emitPlayLoginChanged();
 }
 
 // ---------- 后台保活（定时校验 + 凭据轮换） ----------
@@ -450,7 +448,6 @@ async function setToggle(source: string, scope: SourceAuthScope, on: boolean): P
   if (next.useMeta === current.useMeta && next.usePlay === current.usePlay) return;
   await writeTogglesMap({ ...map, [source]: next });
   await applySourceAuthForSource(source);
-  if (scope === "play") emitPlayLoginChanged();
 }
 
 // ---------- 官方线路档位（v10：登录态下档位展示整体切官方清单） ----------
@@ -596,25 +593,19 @@ async function reconcileSourceAuth(source: string): Promise<void> {
     await ipc.clearPlayUrlCache(undefined, "begin");
     const [accounts, map] = await Promise.all([readSourceAuthAccounts(), readTogglesMap()]);
     const account = accounts[source];
-    if (account === undefined || account.expired) {
-      successfulMetaInjections.delete(source);
-      await authClearCredential("meta", source);
-      await authClearCredential("play", source);
-      return;
-    }
-    const toggles = await effectiveTogglesFor(source, map);
-    if (toggles.useMeta) await injectMetaAuthOnce(source, account, revision);
-    else {
-      successfulMetaInjections.delete(source);
-      await authClearCredential("meta", source);
-    }
-    // Play authorization/cache invalidation remains independent of metadata readiness.
-    if (toggles.usePlay) await authSetCredential("play", source, account.cookie);
-    else await authClearCredential("play", source);
+    const toggles = account && !account.expired ? await effectiveTogglesFor(source, map) : null;
+    if (!toggles?.useMeta) successfulMetaInjections.delete(source);
+    // 两个用途独立注入。数据授权失败时仍须撤销旧播放授权，全部结束后才恢复预载。
+    const [meta, play] = await Promise.allSettled([
+      toggles?.useMeta ? injectMetaAuthOnce(source, account, revision) : authClearCredential("meta", source),
+      toggles?.usePlay ? authSetCredential("play", source, account.cookie) : authClearCredential("play", source),
+    ]);
+    if (play.status === "rejected") throw play.reason;
+    if (meta.status === "rejected") throw meta.reason;
   } finally {
-    // Queries started between the two credential writes must not survive the transition.
-    await ipc.clearPlayUrlCache(undefined, "end");
+    // 先丢弃旧线路和歌词回执，再让原生端恢复预载。
     emitPlayLoginChanged();
+    await ipc.clearPlayUrlCache(undefined, "end");
   }
 }
 
@@ -623,10 +614,11 @@ export async function ensureSourceAuthInjected(): Promise<void> {
   bindInjectionHooks();
   try {
     const accounts = await readSourceAuthAccounts();
-    for (const source of Object.keys(accounts)) {
+    const sources = Object.keys(accounts);
+    if (sources.length === 0) emitPlayLoginChanged();
+    for (const source of sources) {
       await applySourceAuthForSource(source).catch(() => undefined);
     }
-    emitPlayLoginChanged();
   } catch {
     // 引擎未就绪等：交给 phase/事件钩子的下一次重放
   }

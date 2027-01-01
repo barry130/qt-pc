@@ -12,6 +12,8 @@ const state = vi.hoisted(() => ({
   clears: [] as { scope: "meta" | "play"; source?: string }[],
   setThrows: false,
   setWait: null as Promise<void> | null,
+  failMetaClear: false,
+  playClearWait: null as Promise<void> | null,
 }));
 
 vi.mock("@/services/ipc", () => ({
@@ -32,7 +34,8 @@ vi.mock("@/source-scripts", () => ({
   },
   authClearCredential: (scope: "meta" | "play", source?: string) => {
     state.clears.push({ scope, source });
-    return Promise.resolve();
+    if (scope === "meta" && state.failMetaClear) return Promise.reject(new Error("metadata unavailable"));
+    return scope === "play" && state.playClearWait ? state.playClearWait : Promise.resolve();
   },
 }));
 
@@ -46,6 +49,8 @@ vi.mock("@tauri-apps/api/event", () => ({
 
 import {
   ensureSourceAuthInjected,
+  markSourceAuthAccountExpired,
+  readSourceAuthAccounts,
   parseSourceAuthToggles,
   readSourceAuthTogglesFor,
   removeSourceAuthAccount,
@@ -80,6 +85,8 @@ beforeEach(() => {
   state.clears.length = 0;
   state.setThrows = false;
   state.setWait = null;
+  state.failMetaClear = false;
+  state.playClearWait = null;
   resetSourceAuthCaches();
 });
 
@@ -101,11 +108,34 @@ describe("credential transition serialization", () => {
     ]);
   });
 
+  it.each(["logout", "expired"])("waits for play revocation despite a failed metadata clear on %s", async action => {
+    const { clearPlayUrlCache } = await import("@/services/ipc");
+    vi.mocked(clearPlayUrlCache).mockClear();
+    seedAccount("bili");
+    const { bili } = await readSourceAuthAccounts();
+    state.failMetaClear = true;
+    let release!: () => void;
+    state.playClearWait = new Promise<void>(resolve => { release = resolve; });
+    let finished = false;
+    const transition = (action === "logout" ? removeSourceAuthAccount("bili") : markSourceAuthAccountExpired("bili", bili))
+      .finally(() => { finished = true; });
+    try {
+      await vi.waitFor(() => expect(state.clears).toContainEqual({ scope: "play", source: "bili" }));
+      expect(finished).toBe(false);
+      expect(vi.mocked(clearPlayUrlCache).mock.calls).toEqual([[undefined, "begin"]]);
+    } finally {
+      release();
+      await transition;
+    }
+    expect(vi.mocked(clearPlayUrlCache).mock.calls).toEqual([[undefined, "begin"], [undefined, "end"]]);
+  });
+
   it("failed injection still fences in-flight results and does not block the next mutation", async () => {
     const { clearPlayUrlCache } = await import("@/services/ipc");
     vi.mocked(clearPlayUrlCache).mockClear();
     state.setThrows = true;
     await expect(saveSourceAuthAccount("bili", "test-session", USER)).rejects.toThrow("engine not ready");
+    expect(state.clears).toEqual([{ scope: "play", source: "bili" }]);
     expect(vi.mocked(clearPlayUrlCache).mock.calls).toEqual([[undefined, "begin"], [undefined, "end"]]);
     state.setThrows = false;
     await removeSourceAuthAccount("bili");
