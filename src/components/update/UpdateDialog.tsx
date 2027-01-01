@@ -3,9 +3,8 @@ import { errMsg } from "@/lib/utils";
 import { RichText } from "@/lib/richText";
 import type { AppUpdateInfo } from "@/types";
 import * as ipc from "@/services/ipc";
-import { Modal } from "@/components/ui";
+import { Button, buttonClass, Modal } from "@/components/ui";
 import { useUpdateStore } from "@/stores/update";
-import { buttonClass } from "@/components/ui";
 
 /**
  * 更新弹窗（§15.3 updateType=1 / isForce=1）：
@@ -97,14 +96,14 @@ function UpdateContent({ info }: { info: AppUpdateInfo }): React.JSX.Element {
     phase === "idle" ? (
       <>
         {!isForce(info) && (
-          <button
-            type="button"
-            onClick={close}
-            title="7 天内暂停普通更新提醒，仍可在设置中检查更新"
-            className={buttonClass({ variant: "outline" })}
-          >
-            暂不更新
-          </button>
+          <>
+            <Button variant="ghost" onClick={() => dismiss("skip")} title="下个版本再提醒，仍可在设置中检查更新">
+              跳过此版本
+            </Button>
+            <Button variant="outline" onClick={close} title="7 天内暂停普通更新提醒，仍可在设置中检查更新">
+              暂不更新
+            </Button>
+          </>
         )}
         {canBrowserDownload && (
           <button

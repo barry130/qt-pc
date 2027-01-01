@@ -716,8 +716,13 @@
         const targets = [args.platform, ...(prefs.fallback ?? defaultRoutes(args.platform)).map(item => item.platform)];
         await Promise.all(distinct(targets).map(id => authWrites.get("play/" + id)));
       }
-      const helpers = allowed(args.platform) && meta.format === "script" ? await api(args.platform) : null;
       const quality = string(args.quality) || "128";
+      // A selected recording uses its own platform's quality IDs. Route permissions
+      // and fallback order still belong to the original queue track.
+      const preferred = args.preferred;
+      const tierPlatform = (args.purpose || "play") === "play" && preferred?.targetSong &&
+        allowed(preferred.platform) ? preferred.platform : args.platform;
+      const helpers = allowed(tierPlatform) && metadata(tierPlatform).format === "script" ? await api(tierPlatform) : null;
       const index = ordinary.indexOf(quality);
       const tiers = helpers?.tiers(quality) || (index < 0 ? [[quality]] :
         ordinary.slice(0, index + 1).reverse().map(item => [item]));
@@ -731,7 +736,7 @@
         const choices = candidates(args, tier[0]);
         for (const [position, choice] of choices.entries()) {
           const { line, platform: target } = choice;
-          const ids = targetQualities(args.platform, target, line, tier);
+          const ids = targetQualities(tierPlatform, target, line, tier);
           if (choice.quality && !ids.includes(choice.quality) && !tier.includes(choice.quality)) continue;
           const resolved = ids.find(key => line.qualities.includes(key));
           const key = keyOf(choice) + "/" + resolved;
@@ -1052,14 +1057,15 @@
         const song = args.song;
         const helpers = await tools(args.platform);
         const match = helpers?.match || fallbackMatch;
-        const batches = await Promise.all(targets.map(async source => {
-          try {
-            const result = await timeout(data(source, "search", {
-              keyword: [song.name, song.singer].filter(Boolean).join(" "), page: args.page || 1, size: args.size || 10,
-            }), 6000);
-            return { source, list: list(result.list).filter(item => match([item], song)) };
-          } catch { return { source, list: [] }; }
-        }));
+        const results = await Promise.allSettled(targets.map(source => timeout(data(source, "search", {
+          keyword: [song.name, song.singer].filter(Boolean).join(" "), page: args.page || 1, size: args.size || 10,
+        }), 6000)));
+        if (results.every(result => result.status === "rejected")) {
+          throw new Error("所有参与搜索的音源均搜索失败，请重试");
+        }
+        const batches = results.flatMap((result, index) => result.status === "fulfilled"
+          ? [{ source: targets[index], list: list(result.value?.list).filter(item => match([item], song)) }]
+          : []);
         return { batches };
       },
       routeOptions: async args => {
@@ -1069,8 +1075,11 @@
           if (seen.has(keyOf(task))) continue;
           seen.add(keyOf(task));
           const meta = metadata(task.platform);
+          const aliases = meta.auth?.officialAliases || {};
+          const official = task.line.requiresLogin && list(meta.auth?.officialQualities).find(item =>
+            item.id === task.quality || (own(aliases, task.quality) && aliases[task.quality] === item.id));
           lines.push({ platform: task.platform, lineId: task.lineId, platformName: meta.short || meta.name,
-            name: task.line.name, quality: task.quality });
+            name: task.line.name, quality: task.quality, ...(official ? { qualityName: official.name } : {}) });
         }
         return { lines };
       },

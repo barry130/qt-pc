@@ -29,7 +29,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use crate::provider::types::{Quality, Track};
-use crate::provider::url_cache::PlayPurpose;
+use crate::provider::url_cache::{ManualRoute, PlayPurpose};
 use tauri::{AppHandle, Emitter};
 
 /// 前端脚本桥是否已就绪（主窗口挂载后由 `script_bridge_ready` 置位）。
@@ -126,6 +126,8 @@ struct PlayUrlRequest {
     track: Track,
     quality: Quality,
     purpose: PlayPurpose,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    manual_route: Option<ManualRoute>,
 }
 
 /// 前端主窗口挂载后调用：置就绪标志
@@ -263,6 +265,7 @@ pub async fn ask_frontend(
     quality: Quality,
     purpose: PlayPurpose,
     generation: u64,
+    manual_route: Option<&ManualRoute>,
 ) -> AskOutcome {
     if !is_ready() {
         // 前端主窗口还没挂载：这是启动期的正常状态，不是「这首歌没地址」，
@@ -271,7 +274,12 @@ pub async fn ask_frontend(
     }
     // A caller after a policy edit must never join a flight using the old policy.
     let route = purpose.key(track.platform.as_str(), &track.id, crate::quality_str(&quality));
-    let key = format!("{generation}:{route}");
+    let key = match manual_route {
+        Some(selection) => format!(
+            "{generation}:#manual:{}:{}:{route}", selection.play_intent, selection.quality_override,
+        ),
+        None => format!("{generation}:{route}"),
+    };
     let (tx, rx) = tokio::sync::oneshot::channel::<BridgeReply>();
     let (request_id, need_emit) = match register(key, tx) {
         Some(v) => v,
@@ -284,6 +292,7 @@ pub async fn ask_frontend(
             track: track.clone(),
             quality,
             purpose,
+            manual_route: manual_route.cloned(),
         };
         if let Err(e) = app.emit("play_url_request", &payload) {
             log::warn!("[playurl] 取链请求发送失败，本次取链按失败处理: {e}");

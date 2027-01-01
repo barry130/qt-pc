@@ -17,6 +17,7 @@ import { clearPlayUrlCache } from "@/services/ipc";
 
 /** 每页条数：与 findSourceCandidates 的默认 size 一致，缓存键要对齐才命中 */
 const PAGE_SIZE = 5;
+const choiceButtonClass = "h-auto w-full gap-2 rounded-md px-2 py-1.5 text-left text-xs font-normal text-foreground hover:bg-secondary/60";
 
 /** 换源只更改播放路由。队列、收藏和历史沿用原始平台与曲目标识。 */
 export function SourceSwitchPanel(props: {
@@ -147,12 +148,12 @@ export function SourceSwitchPanel(props: {
     const token = generation.current;
     setPicking(true);
     setChoiceError("");
-    const reservation = reservePlayAction();
+    const reservation = reservePlayAction("sourceChoice");
     pendingChoice.current = reservation;
     try {
       const handle = await reservation;
       if (token !== generation.current || !handle || !isPreparedPlayActionCurrent(handle)) return;
-      const ticket = preferred ? await resolvePreparedLine(handle, original, preferred) : undefined;
+      const ticket = await resolvePreparedLine(handle, original, preferred);
       if (token !== generation.current || !isPreparedPlayActionCurrent(handle)) return;
       if (!preferred) await clearPreferredSource(original);
       else if (remember) {
@@ -192,14 +193,14 @@ export function SourceSwitchPanel(props: {
         {lines.map(line => {
           const active = selected?.platform === line.platform && selected.lineId === line.lineId;
           return (
-            <button key={line.platform + "/" + line.lineId} type="button" aria-pressed={active}
+            <Button key={line.platform + "/" + line.lineId} variant="ghost" aria-pressed={active}
               disabled={picking || refreshing} onClick={() => void pick({ platform: line.platform, lineId: line.lineId })}
-              className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs hover:bg-secondary/60 disabled:opacity-50">
+              className={choiceButtonClass}>
               <span className="shrink-0 text-muted-foreground">{line.platformName}</span>
               <span className="min-w-0 flex-1 truncate">{line.name}</span>
               {active && <span className="text-primary">已记住</span>}
-              <span className="text-2xs text-muted-foreground">{line.quality}</span>
-            </button>
+              <span className="text-2xs text-muted-foreground">{line.qualityName || line.quality}</span>
+            </Button>
           );
         })}
       </div>}
@@ -250,13 +251,13 @@ export function SourceSwitchPanel(props: {
                  灰色歌手名（2026-10-29 用户截图反馈）。grid 的 minmax(0,1fr) 给歌名
                  兜底，歌手列封顶 42% 后自己截断，徽标也就不会被吃掉。 */
               <div key={`${it.track.platform}:${it.track.id}`}>
-              <button
-                type="button"
+              <Button
+                variant="ghost"
                 disabled={refreshing || picking}
                 onClick={() => { void pick(preferredCandidate(it.track), it.track); }}
                 // 截断后的全量文本靠原生 tooltip 兜底（歌手常常一屏放不下）
                 title={`${it.track.title || "(无标题)"}${it.track.singer ? ` — ${it.track.singer}` : ""}`}
-                className="grid w-full grid-cols-[minmax(0,1fr)_minmax(0,42%)_auto] items-center gap-2 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-secondary/60 disabled:opacity-50"
+                className={`${choiceButtonClass} grid grid-cols-[minmax(0,1fr)_minmax(0,42%)_auto]`}
               >
                 <span className="flex min-w-0 items-center gap-1.5">
                   <span className="min-w-0 truncate text-xs text-foreground/90">
@@ -271,7 +272,7 @@ export function SourceSwitchPanel(props: {
                 <span className="justify-self-end text-2xs tabular-nums text-muted-foreground/70">
                   {it.track.duration > 0 ? formatTime(it.track.duration * 1000) : ""}
                 </span>
-              </button>
+              </Button>
               <SourceAvailabilityButton track={it.track} original={props.track} />
               {lines.filter(line => line.platform === it.track.platform).map(line => (
                 <Button key={line.lineId} variant="ghost" size="xs" disabled={picking || refreshing}

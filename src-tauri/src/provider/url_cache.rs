@@ -6,6 +6,33 @@
 
 use std::collections::HashMap;
 
+use super::types::Quality;
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreferredLine {
+    pub platform: String,
+    pub line_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_song: Option<serde_json::Value>,
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManualRoute {
+    pub play_intent: u64,
+    pub preferred: PreferredLine,
+    #[serde(skip)]
+    pub original_quality: Quality,
+    /// 播放条明确指定过档位，切回原档也要继续使用用户选择。
+    pub quality_override: bool,
+}
+
+pub struct ManualLoad {
+    pub route: ManualRoute,
+    pub initial: Option<ResolvedPlayUrl>,
+}
+
 #[derive(Clone, Copy, Debug, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PlayPurpose {
@@ -51,6 +78,8 @@ pub struct PlayUrlCache {
 
 struct CacheInner {
     map: HashMap<String, CachedUrl>,
+    // 只保存正在播放的手选线路。地址在首次加载时移交，重载一律重新取链。
+    active_route: Option<(String, ManualRoute)>,
     /// 自上次全量清扫以来的插入次数（摊还清扫的计数器）
     inserts_since_sweep: u32,
     /// 单调自增的插入序号。
@@ -59,9 +88,12 @@ struct CacheInner {
     /// 同刻按它兜底，淘汰结果稳定可测。
     next_seq: u64,
     generation: u64,
+    // 记住另一条线路只刷新普通缓存。账号、插件和显式清理才撤销在途手选地址。
+    manual_epoch: u64,
 }
 
 struct CachedUrl {
+    manual_route: Option<ManualRoute>,
     preload_request_id: Option<u64>,
     url: String,
     /// 宿主取这个地址时要带的 Referer（音源包按源声明；空串 = 不发）。
@@ -109,16 +141,18 @@ impl PlayUrlCache {
         Self {
             inner: std::sync::Mutex::new(CacheInner {
                 map: HashMap::new(),
+                active_route: None,
                 inserts_since_sweep: 0,
                 next_seq: 0,
                 generation: 0,
+                manual_epoch: 0,
             }),
             ttl_ms: PLAY_URL_TTL_MS,
             max_entries: PLAY_URL_MAX_ENTRIES,
         }
     }
 
-    fn now_ms() -> u64 {
+    pub(crate) fn now_ms() -> u64 {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis() as u64)
@@ -171,14 +205,62 @@ impl PlayUrlCache {
     }
 
     pub fn set_if_current(&self, key: String, resolved: ResolvedPlayUrl, generation: u64) -> bool {
+        self.store(key, resolved, generation, None)
+    }
+
+    pub fn stage_manual(
+        &self, platform: &str, id: &str, route: ManualRoute, resolved: ResolvedPlayUrl, generation: u64,
+    ) -> bool {
+        let key = Self::intent_key(platform, id, route.play_intent);
+        self.store(key, resolved, generation, Some(route))
+    }
+
+    pub fn override_manual_quality(&self, intent: u64) {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, route)) = &mut inner.active_route
+            && route.play_intent == intent
+        {
+            route.quality_override = true;
+        }
+    }
+
+    /// 只在播放线程发起实际加载时领取，异步解码任务不能互抢首个地址。
+    pub fn take_manual(
+        &self, platform: &str, id: &str, intent: u64, quality: &Quality,
+    ) -> Option<ManualLoad> {
+        let key = Self::intent_key(platform, id, intent);
+        let mut inner = self.inner.lock().ok()?;
+        if let Some(entry) = inner.map.remove(&key) {
+            let fresh = self.is_fresh(&entry, Self::now_ms());
+            let route = entry.manual_route?;
+            let initial = (fresh && route.original_quality == *quality).then_some(ResolvedPlayUrl {
+                preload_request_id: None,
+                url: entry.url,
+                referer: entry.referer,
+                size: entry.size,
+                actual_quality: entry.actual_quality,
+                fetched_at: entry.fetched_at,
+            });
+            inner.active_route = Some((key, route.clone()));
+            return Some(ManualLoad { route, initial });
+        }
+        let (owner, route) = inner.active_route.as_ref()?;
+        (owner == &key).then(|| ManualLoad { route: route.clone(), initial: None })
+    }
+
+    fn store(
+        &self, key: String, resolved: ResolvedPlayUrl, generation: u64, manual_route: Option<ManualRoute>,
+    ) -> bool {
         let Ok(mut inner) = self.inner.lock() else { return false; };
-        if inner.generation != generation { return false; }
+        let oldest = if manual_route.is_some() { inner.manual_epoch } else { inner.generation };
+        if !(oldest..=inner.generation).contains(&generation) { return false; }
         let now = Self::now_ms();
         inner.next_seq = inner.next_seq.wrapping_add(1);
         let seq = inner.next_seq;
         inner.map.insert(
             key,
             CachedUrl {
+                manual_route,
                 preload_request_id: resolved.preload_request_id,
                 url: resolved.url,
                 referer: resolved.referer,
@@ -229,8 +311,8 @@ impl PlayUrlCache {
         self.clear_except_intent(None)
     }
 
-    /// A confirmed manual route is the only entry allowed to survive its own
-    /// preference change. Login, policy and plugin changes always clear all.
+    /// 保存回执可能晚于下一次换源的预解析。只清理普通缓存和更早的手选票。
+    /// 账号、策略、插件变更始终传 None，同时撤销已领取的线路和在途取链。
     pub fn clear_except_intent(&self, intent: Option<u64>) -> usize {
         let Ok(mut inner) = self.inner.lock() else {
             return 0;
@@ -239,9 +321,14 @@ impl PlayUrlCache {
         let count = inner.map.len();
         if let Some(intent) = intent {
             let prefix = format!("#intent:{intent}:");
-            inner.map.retain(|key, _| key.starts_with(&prefix));
+            inner.map.retain(|key, entry| {
+                key.starts_with(&prefix)
+                    || entry.manual_route.as_ref().is_some_and(|route| route.play_intent > intent)
+            });
         } else {
+            inner.manual_epoch = inner.generation;
             inner.map.clear();
+            inner.active_route = None;
         }
         inner.inserts_since_sweep = 0;
         count - inner.map.len()
@@ -251,6 +338,7 @@ impl PlayUrlCache {
     pub fn invalidate(&self, key: &str) {
         if let Ok(mut inner) = self.inner.lock() {
             inner.generation = inner.generation.wrapping_add(1);
+            inner.manual_epoch = inner.generation;
             inner.map.remove(key);
         }
     }
@@ -281,6 +369,81 @@ mod tests {
         assert!(cache.get(&PlayPurpose::Preload.key("qq", "42", "320")).is_none());
         assert!(cache.get(&once).is_none());
         assert_ne!(once, PlayUrlCache::intent_key("qq", "42", 8));
+    }
+
+    #[test]
+    fn manual_url_is_consumed_once_but_same_intent_keeps_the_route_until_revoked() {
+        let cache = PlayUrlCache::new();
+        let quality = Quality::new("128");
+        let route = ManualRoute {
+            play_intent: 71,
+            original_quality: quality.clone(),
+            quality_override: false,
+            preferred: PreferredLine {
+                platform: "kw".into(),
+                line_id: "manual".into(),
+                target_song: Some(serde_json::json!({ "id": "different-recording" })),
+            },
+        };
+        let stage = || cache.stage_manual(
+            "qq", "one", route.clone(), hit("https://selected/audio", "ref"), cache.generation(),
+        );
+        assert!(stage());
+        cache.clear_except_intent(Some(71));
+        assert!(cache.take_manual("kw", "one", 71, &quality).is_none());
+        assert!(cache.take_manual("qq", "one", 72, &quality).is_none());
+        let first = cache.take_manual("qq", "one", 71, &quality).unwrap();
+        assert_eq!(first.initial.unwrap().url, "https://selected/audio");
+        assert!(cache.get(&PlayUrlCache::intent_key("qq", "one", 71)).is_none());
+        cache.override_manual_quality(72);
+        assert!(!cache.take_manual("qq", "one", 71, &quality).unwrap().route.quality_override);
+        cache.override_manual_quality(71);
+        for requested in ["320", "128", "128"] {
+            let next = cache.take_manual("qq", "one", 71, &Quality::new(requested)).unwrap();
+            assert!(next.initial.is_none());
+            assert!(next.route.quality_override);
+            assert_eq!(next.route.preferred.line_id, "manual");
+            assert_eq!(next.route.preferred.target_song.unwrap()["id"], "different-recording");
+        }
+        assert!(cache.get(&PlayUrlCache::cache_key("qq", "one", "128")).is_none());
+        cache.clear();
+        assert!(cache.take_manual("qq", "one", 71, &quality).is_none());
+        assert!(stage());
+        let changed = cache.take_manual("qq", "one", 71, &Quality::new("320")).unwrap();
+        assert!(changed.initial.is_none());
+        assert!(cache.take_manual("qq", "one", 71, &quality).unwrap().initial.is_none());
+    }
+
+    #[test]
+    fn late_preference_ack_preserves_newer_manual_resolves_but_logout_revokes_them() {
+        let cache = PlayUrlCache::new();
+        let quality = Quality::new("320");
+        let stage = |play_intent, generation| {
+            let route = ManualRoute {
+                play_intent,
+                original_quality: quality.clone(),
+                quality_override: false,
+                preferred: PreferredLine {
+                    platform: "qq".into(),
+                    line_id: "chosen".into(),
+                    target_song: None,
+                },
+            };
+            cache.stage_manual("qq", "one", route, hit("https://selected/audio", ""), generation)
+        };
+        let epoch = cache.generation();
+        assert!(stage(10, epoch));
+        assert!(stage(12, epoch));
+        assert_eq!(cache.clear_except_intent(Some(11)), 1);
+        assert!(cache.take_manual("qq", "one", 10, &quality).is_none());
+        assert!(cache.take_manual("qq", "one", 12, &quality).unwrap().initial.is_some());
+        assert!(stage(13, epoch));
+        assert!(cache.take_manual("qq", "one", 13, &quality).unwrap().initial.is_some());
+        let before_logout = cache.generation();
+        cache.clear();
+        cache.clear_except_intent(Some(11));
+        assert!(!stage(14, before_logout));
+        assert!(cache.take_manual("qq", "one", 13, &quality).is_none());
     }
 
     #[test]

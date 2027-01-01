@@ -104,12 +104,13 @@ describe("更新提醒策略", () => {
   const { setUpdate, dismiss } = useUpdateStore.getState();
   beforeEach(() => {
     request.mockReset();
-    useUpdateStore.setState({ info: null, dismissed: false, deferredAt: 0 });
+    useUpdateStore.setState({ info: null, dismissed: false, deferredAt: 0, skippedVersion: null });
   });
   afterEach(() => {
     cleanup();
     vi.restoreAllMocks();
     localStorage.removeItem("qt-app-update-deferred-at");
+    localStorage.removeItem("qt-app-update-skipped-version");
   });
 
   it("明确选择暂不后跨版本延后七天，手动检查仍可打开，时间回拨时忽略未来记录", async () => {
@@ -135,6 +136,33 @@ describe("更新提醒策略", () => {
     now.mockReturnValue(at - 1);
     setUpdate(later, true);
     expect(useUpdateStore.getState().dismissed).toBe(false);
+  });
+
+  it("跳过仅对同渠道同一版本的自动提醒生效，重启后仍可手动检查或强制升级", async () => {
+    show("本次公告");
+    fireEvent.click(screen.getByRole("button", { name: "跳过此版本" }));
+    expect(screen.queryByText("本次公告")).toBeNull();
+    expect(localStorage.getItem("qt-app-update-deferred-at")).toBeNull();
+    cleanup();
+    vi.resetModules();
+    const { useUpdateStore: restarted } = await import("@/stores/update");
+    const update = restarted.getState().setUpdate;
+    update(info(), true);
+    expect(restarted.getState()).toMatchObject({ dismissed: true, info: null });
+    update(info({ versionCode: 260102 }), true);
+    expect(restarted.getState().dismissed).toBe(false);
+    update(info({ channel: "preview" }), true);
+    expect(restarted.getState().dismissed).toBe(false);
+    update(info());
+    expect(restarted.getState().dismissed).toBe(false);
+    const forced = info({ isForce: 1 });
+    update(forced, true);
+    restarted.getState().dismiss("skip");
+    expect(restarted.getState()).toMatchObject({ dismissed: false, info: forced });
+    setUpdate(forced, true);
+    render(<UpdateDialog />);
+    expect(screen.queryByText("跳过此版本")).toBeNull();
+    expect(screen.queryByText("暂不更新")).toBeNull();
   });
 
   it("自动检查尊重提醒类型，强制更新始终显示，网络异常保留当前结果", async () => {

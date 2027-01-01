@@ -119,7 +119,7 @@ impl PlaybackCommitter {
             snapshot.queue_len = queue.len();
             set_loading_snapshot(&mut snapshot, track, 0);
             snapshot.source_id = Some(track.platform.clone());
-            (PlayTarget::new(original.generation.checked_add(1)?, track), load_gen.wrapping_add(1))
+            (PlayTarget::new(self.gate.automatic_generation(original.generation)?, track), load_gen.wrapping_add(1))
         } else {
             snapshot.status = PlaybackStatus::Stopped;
             if snapshot.duration_ms > 0 {
@@ -146,7 +146,7 @@ impl PlaybackCommitter {
         let mut queue_event = Some(prepared.queue.clone());
         let mut snapshot_event = Some(prepared.snapshot.clone());
         let mut prepared = Some(prepared);
-        self.gate.with_automatic(original.generation, has_next, |generation| {
+        self.gate.with_automatic(original.generation, has_next.then_some(target_generation), |generation| {
             if target_generation != generation { return None; }
             let mut current_queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
             let mut current_snapshot = self.state.write().unwrap_or_else(|e| e.into_inner());
@@ -234,7 +234,7 @@ impl PlaybackCommitter {
         autoplay: bool,
         load_gen: &mut u64,
     ) -> Option<PlaybackCommitPlan> {
-        let generation = stamp.generation.wrapping_add(1);
+        let generation = stamp.generation.checked_add(1)?;
         let mut queue = Queue::default();
         queue.set(session.tracks, session.index);
         let mut prepared = self.prepare(
@@ -402,9 +402,9 @@ impl PlaybackCommitter {
         match fence {
             CommitFence::Pending(generation) => self.gate.with_pending(generation, commit),
             CommitFence::Restore { expected_generation, generation } => {
-                self.gate.with_restore(expected_generation, generation, commit)
+                self.gate.with_restore(expected_generation, generation, commit).flatten()
             }
-        }.flatten()
+        }
     }
 }
 

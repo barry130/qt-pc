@@ -144,6 +144,7 @@ export interface RouteOption {
   platformName: string;
   name: string;
   quality: string;
+  qualityName?: string;
 }
 
 export function playbackRouteOptions(track: Track, quality: string): Promise<RouteOption[]> {
@@ -696,6 +697,13 @@ export interface DetailedPlayUrl {
   error?: string;
 }
 
+/** 手选线路失败要给面板展示原因，也要让原生重载沿用引擎的弱网判定。 */
+export class PreferredLineError extends Error {
+  constructor(message: string, readonly stalled: boolean) {
+    super(message || "指定线路当前不可用");
+  }
+}
+
 export async function resolvePlayUrlDetailed(
   track: Track,
   quality: Quality,
@@ -736,7 +744,7 @@ export async function resolvePlayUrlDetailed(
       notifyMissingPlugin(resolved.error, track);
     }
     stalled = resolved.stalled;
-    if (options.preferred?.strict) throw new Error(resolved.error || "指定线路当前不可用");
+    if (options.preferred?.strict) throw new PreferredLineError(resolved.error, stalled);
   } catch (e) {
     // 引擎层已尽力（多线路换源 + 跨源兜底）：本次播放失败
     if (options.preferred?.strict || isSourcePolicyError(e)) throw e;

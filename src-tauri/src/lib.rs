@@ -172,13 +172,16 @@ pub(crate) async fn resolve_play_url_script(
     track: &Track,
     quality: Quality,
     purpose: crate::provider::url_cache::PlayPurpose,
+    manual_route: Option<&crate::provider::url_cache::ManualRoute>,
 ) -> CmdResult<ResolvedPlayUrl> {
     let key = purpose.key(track.platform.as_str(), &track.id, quality_str(&quality));
-    if let Some(hit) = cache.get(&key) {
+    if manual_route.is_none() && let Some(hit) = cache.get(&key) {
         return Ok(hit);
     }
     let generation = cache.generation();
-    let reply = match crate::playurl_bridge::ask_frontend(app, track, quality, purpose, generation).await {
+    let reply = match crate::playurl_bridge::ask_frontend(
+        app, track, quality, purpose, generation, manual_route,
+    ).await {
         crate::playurl_bridge::AskOutcome::Url {
             request_id,
             url,
@@ -186,7 +189,8 @@ pub(crate) async fn resolve_play_url_script(
             size,
             actual_quality,
         } => crate::provider::url_cache::ResolvedPlayUrl {
-            preload_request_id: matches!(purpose, crate::provider::url_cache::PlayPurpose::Preload).then_some(request_id),
+            preload_request_id: (manual_route.is_some() || matches!(purpose, crate::provider::url_cache::PlayPurpose::Preload))
+                .then_some(request_id),
             url,
             referer,
             size,
@@ -199,6 +203,10 @@ pub(crate) async fn resolve_play_url_script(
         }
         crate::playurl_bridge::AskOutcome::Stalled => return Err(ProviderError::ResolveStalled),
     };
+    if manual_route.is_some() {
+        if cache.generation() != generation { return Err(ProviderError::ResolveStalled); }
+        return Ok(ResolvedPlayUrl { fetched_at: PlayUrlCache::now_ms(), ..reply });
+    }
     if !cache.set_if_current(key.clone(), reply, generation) {
         return Err(ProviderError::ResolveStalled);
     }
