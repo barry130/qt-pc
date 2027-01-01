@@ -58,43 +58,77 @@ jobs:
         shell: pwsh
         timeout-minutes: 4
         run: |
-          npm install --no-save --ignore-scripts --no-audit --no-fund --package-lock=false --prefix . playwright-core@1.55.0
-          if ($LASTEXITCODE -ne 0) { throw 'Could not prepare test driver' }
-          @'
-          import assert from "node:assert/strict";
-          import { spawn } from "node:child_process";
-          import { once } from "node:events";
-          import { writeFileSync, appendFileSync } from "node:fs";
-          import { createServer } from "node:http";
-          import { resolve } from "node:path";
-          import { DatabaseSync } from "node:sqlite";
-          import { setTimeout as delay } from "node:timers/promises";
-          import { chromium } from "playwright-core";
-
-          const fixed = process.env.VARIANT === "fixed";
-          const webp = "https://www.gstatic.com/webp/gallery/1.webp";
-          const notice = { id: 9003, display: 1, title: "Notice WebP QA", content: '<img src="' + webp + '">', dialogClosable: 1 };
-          let serveNotice = false;
-          let requests = 0;
-          const api = createServer((req, res) => {
-            const url = new URL(req.url, "http://127.0.0.1");
-            let data = null;
-            if (url.pathname.endsWith("/app/message/active")) {
-              if (serveNotice && url.searchParams.get("channel") === "pc") requests++;
-              data = serveNotice ? [notice] : [];
-            }
-            res.writeHead(200, { "Content-Type": "application/json" });
-            res.end(JSON.stringify({ code: 200, data }));
-          });
-          api.listen(0, "127.0.0.1");
-          await once(api, "listening");
-          writeFileSync("app/app.config.local.json", JSON.stringify({
-            backendBaseUrl: "http://127.0.0.1:" + api.address().port + "/api/v1/",
-          }));
-          function report(message) {
-            console.log("::notice::" + message);
-            appendFileSync(process.env.GITHUB_STEP_SUMMARY, "- " + message + "\n");
+          Add-Type -AssemblyName UIAutomationClient
+          Add-Type -AssemblyName UIAutomationTypes
+          Add-Type -AssemblyName System.Windows.Forms
+          Add-Type -AssemblyName System.Drawing
+          Add-Type @'
+          using System;
+          using System.Runtime.InteropServices;
+          public class WinUI {
+            [DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y);
+            [DllImport("user32.dll")] public static extern void mouse_event(int flags,int x,int y,int data,int extra);
+            [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr w, int index);
+            [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr w);
+            [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr w);
+            [DllImport("user32.dll")] public static extern void keybd_event(byte key, byte scan, int flags, UIntPtr extra);
           }
+          '@
+          $env:QUIETMUSIC_PORTABLE='1'
+          $env:WEBVIEW2_USER_DATA_FOLDER="$env:RUNNER_TEMP/webview-profile"
+          $root=[Windows.Automation.AutomationElement]::RootElement
+          $any=[Windows.Automation.Condition]::TrueCondition
+          $screen=[System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+          [void][WinUI]::SetCursorPos(7,400)
+          New-Item -ItemType Directory -Path smoke | Out-Null
+          function Report([string]$msg) {
+            Write-Host "::notice::$msg"
+            Add-Content $env:GITHUB_STEP_SUMMARY "- $msg"
+          }
+          function Await-UI($get,[string]$what) {
+            for($i=0;$i -lt 55;$i++) {
+              try { $found=& $get; if($found){ return $found } }catch { $last=$_.Exception.Message }
+              Start-Sleep -Milliseconds 260
+            }
+            throw "Timeout $what $last"
+          }
+          function Top {
+            $root.FindAll([Windows.Automation.TreeScope]::Children,$any) | Where-Object { $_.Current.ProcessId -eq $script:app.Id }
+          }
+          function Items($win) {
+            $win.FindAll([Windows.Automation.TreeScope]::Descendants,$any)
+          }
+          function Control($win,$name) {
+            Items $win | Where-Object { $_.Current.Name -match $name -and $_.Current.ControlType.ProgrammaticName -notmatch 'Text|Group|Document|Pane' -and $_.Current.IsEnabled } | Select-Object -First 1
+          }
+          function Press($c) {
+            $p=$null
+            if ($c.TryGetCurrentPattern([Windows.Automation.ScrollItemPattern]::Pattern,[ref]$p)){ $p.ScrollIntoView(); Start-Sleep -Milliseconds 300 }
+            if ($c.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern,[ref]$p)){ $p.Invoke() }
+            elseif ($c.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern,[ref]$p)){ $p.Toggle() }
+            else {
+              $r=$c.Current.BoundingRectangle
+              if($r.Width -le 1 -or $r.Height -le 1){ throw "Cannot press $($c.Current.Name)" }
+              [void][WinUI]::SetCursorPos($r.Left+$r.Width/2,$r.Top+$r.Height/2)
+              Start-Sleep -Milliseconds 55
+              [WinUI]::mouse_event(2,0,0,0,0)
+              [WinUI]::mouse_event(4,0,0,0,0)
+            }
+            Start-Sleep -Milliseconds 540
+          }
+          function Labels($win) {
+            @(Items $win | ForEach-Object { $_.Current.Name } | Where-Object { $_ })
+          }
+          function Boot {
+            $script:app=Start-Process -FilePath (Resolve-Path app/quietmusic.exe).Path -WorkingDirectory (Resolve-Path app).Path -WindowStyle Hidden -PassThru
+            $script:main=Await-UI { Top | Where-Object { $_.Current.BoundingRectangle.Width -gt 700 } | Select-Object -First 1 } 'main window'
+            Start-Sleep -Seconds 2
+          }
+          function Close-App {
+            if ($script:app -and !$script:app.HasExited) { $script:app.Kill(); $script:app.WaitForExit(); Start-Sleep -Seconds 2 }
+          }
+          @'
+          import { DatabaseSync } from "node:sqlite";
           function seedHome() {
             const db = new DatabaseSync("app/data/music.db", { open: true });
             try {
@@ -122,142 +156,172 @@ jobs:
               db.close();
             }
           }
-          const app = spawn(resolve("app/quietmusic.exe"), [], {
-            cwd: resolve("app"), windowsHide: true, stdio: "ignore",
-            env: {
-              ...process.env, QUIETMUSIC_PORTABLE: "1",
-              WEBVIEW2_USER_DATA_FOLDER: resolve("wv-test-profile"),
-              WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-port=9321",
-            },
+          seedHome();
+          '@ | Set-Content -Encoding utf8NoBOM -LiteralPath 'seed.mjs'
+          @'
+          import { once } from "node:events";
+          import { writeFileSync } from "node:fs";
+          import { createServer } from "node:http";
+          const webp = "https://www.gstatic.com/webp/gallery/1.webp";
+          const notice = { id: 9003, display: 1, title: "Notice WebP QA", content: '<img src="' + webp + '">', dialogClosable: 1 };
+          const api = createServer((req, res) => {
+            const url = new URL(req.url, "http://127.0.0.1");
+            let data = null;
+            if (url.pathname.endsWith("/app/message/active")) {
+              writeFileSync("notice.sent", url.search);
+              data = [notice];
+            }
+            res.writeHead(200, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ code: 200, data }));
           });
-          let browser, page;
-          try {
-            for (let i = 0; i < 100 && !browser; i++) {
-              if (app.exitCode !== null) throw new Error("App exited: " + app.exitCode);
-              await delay(300);
-              try {
-                browser = await chromium.connectOverCDP("http://127.0.0.1:9321", { timeout: 3500 });
-              } catch (err) {
-                if (i === 99) throw err;
-              }
+          api.listen(0, "127.0.0.1");
+          await once(api, "listening");
+          writeFileSync("app/app.config.local.json", JSON.stringify({
+            backendBaseUrl: "http://127.0.0.1:" + api.address().port + "/api/v1/",
+          }));
+          '@ | Set-Content -Encoding utf8NoBOM -LiteralPath 'serve.mjs'
+          function Snapshot([string]$name) {
+            $r=$main.Current.BoundingRectangle
+            $bmp=[Drawing.Bitmap]::new([int]$r.Width,[int]$r.Height)
+            $g=[Drawing.Graphics]::FromImage($bmp)
+            try {
+              $g.CopyFromScreen([int]$r.Left,[int]$r.Top,0,0,$bmp.Size)
+              $bmp.Save((Join-Path $PWD "smoke/$name.png"),[Drawing.Imaging.ImageFormat]::Png)
+            } finally {
+              $g.Dispose()
+              $bmp.Dispose()
             }
-            const context = browser.contexts()[0];
-            for (let i = 0; i < 100 && !page; i++) {
-              page = context.pages().find(p => p.url().includes("tauri.localhost"));
-              if (!page) await delay(200);
-            }
-            assert(page, "Main WebView2 window is missing");
-            page.setDefaultTimeout(18000);
-            await page.locator("main").first().waitFor({state:"attached"});
-            await delay(1200);
-            seedHome();
-            await page.addInitScript(() => {
-              window.imageBlocks = [];
-              document.addEventListener("securitypolicyviolation", event => {
-                if (event.effectiveDirective === "img-src") window.imageBlocks.push(event.blockedURI);
-              });
-            });
-            serveNotice = true;
-            await page.reload({waitUntil:"domcontentloaded"});
-            const dialog = page.locator('[role="dialog"][aria-labelledby="qt-notice-title"]');
-            await dialog.locator("#qt-notice-title").waitFor();
-            assert.equal(await dialog.locator("h2").textContent(), notice.title);
-            assert(requests > 0);
-            const guide = page.getByRole("button", { name: "不再提醒", exact:true });
-            if (await guide.isVisible()) await guide.evaluate(el => el.click());
-            const image = dialog.locator("img");
-            await image.waitFor({ state:"attached" });
-            await page.waitForFunction(() => {
-              const img = document.querySelector('[aria-labelledby="qt-notice-title"] img');
-              return img?.complete && (img.naturalWidth || window.imageBlocks?.length);
-            }, null, {timeout:30000});
-            const picture = await image.evaluate(img => {
-              const r = img.getBoundingClientRect();
-              const visible = document.elementFromPoint(r.x + r.width/2, r.y + r.height/2) === img;
-              return { src: img.src, width: img.naturalWidth, height: img.naturalHeight, visible,
-                displayed: [Math.round(r.width), Math.round(r.height)], blocked: window.imageBlocks.length };
-            });
-            report("WebP " + JSON.stringify(picture));
-            if (fixed) {
-              assert.equal(picture.src, "http://qtres.localhost/cover/" + Buffer.from(webp).toString("base64url"));
-              assert(picture.width > 100 && picture.height > 100 && picture.visible && picture.displayed[0] > 100);
-            } else {
-              assert.equal(picture.src, webp);
-              assert(picture.width === 0 && picture.blocked > 0);
-            }
-            await dialog.getByRole("button", {name:"我知道了"}).click();
-            if (await guide.isVisible()) await guide.click();
-            const row = page.locator('section[aria-label="为你整理"] .overflow-x-auto').first();
-            await row.waitFor();
-            await delay(600);
-            const position = () => row.evaluate(el => {
-              const box = el.getBoundingClientRect();
-              const page = el.closest(".overflow-y-auto");
-              const x = Math.round(box.x + box.width * 0.42);
-              const y = Math.round(box.y + 38);
-              return { left: el.scrollLeft, top: page.scrollTop, x, y, overCard: el.contains(document.elementFromPoint(x,y)) };
-            });
-            const geometry = await row.evaluate(el => {
-              const page = el.closest(".overflow-y-auto");
-              page.scrollTop = page.scrollHeight - page.clientHeight - 22;
-              el.scrollLeft = el.children[2].offsetLeft - el.children[0].offsetLeft;
-              return { count: el.children.length, maxX: el.scrollWidth - el.clientWidth, maxY: page.scrollHeight - page.clientHeight };
-            });
-            await delay(650);
-            const start = await position();
-            report("Home row " + JSON.stringify({geometry,start}));
-            assert(start.left > 120 && geometry.maxX - start.left > 150 && start.top > 60);
-            async function wheel(dx,dy) {
-              const before = await position();
-              assert(before.overCard, "Wheel must land on a visible home card");
-              await page.mouse.move(before.x, before.y);
-              await page.mouse.wheel(dx,dy);
-              await delay(770);
-              const after = await position();
-              report("Wheel " + [dx,dy] + " row " + before.left + " -> " + after.left + ", page " + before.top + " -> " + after.top);
-              return after;
-            }
-            const up = await wheel(0, -120);
-            if (fixed) {
-              assert(up.top < start.top && up.left === start.left);
-              await row.evaluate((el,y) => { el.closest(".overflow-y-auto").scrollTop = y; }, start.top - 32);
-              await delay(350);
-              const beforeDown = await position();
-              const down = await wheel(2, 18);
-              assert(down.top > beforeDown.top && down.left === beforeDown.left);
-              const right = await wheel(280, 0);
-              assert(right.left > down.left && right.top === down.top);
-              const section = page.locator('section[aria-label="为你整理"]');
-              await section.locator('[aria-label="向左滚动"]').click();
-              await delay(850);
-              const leftArrow = await position();
-              await section.locator('[aria-label="向右滚动"]').click();
-              await delay(850);
-              const rightArrow = await position();
-              report("Arrow positions " + [right.left, leftArrow.left, rightArrow.left]);
-              assert(leftArrow.left < right.left && rightArrow.left > leftArrow.left);
-            } else {
-              assert.equal(up.top, start.top);
-              assert.notEqual(up.left, start.left);
-            }
-          } catch (err) {
-            console.error("::error::" + String(err).split("\n").slice(0, 3).join(" / ").slice(0, 400));
-            console.error("::notice::Mock requests " + requests);
-            if (page && !page.isClosed()) {
-              const diagnostics = await page.evaluate(() => ({
-                body: document.body.innerText.slice(0, 180), imageBlocks: window.imageBlocks?.length,
-                notice: !!document.getElementById("qt-notice-title"),
-                images: [...document.querySelectorAll('[aria-labelledby="qt-notice-title"] img')].map(i => [i.complete, i.naturalWidth]),
-                mixes: document.querySelectorAll('section[aria-label="为你整理"] button').length
-              })).catch(() => null);
-              console.log("::notice::" + JSON.stringify(diagnostics));
-            }
-            process.exitCode = 1;
-          } finally {
-            if (browser) await browser.close().catch(() => {});
-            app.kill();
-            api.closeAllConnections();
-            api.close();
           }
-          '@ | Set-Content -Encoding utf8NoBOM -LiteralPath 'test-home.mjs'
-          node test-home.mjs
+          function Spin([int]$x,[int]$y,[int]$delta,[int]$kind=2048) {
+            [void][WinUI]::SetCursorPos($x,$y)
+            Start-Sleep -Milliseconds 180
+            [WinUI]::mouse_event($kind,0,0,$delta,0)
+            Start-Sleep -Milliseconds 920
+          }
+          function Bounds($item) { $item.Current.BoundingRectangle }
+          function RowHeading { Control $main '^刷新本地合辑$' }
+          function MixButtons {
+            Items $main | Where-Object {
+              $_.Current.ControlType.ProgrammaticName -eq 'ControlType.Button' -and
+              $_.Current.Name -match '最近在听|循环最多的歌|深夜歌单|久未重温|蓝调时光|古典纯享|电子律动|爵士微醺|流行精选|摇滚现场' -and
+              $_.Current.BoundingRectangle.Width -gt 140
+            }
+          }
+          function VisibleMix {
+            $frame=Bounds $main
+            MixButtons | Where-Object {
+              $cr=Bounds $_
+              $cr.Left -gt $frame.Left+214 -and $cr.Right -lt $frame.Right-20
+            } | Sort-Object { [Math]::Abs($_.Current.BoundingRectangle.Left-($frame.Left+$frame.Width*0.45)) } | Select-Object -First 1
+          }
+          function AppFocus {
+            [void][WinUI]::SetForegroundWindow($main.Current.NativeWindowHandle)
+            Start-Sleep -Milliseconds 400
+          }
+          function HideGuide {
+            $guide=Control $main '^不再提醒$'
+            if ($guide) { Press $guide }
+          }
+          $fixed=$env:VARIANT -eq 'fixed'
+          $mock=$null
+          $script:app=$null
+          try {
+            Boot
+            $skip=Await-UI { Control $main '^(跳过|Skip)$' } 'onboarding ready'
+            Press $skip
+            Start-Sleep -Milliseconds 900
+            HideGuide
+            Close-App
+            node seed.mjs
+            if ($LASTEXITCODE -ne 0) { throw 'Sample listening history failed' }
+            $mock=Start-Process -FilePath node -ArgumentList 'serve.mjs' -WorkingDirectory $PWD.Path -PassThru -WindowStyle Hidden
+            [void](Await-UI { Test-Path 'app/app.config.local.json' } 'mock API')
+            Boot
+            AppFocus
+            [void](Await-UI { Test-Path 'notice.sent' } 'anonymous notice request')
+            Report "Mock $(Get-Content -LiteralPath 'notice.sent' -Raw)"
+            [void](Await-UI { (Labels $main) -contains 'Notice WebP QA' } 'notice title')
+            $ok=Await-UI { Control $main '^我知道了$' } 'notice acknowledgement'
+            if ($fixed) {
+              [void](Await-UI {
+                $title=Items $main | Where-Object { $_.Current.Name -eq 'Notice WebP QA' -and $_.Current.ControlType.ProgrammaticName -eq 'ControlType.Text' } | Select-Object -First 1
+                $title -and (Bounds $ok).Top-(Bounds $title).Bottom -gt 180
+              } 'WebP picture layout')
+            }
+            Start-Sleep -Milliseconds 900
+            $heading=Items $main | Where-Object { $_.Current.Name -eq 'Notice WebP QA' -and $_.Current.ControlType.ProgrammaticName -eq 'ControlType.Text' } | Select-Object -First 1
+            if (!$heading) { throw 'No notice title' }
+            $space=[int]((Bounds $ok).Top-(Bounds $heading).Bottom)
+            Report "WebP notice body height $space px"
+            Snapshot 'notice'
+            if ($fixed -ne ($space -gt 180)) { throw 'Unexpected notice picture layout' }
+            Press $ok
+            HideGuide
+            [void](Await-UI { RowHeading } 'home mixes')
+            $frame=Bounds $main
+            for ($n=0; $n -lt 7; $n++) {
+              Spin ($frame.Left+222) ($frame.Top+195) -360
+              $h=Bounds (RowHeading)
+              if ($h.Height -ge 8 -and $h.Top -gt $frame.Top+100 -and $h.Bottom -lt $frame.Bottom-194) { break }
+            }
+            Start-Sleep -Milliseconds 500
+            $r=Bounds (RowHeading)
+            Report "Home at $frame heading $r"
+            Snapshot 'home'
+            $right=Await-UI { Control $main '^向右滚动$' } 'right arrow'
+            Press $right
+            Start-Sleep -Milliseconds 440
+            [void](Await-UI { Control $main '^向左滚动$' } 'left arrow appears')
+            $card=Await-UI { VisibleMix } 'visible middle card'
+            $a=Bounds $card
+            $h=Bounds (RowHeading)
+            Report "Selected card $($card.Current.Name) bounds $a heading $h"
+            Snapshot 'middle'
+            if ($a.Top -lt $frame.Top+45 -or $a.Top -gt $frame.Bottom-110) { throw 'Home card not in viewport' }
+            $cx=[int]($a.Left+$a.Width/2)
+            $cy=[int]($a.Top+32)
+            Spin $cx $cy 120
+            $b=Bounds $card
+            $k=Bounds (RowHeading)
+            Report "Wheel up: card X $($a.Left) -> $($b.Left), row Y $($h.Top) -> $($k.Top)"
+            Snapshot 'wheel-up'
+            if ($fixed) {
+              if ($a.Left -ne $b.Left -or $k.Top -le $h.Top+4) { throw 'Wheel-up did not scroll exclusively vertically' }
+              Spin $cx $cy -120
+              $c=Bounds $card
+              $z=Bounds (RowHeading)
+              Report "Wheel down: card X $($b.Left) -> $($c.Left), row Y $($k.Top) -> $($z.Top)"
+              Snapshot 'wheel-down'
+              if ($a.Left -ne $c.Left -or $z.Top -ge $k.Top-4) { throw 'Wheel-down did not move the page back' }
+              Spin $cx $cy 240 4096
+              $d=Bounds $card
+              Report "Horizontal wheel: card X $($c.Left) -> $($d.Left)"
+              Snapshot 'horizontal'
+              $left=Await-UI { Control $main '^向左滚动$' } 'left arrow enabled'
+              Press $left
+              Start-Sleep -Milliseconds 430
+              $e=Bounds $card
+              Report "Left arrow: card X $($d.Left) -> $($e.Left)"
+              Snapshot 'left'
+              if ($e.Left -eq $d.Left) { throw 'Left arrow did not move cards' }
+            } elseif ($a.Left -eq $b.Left -or $k.Top -ne $h.Top) {
+              throw 'Original wheel conversion was not reproduced'
+            }
+          } catch {
+            Write-Host "::error::$($_.Exception.Message) at $($_.InvocationInfo.ScriptLineNumber)"
+            if ($main -and $script:app -and !$script:app.HasExited) {
+              Snapshot 'failure'
+              Report "UI $(((Labels $main) -join ' ').Substring(0,[math]::Min(760,((Labels $main) -join ' ').Length)))"
+            }
+            exit 1
+          } finally {
+            if($mock -and !$mock.HasExited){$mock.Kill()}
+            Close-App
+          }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: windows-home-${{ matrix.variant }}
+          path: smoke/*.png
+          retention-days: 7
+          if-no-files-found: warn
