@@ -26,6 +26,7 @@ vi.mock("@/services/ipc", () => mocks);
 
 import { FirstRunDisclaimer } from "@/components/common/FirstRunDisclaimer";
 import { QtNoticeDialog } from "@/components/notice/qt-NoticeDialog";
+import { resetActiveNoticeCache } from "@/lib/notice-data";
 import { disclaimerVisible, pickDisclaimer, useDisclaimerStore } from "@/stores/disclaimer";
 
 const KEY = "disclaimer.acceptedAt";
@@ -68,6 +69,7 @@ async function settle(): Promise<void> {
 
 beforeEach(() => {
   vi.useFakeTimers();
+  resetActiveNoticeCache();
   resetStore();
   mocks.astralActiveMessages.mockResolvedValue([noticePayload()]);
 });
@@ -208,6 +210,23 @@ describe("首次启动免责声明 / 开源通知", () => {
       fireEvent.click(link as HTMLButtonElement);
     });
     expect(mocks.openExternalUrl).toHaveBeenCalledWith("https://example.com/agreement");
+  });
+
+  it("Windows 首页纯图片公告使用 WebView2 允许的 qtres 地址", async ({ onTestFinished }) => {
+    const agent = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows NT 10.0");
+    onTestFinished(() => agent.mockRestore());
+    const url = "https://cdn.example.com/元旦.webp?v=1&size=large";
+    mocks.astralActiveMessages.mockResolvedValue([{
+      id: 9003, display: 1, title: "元旦快乐",
+      content: '<img src="https://cdn.example.com/元旦.webp?v=1&amp;size=large">',
+    }]);
+
+    const { container } = render(<QtNoticeDialog />);
+    await act(async () => { await Promise.resolve(); });
+
+    const image = container.querySelector('[role="dialog"] img');
+    expect(image?.getAttribute("src")).toBe("http://qtres.localhost/cover/" + Buffer.from(url).toString("base64url"));
+    expect(confirmButton(container).disabled).toBe(false);
   });
 
   it("通用公告弹窗要排除免责声明，否则两个弹窗叠着弹", async () => {

@@ -1,4 +1,5 @@
 import type { CSSProperties, ReactNode } from "react";
+import { qtresImageSrc } from "@/lib/lrc";
 import * as ipc from "@/services/ipc";
 
 /**
@@ -353,7 +354,8 @@ function renderElement(node: ElementNode, key: string): ReactNode {
       );
     }
     case "img": {
-      const src = safeLink(attrs.src);
+      // 富文本只接收 HTTP(S) 图片，桌面端的 img-src 要求外链经 qtres 代取。
+      const src = qtresImageSrc(safeLink(attrs.src));
       if (!src) return null;
       return (
         <img

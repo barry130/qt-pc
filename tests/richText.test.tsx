@@ -67,6 +67,23 @@ describe("RichText", () => {
     expect(html).toContain("官网");
   });
 
+  it("图片使用桌面资源地址并保留替代文本和外层超链接", () => {
+    const url = "https://cdn.example.com/poster.webp";
+    const html = renderHtml(
+      `<a href="https://example.com/details"><img src="${url}" alt="活动海报"></a>`,
+    );
+    expect(html).toContain('href="https://example.com/details"');
+    const encoded = Buffer.from(url).toString("base64url");
+    expect(html).toContain(`src="qtres://localhost/cover/${encoded}"`);
+    expect(html).toContain('alt="活动海报"');
+  });
+
+  it("富文本不接收本地、内联或临时图片地址", () => {
+    for (const src of ["file:///poster.png", "data:image/png;base64,AAAA", "blob:https://example.com/42", "/poster.png"]) {
+      expect(renderHtml(`<img src="${src}">`)).not.toContain("<img");
+    }
+  });
+
   it("纯文本正文保留换行", () => {
     const html = renderHtml("第一行\n第二行");
     expect(html).toContain("whitespace-pre-wrap");
