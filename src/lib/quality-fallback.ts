@@ -192,7 +192,7 @@ export async function resolvePlayUrlWithFallback(
       const route = playIntent !== undefined && preferred
         ? { ...preferred, lineId: preferred.lineId || result.line?.lineId || "" } : undefined;
       await ipc.setResolvedPlayUrl(track, wanted, result.url, result.referer, result.size,
-        result.actualQuality, result.cacheEpoch, ...(playIntent === undefined ? [] : [playIntent, route]));
+        result.actualQuality, result.cacheEpoch, playIntent, route);
       if (current && !current()) throw new Error("播放操作已取消");
       assertSourcePolicyCurrent(policyToken);
       if (!preferred && quality !== requested && result.line?.kind !== "cross") {

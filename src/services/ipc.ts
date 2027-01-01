@@ -1854,7 +1854,7 @@ export async function playTrack(
   track: Track,
   quality: string,
   playIntent?: number,
-): Promise<void> {
+): Promise<QueueCommitReply> {
   return playIntent === undefined
     ? invoke("play_track", { track, quality })
     : invoke("play_track", { track, quality, playIntent });
