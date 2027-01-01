@@ -17,6 +17,7 @@ import { qualityShortLabel } from "@/lib/quality";
 import { toast } from "@/stores/toast";
 import { usePlayerStore } from "@/stores/player";
 import type { Quality, Track } from "@/types";
+import type { PreferredLine } from "@/source-scripts/source-update";
 import { MAIN_WINDOW_LABEL } from "@/lib/window-labels";
 
 /**
@@ -36,6 +37,7 @@ interface PlayUrlRequest {
   track: Track;
   quality: Quality;
   purpose?: "play" | "preload" | "download";
+  manualRoute?: { playIntent: number; preferred: PreferredLine; originalQuality: Quality };
 }
 
 async function answer(req: PlayUrlRequest): Promise<void> {
@@ -56,6 +58,7 @@ async function answer(req: PlayUrlRequest): Promise<void> {
   // 实际出链档位：降档时线路记忆是按**实际档位**记的（rememberPlayUrlLine 的键
   // 就是真正请求成功的那一档），广播线路给歌词窗口时必须用同一口径，否则读到空串。
   let hitQuality = req.quality;
+  const staged = req.purpose === "preload" || !!req.manualRoute;
   // 同专辑已知上限时不弹「只能提供 X」：有声书一本几百集，逐集弹同一句等于噪声
   // 存量请求档可能是旧第三方档名（v11 官方清单生效时）：先归一再取链与比对，
   // 否则「实际出链档 ≠ 请求档」的降档提示每首都误弹（官方 level 名对不上旧档名）
@@ -67,14 +70,20 @@ async function answer(req: PlayUrlRequest): Promise<void> {
     // 就是这条路径，不回退的话 QQ 有声书章节这类「只有 128k 一档文件」的曲目
     // 会表现成「点一下能放、自动播下一集就报无法播放」。
     await waitForMigratingPlatform(req.track.platform);
-    const res = await resolvePlayUrlWithFallback(req.track, wanted, { purpose: req.purpose ?? "play", refresh: true });
+    const res = await resolvePlayUrlWithFallback(req.track, wanted, {
+      purpose: req.purpose ?? "play", refresh: true,
+      ...(req.manualRoute && {
+        preferred: { ...req.manualRoute.preferred, strict: true },
+        manualReload: { originalQuality: req.manualRoute.originalQuality },
+      }),
+    });
     url = res.url;
     stalled = res.stalled;
     referer = res.referer;
     size = res.size;
     actualQuality = res.actualQuality;
     if (res.quality.length > 0) hitQuality = res.quality;
-    if (req.purpose === "preload" && url.length > 0) {
+    if (staged && url.length > 0) {
       stagePreloadLine(req.requestId, {
         platform: req.track.platform, id: req.track.id, quality: hitQuality,
         line: res.line ?? null, note: res.officialNote,
@@ -90,6 +99,7 @@ async function answer(req: PlayUrlRequest): Promise<void> {
     referer = "";
     size = null;
     actualQuality = "";
+    if (req.manualRoute && error instanceof Error && !/网络|超时/.test(error.message)) stalled = false;
     if (isSourcePolicyError(error)) {
       policyError = error instanceof Error ? error.message : String(error);
       stalled = false;
@@ -108,7 +118,7 @@ async function answer(req: PlayUrlRequest): Promise<void> {
   // 桌面歌词窗口读不到宿主侧的线路记忆（各窗口独立 JS 上下文），广播命中线路供它
   // 判断「当前地址是否跨源兜底」并按目标源重取歌词（取链漏斗里也已广播一次，这里
   // 是引擎主导换歌时的即时一次；重复广播幂等，对端按曲目 id 覆盖）。
-  if ((req.purpose ?? "play") === "play") broadcastPlayUrlLine(req.track, hitQuality as Quality);
+  if (!staged && (req.purpose ?? "play") === "play") broadcastPlayUrlLine(req.track, hitQuality as Quality);
 }
 
 export function usePlayUrlBridge(): void {

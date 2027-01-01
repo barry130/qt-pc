@@ -83,6 +83,7 @@ impl RemotePlayback {
 pub struct LoadResult {
     pub session_id: u64,
     pub request: SourceLoadRequest,
+    pub line_request_id: Option<u64>,
     pub result: Result<Loaded, String>,
 }
 pub struct PollResult {
@@ -368,6 +369,7 @@ pub(super) fn route(inner: &mut EngineInner, cmd: AudioCmd) -> Option<AudioCmd> 
             let LoadResult {
                 session_id,
                 request,
+                line_request_id,
                 result,
             } = *result;
             if !current(inner, session_id, request.load_generation) {
@@ -407,7 +409,7 @@ pub(super) fn route(inner: &mut EngineInner, cmd: AudioCmd) -> Option<AudioCmd> 
                     snapshot.buffered_ms = 0;
                     snapshot.url_fetched_at = loaded.fetched_at;
                     snapshot.play_url = loaded.play_url;
-                    snapshot.preload_request_id = None;
+                    snapshot.preload_request_id = line_request_id;
                     snapshot.error = None;
                     snapshot.cast = inner
                         .remote

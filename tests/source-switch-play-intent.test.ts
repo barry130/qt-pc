@@ -9,7 +9,9 @@ vi.mock("@/lib/quality-fallback", () => ({
   resolvePlayUrlWithFallback: io.resolve,
 }));
 vi.mock("@/lib/source-quality", () => ({ sourcePlayQualityOf: () => "320" }));
-import { usePlayerStore } from "@/stores/player";
+import {
+  bindPreparedPlayDependency, reservePlayAction, resolvePreparedLine, usePlayerStore,
+} from "@/stores/player";
 
 const song = (id: string): Track => ({ id, platform: "wyy", title: id, singer: "歌手", album: "", picUrl: "", duration: 240 });
 function deferred<T>() {
@@ -24,6 +26,34 @@ beforeEach(() => {
 });
 
 describe("source switch readiness uses the original play intent", () => {
+  it.each([
+    { applied: false, target: null, calls: 0 },
+    { applied: true, target: null, calls: 0 },
+    { applied: true, target: { generation: 8, platform: "wyy", id: "7" }, calls: 0 },
+    { applied: true, target: { generation: 7, platform: "qq", id: "7" }, calls: 0 },
+    { applied: true, target: { generation: 7, platform: "wyy", id: "8" }, calls: 0 },
+    { applied: true, target: { generation: 7, platform: "wyy", id: "7" }, calls: 1 },
+  ])("only publishes the exact accepted line for $target (applied=$applied)", async ({ applied, target, calls }) => {
+    const publish = vi.fn();
+    io.invoke.mockImplementation(async command => command === "begin_play_intent" ? 7 : { applied, target });
+    io.resolve.mockImplementation(async (_track, _quality, options) => {
+      options.deferLine(publish);
+      return { url: "https://audio/selected", quality: "320" };
+    });
+    for (const mode of ["track", "queue"]) {
+      const track = song("7");
+      const action = await reservePlayAction("sourceChoice");
+      expect(io.invoke).toHaveBeenCalledWith("begin_play_intent", { sourceChoice: true });
+      await resolvePreparedLine(action!, track, { platform: "qq", lineId: "first" });
+      const ready = Promise.resolve();
+      expect(bindPreparedPlayDependency(action!, ready)).toBe(true);
+      if (mode === "track") await usePlayerStore.getState().play(track, ready);
+      else await usePlayerStore.getState().playQueue([track], 0, ready);
+      expect(publish).toHaveBeenCalledTimes(calls);
+      publish.mockClear();
+    }
+  });
+
   it("registers the intent before waiting for cache cleanup and only then resolves audio", async () => {
     const ready = deferred<void>();
     io.invoke.mockImplementation(async command => command === "begin_play_intent" ? 11 : command === "play_queue" ? { applied: true, target: null } : undefined);

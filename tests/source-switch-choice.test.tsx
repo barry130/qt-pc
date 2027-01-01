@@ -5,11 +5,19 @@ import type { Track } from "@/types";
 
 const io = vi.hoisted(() => ({
   peek: vi.fn(), search: vi.fn(), clear: vi.fn(), getState: vi.fn(),
-  resolve: vi.fn(), invoke: vi.fn(), write: vi.fn(), settings: new Map<string, string>(),
+  resolve: vi.fn(), availability: vi.fn(), routes: vi.fn(), playQuality: vi.fn(),
+  invoke: vi.fn(), write: vi.fn(), settings: new Map<string, string>(),
 }));
 vi.mock("@/source-scripts", () => ({
-  playbackRouteOptions: async () => [{ platform: "qq", lineId: "a", name: "可用线路", platformName: "QQ", quality: "320" }],
-  resolvePlayUrlDetailed: io.resolve, sourceAvailability: async () => ({ state: "unknown", expiresAt: 0 }),
+  playbackRouteOptions: io.routes,
+  resolvePlayUrlDetailed: io.resolve, sourceAvailability: io.availability,
+}));
+vi.mock("@/lib/source-quality", () => ({
+  sourcePlayQualityOf: io.playQuality, SOURCE_QUALITIES_CHANGED_EVENT: "qt:source-qualities-changed",
+}));
+vi.mock("@/stores/sourceRegistry", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/stores/sourceRegistry")>()),
+  useSourceLabelFn: () => (source: string) => source,
 }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {}, emit: async () => {} }));
 vi.mock("@/lib/source-switch", () => ({ peekSourceCandidates: io.peek, findSourceCandidates: io.search }));
@@ -21,6 +29,7 @@ vi.mock("@/stores/player", async (importOriginal) => ({
 vi.mock("@/components/common/SourceTag", () => ({ SourceTag: ({ platform }: { platform: string }) => <span>{platform}</span> }));
 
 import { SourceSwitchPanel, replaceCurrentWithCandidate } from "@/components/player/SourceSwitchPanel";
+import { SourceAvailabilityButton } from "@/components/player/SourceAvailabilityButton";
 import { preferredSource } from "@/lib/preferred-source";
 
 const track = (platform: string, id = "1"): Track => ({
@@ -36,6 +45,12 @@ beforeEach(() => {
   vi.clearAllMocks();
   localStorage.clear();
   io.clear.mockResolvedValue({ clearedCount: 1 });
+  io.routes.mockResolvedValue([{ platform: "qq", lineId: "a", name: "可用线路", platformName: "QQ", quality: "320" }]);
+  io.playQuality.mockImplementation((source: string) => source === "kw" ? "128" : "320");
+  io.availability.mockImplementation(async (_track: Track, quality: string) => ({
+    state: "unknown", checkedAt: 0, expiresAt: 0, requestedSource: "qq", actualSource: "qq",
+    quality, actualQuality: quality, reason: "",
+  }));
   io.settings.clear();
   io.resolve.mockReset().mockResolvedValue({ url: "https://audio.invalid/one", cacheEpoch: 1, line: null });
   io.write.mockImplementation(async (key: string, value: string) => { io.settings.set(key, value); });
@@ -51,6 +66,21 @@ beforeEach(() => {
 });
 
 describe("manual source choice", () => {
+  it("prefers the official quality name and shares the route-row button styling", async () => {
+    io.routes.mockResolvedValueOnce([{
+      platform: "qq", lineId: "a", name: "可用线路", platformName: "QQ", quality: "lossless", qualityName: "无损音质",
+    }, { platform: "qq", lineId: "b", name: "回退线路", platformName: "QQ", quality: "320" }]);
+    const ui = render(<SourceSwitchPanel track={track("qq")} onPick={() => {}} />);
+    const line = await ui.findByRole("button", { name: /无损音质/ });
+    expect(ui.getByRole("button", { name: /回退线路.*320/ })).toBeTruthy();
+    const candidate = ui.getByRole("button", { name: /新版本1/ });
+    expect(ui.queryByText("lossless")).toBeNull();
+    for (const className of ["w-full", "rounded-md", "px-2", "py-1.5", "hover:bg-secondary/60"]) {
+      expect(line.classList.contains(className)).toBe(true);
+      expect(candidate.classList.contains(className)).toBe(true);
+    }
+  });
+
   it("saves the original identity once, invalidates old native URLs, then applies the chosen track", async () => {
     const original = track("qq"), candidate = track("wyy"), onPick = vi.fn();
     // Preserve the once-only durable-write invariant at its documented owner.
@@ -86,6 +116,27 @@ describe("manual source choice", () => {
     await ui.findByText("线路已停用");
     expect(io.write).not.toHaveBeenCalled();
     expect(onPick).not.toHaveBeenCalled();
+  });
+
+  it("checks cross-source availability with the target quality and original track identity", async () => {
+    const original = track("qq"), candidate = track("kw");
+    const ui = render(<SourceAvailabilityButton track={candidate} original={original} />);
+    await waitFor(() => expect(io.availability).toHaveBeenCalledWith(original, "128", false, candidate));
+    const requestCount = io.availability.mock.calls.length;
+    ui.rerender(<SourceAvailabilityButton track={candidate} original={original} />);
+    expect(io.availability).toHaveBeenCalledTimes(requestCount);
+    fireEvent.click(ui.getByRole("button", { name: "检查音源" }));
+    await waitFor(() => expect(io.availability).toHaveBeenCalledWith(original, "128", true, candidate));
+
+    io.playQuality.mockImplementation(() => "320");
+    ui.rerender(<SourceAvailabilityButton track={candidate} original={original} />);
+    await waitFor(() => expect(io.availability).toHaveBeenCalledWith(original, "320", false, candidate));
+  });
+
+  it("uses the track platform quality when there is no original match", async () => {
+    const candidate = track("kw");
+    render(<SourceAvailabilityButton track={candidate} />);
+    await waitFor(() => expect(io.availability).toHaveBeenCalledWith(candidate, "128"));
   });
 
   it("does not play when preference persistence fails", async () => {

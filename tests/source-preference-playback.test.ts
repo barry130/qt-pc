@@ -56,6 +56,29 @@ describe("saved source playback", () => {
     expect(playUrlHitLine(original, resolved.quality)).toMatchObject({ id: "cross:kw" });
   });
 
+  it("keeps a one-time route on retries, honors changed quality and skips ordinary backfill", async () => {
+    const original = track("qq", "one-time");
+    const preferred = { platform: "kw", lineId: "", targetSong: {
+      id: "selected", name: "歌曲", singer: "歌手", album: "专辑", picUrl: "", interval: 240,
+    }, strict: true };
+    const line = { kind: "cross", id: "cross:kw", lineId: "kw-a", name: "route",
+      platform: "kw", targetSong: preferred.targetSong };
+    io.resolve.mockResolvedValue({ ...hit(), line, resolvedQuality: "128" });
+    await resolvePlayUrlWithFallback(original, "320", { preferred, playIntent: 71, deferLine: () => {} });
+    const chosen = { ...preferred, lineId: "kw-a" };
+    expect(io.invoke).toHaveBeenCalledWith("set_resolved_play_url", expect.objectContaining({
+      playIntent: 71, quality: "320", preferred: chosen,
+    }));
+    io.invoke.mockClear();
+    const reload = { preferred: chosen, refresh: true, manualReload: { originalQuality: "320" } };
+    await resolvePlayUrlWithFallback(original, "320", reload);
+    expect(io.resolve).toHaveBeenLastCalledWith(original, "128", expect.objectContaining({ preferred: chosen, refresh: true }));
+    await resolvePlayUrlWithFallback(original, "flac", reload);
+    expect(io.resolve).toHaveBeenLastCalledWith(original, "flac", expect.objectContaining({ preferred: chosen, refresh: true }));
+    expect(io.invoke.mock.calls.some(([cmd]) => cmd === "set_resolved_play_url")).toBe(false);
+    expect(playUrlHitLine(original, "flac")).toBeNull();
+  });
+
   it("native queue and single-song IPC keep the original identity for exact downloaded-file lookup", async () => {
     const original = track("qq");
     await savePreferredSource(original, track("wyy"));

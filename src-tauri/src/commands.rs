@@ -372,26 +372,32 @@ pub async fn cmd_set_resolved_play_url(
     actual_quality: Option<String>,
     cache_epoch: u64,
     play_intent: Option<u64>,
+    preferred: Option<crate::provider::url_cache::PreferredLine>,
 ) -> Result<(), ProviderError> {
     if url.is_empty() {
         return Ok(());
     }
-    let key = match play_intent {
-        Some(generation) => PlayUrlCache::intent_key(track.platform.as_str(), &track.id, generation),
-        None => PlayUrlCache::cache_key(track.platform.as_str(), &track.id, crate::quality_str(&quality)),
+    let resolved = crate::provider::url_cache::ResolvedPlayUrl {
+        preload_request_id: None,
+        url,
+        referer,
+        size,
+        actual_quality: actual_quality.unwrap_or_default(),
+        fetched_at: 0,
     };
-    if !state.url_cache.set_if_current(
-        key,
-        crate::provider::url_cache::ResolvedPlayUrl {
-            preload_request_id: None,
-            url,
-            referer,
-            size,
-            actual_quality: actual_quality.unwrap_or_default(),
-            fetched_at: 0,
-        },
-        cache_epoch,
-    ) {
+    let platform = track.platform.as_str();
+    let stored = if let Some(play_intent) = play_intent {
+        let route = crate::provider::url_cache::ManualRoute {
+            play_intent,
+            preferred: preferred.ok_or(ProviderError::NoPlayableUrl)?,
+            original_quality: quality,
+        };
+        state.url_cache.stage_manual(platform, &track.id, route, resolved, cache_epoch)
+    } else {
+        let key = PlayUrlCache::cache_key(platform, &track.id, quality.as_str());
+        state.url_cache.set_if_current(key, resolved, cache_epoch)
+    };
+    if !stored {
         return Err(ProviderError::ResolveStalled);
     }
     Ok(())
@@ -534,9 +540,11 @@ pub async fn cmd_set_source_qualities(
 pub fn cmd_begin_play_intent(
     state: State<'_, AppState>,
     expected_revision: Option<u64>,
+    source_choice: Option<bool>,
 ) -> Option<u64> {
     match expected_revision {
         Some(expected) => state.engine.begin_play_intent_if_queue_current(expected),
+        None if source_choice == Some(true) => Some(state.engine.begin_source_choice()),
         None => Some(state.engine.begin_play_intent()),
     }
 }
@@ -1189,10 +1197,19 @@ pub async fn cmd_clear_web_cache(app: tauri::AppHandle) -> Result<AudioCacheClea
 pub async fn cmd_clear_play_url_cache(
     state: State<'_, AppState>,
     keep_play_intent: Option<u64>,
+    auth_updating: Option<bool>,
 ) -> Result<RuntimeCacheClearResult, String> {
-    Ok(RuntimeCacheClearResult {
-        cleared_count: state.url_cache.clear_except_intent(keep_play_intent) as u64,
-    })
+    if auth_updating == Some(true) {
+        state.engine.send(AudioCmd::SourceAuthChanged { updating: true });
+    }
+    let cleared = match auth_updating {
+        Some(_) => state.url_cache.clear(),
+        None => state.url_cache.clear_except_intent(keep_play_intent),
+    };
+    if auth_updating == Some(false) {
+        state.engine.send(AudioCmd::SourceAuthChanged { updating: false });
+    }
+    Ok(RuntimeCacheClearResult { cleared_count: cleared as u64 })
 }
 
 /// 设置播放缓存体积上限（MB，0 = 不限）。引擎侧落 settings 并立即修剪；
@@ -5337,7 +5354,7 @@ async fn launch_download(
     };
 
     let resolved = match resolve_play_url_script(
-        &app, &url_cache, &track, quality.clone(), crate::provider::url_cache::PlayPurpose::Download,
+        &app, &url_cache, &track, quality.clone(), crate::provider::url_cache::PlayPurpose::Download, None,
     ).await {
         Ok(r) => r,
         Err(e) => {

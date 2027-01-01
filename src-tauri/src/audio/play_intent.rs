@@ -66,10 +66,34 @@ pub struct PlayIntentGate {
     state: Arc<Mutex<IntentState>>,
 }
 
+#[derive(Default)]
 struct IntentState {
     generation: u64,
     valid: bool,
     pending: bool,
+    // 预选与自动接力都可在原曲播放中准备，票据永不互用。
+    issued: u64,
+    source_choice: Option<u64>,
+    automatic: Option<u64>,
+}
+
+impl IntentState {
+    fn issue(&mut self) -> u64 {
+        self.issued = self.issued.checked_add(1).expect("play intent generation exhausted");
+        self.issued
+    }
+
+    fn activate(&mut self, generation: u64, pending: bool) {
+        self.generation = generation;
+        self.valid = true;
+        self.pending = pending;
+        self.source_choice = None;
+        self.automatic = None;
+    }
+
+    fn has_pending_user(&self) -> bool {
+        self.pending || self.source_choice.is_some()
+    }
 }
 
 impl Default for PlayIntentGate {
@@ -82,19 +106,29 @@ impl PlayIntentGate {
     pub fn new() -> Self {
         Self {
             state: Arc::new(Mutex::new(IntentState {
-                generation: 0,
                 valid: true,
-                pending: false,
+                ..Default::default()
             })),
         }
     }
 
     pub fn register(&self) -> u64 {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        state.generation = state.generation.wrapping_add(1);
-        state.valid = true;
-        state.pending = true;
-        state.generation
+        let generation = state.issue();
+        state.activate(generation, true);
+        generation
+    }
+
+    /// 换源在取链和保存期间只取代未提交的用户动作，保留已挂载原曲的控制权。
+    pub fn begin_source_choice(&self) -> u64 {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.pending {
+            state.valid = false;
+            state.pending = false;
+        }
+        let generation = state.issue();
+        state.source_choice = Some(generation);
+        generation
     }
 
     /// IPC 和原生入口共用的新意图声明，不接收已存在的原票。
@@ -106,18 +140,20 @@ impl PlayIntentGate {
     /// Queue guard until registration completes; lock order remains Gate → Queue.
     pub fn begin_if_no_pending<G>(&self, qualify: impl FnOnce() -> Option<G>) -> Option<u64> {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if state.pending { return None; }
+        if state.has_pending_user() { return None; }
         let _qualification = qualify()?;
-        let generation = state.generation.checked_add(1)?;
-        state.generation = generation;
-        state.valid = true;
-        state.pending = true;
+        let generation = state.issue();
+        state.activate(generation, true);
         Some(generation)
     }
 
     /// 只取消自己的未提交原票，不回退代次，也不撤销已经提交的目标。
     pub fn abandon(&self, generation: u64) -> bool {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.source_choice == Some(generation) {
+            state.source_choice = None;
+            return true;
+        }
         if state.generation != generation || !state.pending {
             return false;
         }
@@ -135,19 +171,28 @@ impl PlayIntentGate {
         state.generation == generation && state.valid
     }
 
-    /// A mounted source may advance only its accepted generation, with no pending user.
-    /// The next accepted generation and semantic/source registration share this lock.
+    /// 预构造下一首的挂载对象时，固定一个独立的票号；期间即使用户又点换源，
+    /// 也不会让一次性的 EOF 回执因票号变化而丢失。
+    pub fn automatic_generation(&self, original: u64) -> Option<u64> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.generation != original || !state.valid || state.pending { return None; }
+        if let Some(next) = state.automatic { return Some(next); }
+        let next = state.issue();
+        state.automatic = Some(next);
+        Some(next)
+    }
+
+    /// Only an accepted original may advance. The first successful commit wins.
     pub fn with_automatic<T>(
-        &self, original: u64, has_next: bool, commit: impl FnOnce(u64) -> Option<T>,
+        &self, original: u64, next: Option<u64>, commit: impl FnOnce(u64) -> Option<T>,
     ) -> Option<T> {
         let result = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if state.generation != original || !state.valid || state.pending { return None; }
-            let generation = if has_next { original.checked_add(1)? } else { original };
+            if next.is_some() && next != state.automatic { return None; }
+            let generation = next.unwrap_or(original);
             let result = commit(generation)?;
-            state.generation = generation;
-            state.valid = true;
-            state.pending = false;
+            state.activate(generation, false);
             result
         };
         Some(result)
@@ -156,10 +201,10 @@ impl PlayIntentGate {
     /// 与字段检查共用 Gate 的只读恢复捕获；不改变代次或 pending。
     pub fn with_restore_capture<T>(&self, capture: impl FnOnce(u64) -> T) -> Option<T> {
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if state.pending {
+        if state.has_pending_user() {
             return None;
         }
-        Some(capture(state.generation))
+        Some(capture(state.issued))
     }
 
     /// 启动恢复只在原资格仍在、且没有用户 pending 时提交，不注册 pending。
@@ -170,23 +215,28 @@ impl PlayIntentGate {
         f: impl FnOnce() -> T,
     ) -> Option<T> {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if state.generation != expected_generation || state.pending {
+        if state.issued != expected_generation || state.has_pending_user() {
             return None;
         }
-        state.generation = generation;
-        state.valid = true;
-        state.pending = false;
+        state.issued = generation;
+        state.activate(generation, false);
         Some(f())
     }
 
     /// 手动队列语义提交只消费自己的未提交原票一次。
-    pub fn with_pending<T>(&self, generation: u64, f: impl FnOnce() -> T) -> Option<T> {
+    pub fn with_pending<T>(&self, generation: u64, f: impl FnOnce() -> Option<T>) -> Option<T> {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.source_choice == Some(generation) {
+            state.source_choice = None;
+            let result = f()?;
+            state.activate(generation, false);
+            return Some(result);
+        }
         if state.generation != generation || !state.valid || !state.pending {
             return None;
         }
         state.pending = false;
-        Some(f())
+        f()
     }
 
     /// 已提交原票的短只读回执栅栏；不接纳或消费任何 pending。
@@ -283,6 +333,47 @@ mod tests {
             *effects.lock().unwrap_or_else(|e| e.into_inner()),
             vec!["B SetQueue"]
         );
+    }
+
+    #[test]
+    fn source_choice_and_prepared_eof_cannot_borrow_each_others_ticket() {
+        let gate = PlayIntentGate::new();
+        let original = gate.begin();
+        gate.with_pending(original, || Some(())).unwrap();
+        let next = gate.automatic_generation(original).unwrap();
+        let choice = gate.begin_source_choice();
+        assert!(gate.with_accepted(original, || ()).is_some());
+        assert!(gate.begin_if_no_pending(|| Some(())).is_none());
+        assert_ne!(choice, next);
+        assert_eq!(gate.automatic_generation(original), Some(next));
+        assert_eq!(gate.with_automatic(original, Some(next), Some), Some(next));
+        assert!(gate.with_pending(choice, || Some(())).is_none());
+        assert!(!gate.abandon(choice));
+        assert!(gate.with_accepted(next, || ()).is_some());
+        assert!(gate.begin() > choice);
+    }
+
+    #[test]
+    fn source_choice_only_replaces_the_current_song_on_successful_commit() {
+        let gate = PlayIntentGate::new();
+        let original = gate.begin();
+        gate.with_pending(original, || Some(())).unwrap();
+        let failed = gate.begin_source_choice();
+        assert!(gate.with_pending(failed, || None::<()>).is_none());
+        assert!(gate.with_accepted(original, || ()).is_some());
+        let stale = gate.begin_source_choice();
+        let choice = gate.begin_source_choice();
+        assert!(gate.with_pending(stale, || Some(())).is_none());
+        let next = gate.automatic_generation(original).unwrap();
+        gate.with_pending(choice, || Some(())).unwrap();
+        assert!(gate.with_automatic(original, Some(next), Some).is_none());
+        assert!(!gate.abandon(choice));
+        assert!(gate.with_accepted(choice, || ()).is_some());
+        let late = gate.begin_source_choice();
+        let media_key = gate.begin();
+        assert!(gate.with_pending(late, || Some(())).is_none());
+        assert!(gate.automatic_generation(choice).is_none());
+        assert!(gate.with_pending(media_key, || Some(())).is_some());
     }
 
     #[test]

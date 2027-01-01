@@ -21,7 +21,8 @@ export function SourceAvailabilityButton({ track, original }: { track: Track; or
   trackRef.current = track;
   const originalRef = useRef(original);
   originalRef.current = original;
-  const key = `${track.platform}:${track.id}:${original?.platform}:${original?.id}`;
+  const quality = sourcePlayQualityOf(track.platform);
+  const key = `${track.platform}:${track.id}:${original?.platform}:${original?.id}:${quality}`;
   useEffect(() => {
     const requestGeneration = generation;
     const reset = (): void => { generation.current++; setStatus(null); setBusy(false); setError(""); };
@@ -29,8 +30,8 @@ export function SourceAvailabilityButton({ track, original }: { track: Track; or
     const token = generation.current;
     const current = trackRef.current;
     const origin = originalRef.current;
-    const probe = origin ? sourceAvailability(origin, sourcePlayQualityOf(origin.platform), false, current)
-      : sourceAvailability(current, sourcePlayQualityOf(current.platform));
+    const probe = origin ? sourceAvailability(origin, quality, false, current)
+      : sourceAvailability(current, quality);
     void probe.then(value => {
       if (token === generation.current) setStatus(value);
     }).catch(() => undefined);
@@ -43,7 +44,7 @@ export function SourceAvailabilityButton({ track, original }: { track: Track; or
       window.removeEventListener(SOURCE_QUALITIES_CHANGED_EVENT, reset);
       void listener.then(unlisten => unlisten()).catch(() => undefined);
     };
-  }, [key]);
+  }, [key, quality]);
   useEffect(() => {
     if (!status || status.expiresAt <= Date.now()) return;
     const timer = window.setTimeout(() => setStatus(null), status.expiresAt - Date.now());
@@ -54,14 +55,14 @@ export function SourceAvailabilityButton({ track, original }: { track: Track; or
     const token = ++generation.current;
     setBusy(true); setError("");
     try {
-      const value = original ? await sourceAvailability(original, sourcePlayQualityOf(original.platform), true, track)
-        : await sourceAvailability(track, sourcePlayQualityOf(track.platform), true);
+      const value = original ? await sourceAvailability(original, quality, true, track)
+        : await sourceAvailability(track, quality, true);
       if (token === generation.current) setStatus(value);
     } catch (err) {
       if (token === generation.current) setError(err instanceof Error ? err.message : "检查失败，请更新平台插件后重试");
     } finally { if (token === generation.current) setBusy(false); }
   };
-  const valid = status && status.expiresAt > Date.now() && status.quality === sourcePlayQualityOf((original ?? track).platform) ? status : null;
+  const valid = status && status.expiresAt > Date.now() && status.quality === quality ? status : null;
   return <div className="flex items-center gap-2 px-2 pb-2 text-2xs text-muted-foreground">
     <span className="min-w-0 flex-1" title={valid ? `${valid.reason}；${new Date(valid.checkedAt).toLocaleTimeString()}` : "检查当前账号及音质下的可用性"}>
       {error || labels[valid?.state ?? "unknown"]}

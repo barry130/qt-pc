@@ -95,7 +95,10 @@ describe("credential transition serialization", () => {
     expect(state.clears.slice(-2)).toEqual([{ scope: "meta", source: "bili" }, { scope: "play", source: "bili" }]);
     expect(JSON.parse(state.store.get(SOURCE_AUTH_ACCOUNTS_KEY)!)).toEqual({});
     const { clearPlayUrlCache } = await import("@/services/ipc");
-    expect(clearPlayUrlCache).toHaveBeenCalledTimes(4);
+    expect(vi.mocked(clearPlayUrlCache).mock.calls).toEqual([
+      [undefined, "begin"], [undefined, "end"],
+      [undefined, "begin"], [undefined, "end"],
+    ]);
   });
 
   it("failed injection still fences in-flight results and does not block the next mutation", async () => {
@@ -103,7 +106,7 @@ describe("credential transition serialization", () => {
     vi.mocked(clearPlayUrlCache).mockClear();
     state.setThrows = true;
     await expect(saveSourceAuthAccount("bili", "test-session", USER)).rejects.toThrow("engine not ready");
-    expect(clearPlayUrlCache).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(clearPlayUrlCache).mock.calls).toEqual([[undefined, "begin"], [undefined, "end"]]);
     state.setThrows = false;
     await removeSourceAuthAccount("bili");
     expect(state.clears.slice(-2)).toEqual([{ scope: "meta", source: "bili" }, { scope: "play", source: "bili" }]);

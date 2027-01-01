@@ -592,8 +592,8 @@ export function prepareSourceMetaAuth(source: string): Promise<SourceMetaAuthSna
 
 async function reconcileSourceAuth(source: string): Promise<void> {
   const revision = sourceMetaAuthRevision(source);
-  await ipc.clearPlayUrlCache();
   try {
+    await ipc.clearPlayUrlCache(undefined, "begin");
     const [accounts, map] = await Promise.all([readSourceAuthAccounts(), readTogglesMap()]);
     const account = accounts[source];
     if (account === undefined || account.expired) {
@@ -613,7 +613,7 @@ async function reconcileSourceAuth(source: string): Promise<void> {
     else await authClearCredential("play", source);
   } finally {
     // Queries started between the two credential writes must not survive the transition.
-    await ipc.clearPlayUrlCache();
+    await ipc.clearPlayUrlCache(undefined, "end");
     emitPlayLoginChanged();
   }
 }

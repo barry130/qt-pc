@@ -92,6 +92,7 @@ export async function setResolvedPlayUrl(
   actualQuality = "",
   cacheEpoch?: number,
   playIntent?: number,
+  preferred?: import("@/source-scripts/source-update").PreferredLine,
 ): Promise<void> {
   return invoke("set_resolved_play_url", {
     track,
@@ -101,7 +102,7 @@ export async function setResolvedPlayUrl(
     size,
     actualQuality,
     cacheEpoch,
-    ...(playIntent !== undefined ? { playIntent } : {}),
+    ...(playIntent !== undefined ? { playIntent, preferred } : {}),
   });
 }
 
@@ -1139,7 +1140,11 @@ export async function clearWebCache(): Promise<AudioCacheClearResult> {
 }
 
 /** 清理进程内播放地址缓存（不删除磁盘音频文件）。 */
-export async function clearPlayUrlCache(keepPlayIntent?: number): Promise<RuntimeCacheClearResult> {
+export async function clearPlayUrlCache(
+  keepPlayIntent?: number,
+  authPhase?: "begin" | "end",
+): Promise<RuntimeCacheClearResult> {
+  if (authPhase) return invoke("clear_play_url_cache", { authUpdating: authPhase === "begin" });
   return keepPlayIntent === undefined ? invoke("clear_play_url_cache")
     : invoke("clear_play_url_cache", { keepPlayIntent });
 }
@@ -1808,6 +1813,11 @@ export async function beginPlayIntent(expectedRevision?: number): Promise<number
   if (expectedRevision === undefined) return invoke("begin_play_intent");
   if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0) throw new Error("队列归属版本无效");
   return invoke("begin_play_intent", { expectedRevision });
+}
+
+/** 换源预选在真正提交前保留原曲的播放和接力资格。 */
+export function beginSourceChoice(): Promise<number> {
+  return invoke("begin_play_intent", { sourceChoice: true });
 }
 
 /** 仅取消原票的未提交意图；已提交或被另一票取代时 Native 不做任何修改。 */

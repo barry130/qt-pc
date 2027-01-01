@@ -2,6 +2,7 @@ import { create } from "zustand";
 import type {
   PlaybackState,
   PlayTarget,
+  QueueCommitReply,
   PositionChanged,
   QueueChanged,
   Track,
@@ -83,11 +84,13 @@ async function preResolvePlayUrl(track: Track | undefined, generation: number, s
  * 没给有效票）不是「旧后端」的兼容场景。拿不到有效票时整条动作 fail closed，
  * 不能退化成无票的旧载荷 —— 那会在 preResolve 窗口重新打开 C03 漏洞。
  */
-async function beginPlayIntent(expectedRevision?: number): Promise<number | null> {
+async function beginPlayIntent(expectedRevision?: number, sourceChoice = false): Promise<number | null> {
   try {
-    const ticket = expectedRevision === undefined
-      ? await ipc.beginPlayIntent()
-      : await ipc.beginPlayIntent(expectedRevision);
+    const ticket = sourceChoice
+      ? await ipc.beginSourceChoice()
+      : expectedRevision === undefined
+        ? await ipc.beginPlayIntent()
+        : await ipc.beginPlayIntent(expectedRevision);
     // 票必须是正的安全整数：undefined/null/NaN/0/负数/非整数/超出安全整数都
     // 不能当作「无票」继续 —— 那会让晚到的无票动作重新变成 Native 眼中的最新意图。
     return typeof ticket === "number" && Number.isSafeInteger(ticket) && ticket > 0
@@ -150,13 +153,14 @@ const preparedActions = new WeakMap<PreparedPlayAction, PreparedRecord>();
 const preparedDependencies = new WeakMap<Promise<unknown>, PreparedRecord>();
 
 /** Register synchronously, before the caller starts its settings write. */
-export async function reservePlayAction(expectedRevision?: number): Promise<PreparedPlayAction | null> {
+export async function reservePlayAction(expectedRevision?: number | "sourceChoice"): Promise<PreparedPlayAction | null> {
   const gen = nextPlayGeneration();
-  const nativeTicket = await beginPlayIntent(expectedRevision);
+  const revision = typeof expectedRevision === "number" ? expectedRevision : undefined;
+  const nativeTicket = await beginPlayIntent(revision, expectedRevision === "sourceChoice");
   if (nativeTicket === null) return null;
   if (gen !== playActionSeq) { abandonPlayIntent(nativeTicket); return null; }
   const handle: PreparedPlayAction = Object.freeze({ [preparedActionBrand]: true as const });
-  preparedActions.set(handle, { gen, nativeTicket, expectedRevision, phase: "reserved" });
+  preparedActions.set(handle, { gen, nativeTicket, expectedRevision: revision, phase: "reserved" });
   return handle;
 }
 
@@ -183,6 +187,11 @@ function preparedLine(dependency: Promise<unknown> | undefined, track: Track | u
   const selected = dependency ? preparedDependencies.get(dependency)?.selected : undefined;
   return selected && selected.track.platform === track?.platform && selected.track.id === track.id
     ? selected.publish : undefined;
+}
+
+function acceptedLine(receipt: QueueCommitReply, ticket: number, track: Track): boolean {
+  return receipt.applied && receipt.target?.generation === ticket
+    && receipt.target.platform === track.platform && receipt.target.id === track.id;
 }
 
 /** Preserve the actual cleanup promise passed through the existing callback. */
@@ -549,8 +558,8 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
       if (!publish) await preResolvePlayUrl(track, gen);
       if (gen !== playActionSeq) return;
       // 队列增删全在 Rust 引擎线程原子完成，前端只镜像 queue-changed。
-      await ipc.playTrack(track, sourcePlayQualityOf(track.platform), playIntent);
-      if (gen === playActionSeq) publish?.();
+      const receipt = await ipc.playTrack(track, sourcePlayQualityOf(track.platform), playIntent);
+      if (publish && gen === playActionSeq && acceptedLine(receipt, playIntent, track)) publish();
     } finally {
       abandonPlayIntent(playIntent);
     }
@@ -585,7 +594,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
         : expectedRevision === undefined
           ? await ipc.playQueue(tracks, startIndex, playIntent)
           : await ipc.playQueue(tracks, startIndex, playIntent, expectedRevision);
-      if (receipt.applied && current()) publish?.();
+      if (publish && current() && acceptedLine(receipt, playIntent, tracks[startIndex])) publish();
       return { applied: receipt.applied, ticket: gen, target: receipt.target,
         ...(receipt.queueRevision === undefined ? {} : { queueRevision: receipt.queueRevision }) };
     } finally {

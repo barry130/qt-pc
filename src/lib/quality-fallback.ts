@@ -143,12 +143,22 @@ export function qualityFallbackLadder(platform: string, rawWanted: string, album
   return start >= 0 ? cleaned.slice(start) : cleaned;
 }
 
+function candidateQuality(origin: string, target: string, wanted: string, originalQuality?: string): string {
+  if (originalQuality === undefined || originalQuality === wanted) return sourcePlayQualityOf(target);
+  // 播放条用原平台的档位。先转为通用别名，再由目标插件决定官方档位和降档顺序。
+  const aliases = useSourceRegistryStore.getState().profiles[origin]?.aliases ?? {};
+  const equivalent = Object.keys(aliases).find(key => aliases[key] === wanted) ?? wanted;
+  return normalizeQualityForSource(target, equivalent);
+}
+
 /** 仅当偏好和原生缓存代次都仍有效时，才提交地址和命中线路。 */
 export async function resolvePlayUrlWithFallback(
   track: Track,
   wanted: string,
   options: ResolveOptions & {
     playIntent?: number;
+    /** 原生同曲重载。沿用手选线路，地址和线路回执由本次加载单独接收。 */
+    manualReload?: { originalQuality: string };
     current?: () => boolean;
     deferLine?: (publish: () => void) => void;
   } = {},
@@ -164,7 +174,8 @@ export async function resolvePlayUrlWithFallback(
   for (let attempt = 0; attempt < 3; attempt++) {
     const preferred = await preference();
     const requested = purpose === "play" && preferred?.targetSong && preferred.platform !== track.platform
-      ? sourcePlayQualityOf(preferred.platform) : wanted;
+      ? candidateQuality(track.platform, preferred.platform, wanted, options.manualReload?.originalQuality)
+      : wanted;
     const ceiling = purpose === "play" && !preferred
       ? peekQualityCeiling(track.platform, track.album) ?? undefined : undefined;
     const result = await resolvePlayUrlDetailed(track, requested, {
@@ -177,9 +188,11 @@ export async function resolvePlayUrlWithFallback(
     if (JSON.stringify(latest) !== JSON.stringify(preferred)) continue;
     if (!result.url) return { ...result, quality: "" };
     const quality = result.resolvedQuality || requested;
-    if (purpose === "play") {
+    if (purpose === "play" && !options.manualReload) {
+      const route = playIntent !== undefined && preferred
+        ? { ...preferred, lineId: preferred.lineId || result.line?.lineId || "" } : undefined;
       await ipc.setResolvedPlayUrl(track, wanted, result.url, result.referer, result.size,
-        result.actualQuality, result.cacheEpoch, ...(playIntent === undefined ? [] : [playIntent]));
+        result.actualQuality, result.cacheEpoch, ...(playIntent === undefined ? [] : [playIntent, route]));
       if (current && !current()) throw new Error("播放操作已取消");
       assertSourcePolicyCurrent(policyToken);
       if (!preferred && quality !== requested && result.line?.kind !== "cross") {

@@ -144,6 +144,7 @@ export interface RouteOption {
   platformName: string;
   name: string;
   quality: string;
+  qualityName?: string;
 }
 
 export function playbackRouteOptions(track: Track, quality: string): Promise<RouteOption[]> {
