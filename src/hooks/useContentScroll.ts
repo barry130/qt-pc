@@ -27,9 +27,8 @@ const MAX_STEP_PX = 600;
  * 两件事都在 root（内容区 `<main>`）上用**原生捕获监听**做，十几个页面不必逐个挂 ref：
  * 1. 滚轮加速：位移按 WHEEL_FACTOR 倍数放大（并归一 deltaMode），不再依赖
  *    浏览器/系统给的那点像素量 —— 后者在部分机器上只有几十像素/格。
- *    取**最内层**纵向滚动容器（见 pickWheelTarget），保持「内层吃到底也不连带
- *    滚外层」的默认语义；横向滚容器（HorizontalScroller 自己把纵向滚轮转成横滚）
- *    直接让路，否则卡片行永远横滚不了。
+ *    取**最内层**纵向滚动容器（见 pickWheelTarget），首页横排上的纵向滚轮也滚动页面。
+ *    横向手势由浏览器处理，嵌套的纵向列表滚到底仍由它自己接收滚轮。
  * 2. 回到顶部：滚过一屏的 60%（最多 240px）才显示按钮。
  *
  * 为什么用捕获：wheel 要在到达目标前拦截才有意义；scroll **不冒泡**，
@@ -91,6 +90,8 @@ export function useContentScroll(
     const onWheel = (e: WheelEvent): void => {
       if (e.ctrlKey || e.defaultPrevented) return; // 缩放交给浏览器
       if (Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return; // 横向滚动不接管
+      // 部分 WebView 上 Shift + 滚轮仍上报 deltaY，由浏览器处理横移。
+      if (e.shiftKey && e.target instanceof Element && e.target.closest('[data-scroll-axis="x"]')) return;
       const el = pickWheelTarget(e.target as Element | null, root);
       if (el === null) return;
       // 先归一到像素：deltaMode=LINE 时 deltaY 报的是"行数"

@@ -18,13 +18,7 @@ export function canScrollY(el: HTMLElement): boolean {
   return oy === "auto" || oy === "scroll";
 }
 
-/**
- * 横向可滚且内容确实超宽 —— 命中就**不接管**这次滚轮。
- *
- * HorizontalScroller（首页卡片行）自己用原生 wheel 把纵向滚轮转成横向滚动，
- * 滚到两端才把事件交还页面。我们在内容区上的捕获监听比它早，若按"找纵向容器"
- * 的规则会直接把整页滚走，卡片行永远横滚不了。所以遍历时先遇到横向容器就让路。
- */
+/** 其他未声明滚动轴的横向溢出区域保留浏览器原生滚动。 */
 function deferToHorizontal(el: HTMLElement): boolean {
   const ox = getComputedStyle(el).overflowX;
   if (ox !== "auto" && ox !== "scroll") return false;
@@ -62,8 +56,9 @@ export function outermostScrollable(
 export function pickWheelTarget(el: Element | null, root: Element | null): HTMLElement | null {
   let cur: Element | null = el;
   while (cur !== null) {
-    if (cur instanceof HTMLElement) {
-      if (deferToHorizontal(cur)) return null; // 卡片行自己转横滚 → 让路
+    // overflow-x: auto 会让默认的 overflow-y 也计算为 auto。纯横排要继续向外找页面。
+    if (cur instanceof HTMLElement && cur.dataset.scrollAxis !== "x") {
+      if (deferToHorizontal(cur)) return null;
       if (canScrollY(cur)) return cur;
     }
     if (cur === root) break;

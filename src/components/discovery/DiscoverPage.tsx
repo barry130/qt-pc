@@ -392,7 +392,7 @@ function OnlineHome({ activeSourceId }: { activeSourceId: string }): React.JSX.E
         ) : playlists.length === 0 ? (
           <EmptyState variant="block" size="sm" className="py-8" icon={Disc3} title="暂无推荐歌单" />
         ) : (
-          // 与「新歌速递」同款横向滚动行（同宽卡片、同箭头、同滚轮转横滚）。
+          // 与「新歌速递」共用横向卡片行和翻页箭头。
           // 此前是一行静态网格（CoverGrid maxRows={1}），滑不动也点不到被裁掉的歌单。
           <HorizontalScroller>
             {playlists.map((p) => (

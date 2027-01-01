@@ -2,13 +2,7 @@ import { Children, useEffect, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { cn } from "@/lib/utils";
 
-/**
- * 横向滚动容器（首页卡片行）。
- *
- * 桌面端没有触摸横滑，滚动条又是隐藏的，所以必须给出可操作入口：
- * 1. 垂直滚轮 → 横向滚动（滚到两端后把事件交还给页面，页面继续纵向滚动）
- * 2. 左右箭头按钮（hover 时淡入，到边界自动隐藏）
- */
+/** 首页卡片行通过原生横滑或左右箭头翻页，纵向滚轮交给所在页面。 */
 export function HorizontalScroller(props: {
   children: React.ReactNode;
   variant?: "default" | "discovery";
@@ -18,25 +12,6 @@ export function HorizontalScroller(props: {
   const [atStart, setAtStart] = useState(true);
   const [atEnd, setAtEnd] = useState(true);
   const childCount = Children.toArray(props.children).length;
-
-  // 滚轮转横向。必须用非 passive 的原生监听器：React 的 onWheel 是 passive 的，
-  // 里面调 preventDefault 无效（还会告警）
-  useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    const onWheel = (e: WheelEvent): void => {
-      if (Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
-      const max = el.scrollWidth - el.clientWidth;
-      if (max <= 0) return;
-      const before = el.scrollLeft;
-      const next = Math.max(0, Math.min(max, before + e.deltaY));
-      if (next === before) return; // 已到边界，不拦截 → 页面继续纵向滚动
-      el.scrollLeft = next;
-      e.preventDefault();
-    };
-    el.addEventListener("wheel", onWheel, { passive: false });
-    return () => el.removeEventListener("wheel", onWheel);
-  }, []);
 
   const syncEdges = (): void => {
     const el = ref.current;
@@ -68,6 +43,7 @@ export function HorizontalScroller(props: {
     <div className={cn("group/scroller relative", props.codexGrid && "codex:@container")}>
       <div
         ref={ref}
+        data-scroll-axis="x"
         onScroll={syncEdges}
         className={cn(
           "flex snap-x overflow-x-auto pb-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",

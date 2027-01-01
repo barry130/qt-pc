@@ -4,9 +4,7 @@
  *
  * 用户原话：「长列表右边的进度条无法下滑，导致滚轮滚动很慢；也没有回到顶部的按钮」。
  * 这里锁住两件事：
- *   1. 滚轮被放大（不再是浏览器默认那点像素量），且**横向滚容器让路** ——
- *      首页卡片行（HorizontalScroller）自己把纵向滚轮转成横滚，若这里抢先接管，
- *      卡片行就永远横滚不了；
+ *   1. 首页卡片上的纵向滚轮和页面其他位置一样加速，横滑和翻页箭头独立工作；
  *   2. 「回到顶部」按钮：滚过阈值才出现，点击把当前滚的那个容器送回顶部。
  * 回归测试文件：tests/content-scroll.test.tsx。
  */
@@ -14,6 +12,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useContentScroll, WHEEL_FACTOR } from "@/hooks/useContentScroll";
 import { ScrollTopLayer } from "@/components/layout/ScrollTopLayer";
+import { HorizontalScroller } from "@/components/discovery/HorizontalScroller";
 
 /**
  * jsdom 没有布局：scrollHeight / clientHeight 恒为 0，getComputedStyle 也不做
@@ -118,10 +117,45 @@ describe("滚轮加速", () => {
     expect(list.scrollTop).toBe(3 * 40 * WHEEL_FACTOR);
   });
 
-  it("横向滚容器让路：卡片行自己转横滚，整页不被滚走", () => {
+  it.each(["default", "discovery"] as const)("首页 %s 卡片上的纵向滚轮只移动页面", (variant) => {
+    const page = longList();
+    document.body.appendChild(page);
+    const { getByText, getByRole } = render(
+      <HorizontalScroller variant={variant}><span>卡片</span></HorizontalScroller>,
+      { container: page },
+    );
+    const card = getByText("卡片");
+    const row = card.parentElement!;
+    Object.assign(row.dataset, { ox: "auto", oy: "auto", clientWidth: "600", scrollWidth: "2400" });
+    row.scrollLeft = 300;
+    probe(page);
+
+    fireEvent.wheel(card, { deltaY: 100 });
+    expect(page.scrollTop).toBe(100 * WHEEL_FACTOR);
+    expect(row.scrollLeft).toBe(300);
+    fireEvent.wheel(card, { deltaY: -50, deltaX: 2 });
+    expect(page.scrollTop).toBe(50 * WHEEL_FACTOR);
+    expect(row.scrollLeft).toBe(300);
+
+    // 原生横向手势、Shift 横滚和 Ctrl 缩放不被截获。
+    expect(fireEvent.wheel(card, { deltaX: 90, deltaY: 2 })).toBe(true);
+    expect(fireEvent.wheel(card, { shiftKey: true, deltaY: 90 })).toBe(true);
+    expect(fireEvent.wheel(card, { ctrlKey: true, deltaY: 90 })).toBe(true);
+    expect(page.scrollTop).toBe(50 * WHEEL_FACTOR);
+    expect(row.scrollLeft).toBe(300);
+
+    row.scrollBy = vi.fn();
+    fireEvent.scroll(row);
+    fireEvent.click(getByRole("button", { name: "向右滚动" }));
+    fireEvent.click(getByRole("button", { name: "向左滚动" }));
+    expect(row.scrollBy).toHaveBeenNthCalledWith(1, expect.objectContaining({ left: 480 }));
+    expect(row.scrollBy).toHaveBeenNthCalledWith(2, expect.objectContaining({ left: -480 }));
+  });
+
+  it("其他横向溢出区域仍交由浏览器滚动", () => {
     const host = document.createElement("div");
     const page = longList();
-    // 模拟 HorizontalScroller：外层纵向长列表里嵌一个横向可滚、内容超宽的卡片行
+    // 未标明单一滚动轴的区域可能还有自己的纵向滚动。
     const scroller = document.createElement("div");
     scroller.dataset.ox = "auto";
     scroller.dataset.clientWidth = "600";
@@ -133,7 +167,7 @@ describe("滚轮加速", () => {
     probe(host);
     fireEvent.wheel(scroller, { deltaY: 100, deltaMode: 0 });
 
-    expect(page.scrollTop).toBe(0); // 整页没动 → 卡片行自己的 wheel 监听还有机会
+    expect(page.scrollTop).toBe(0);
   });
 
   it("Ctrl+滚轮（缩放）不接管", () => {

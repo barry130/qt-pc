@@ -1386,8 +1386,8 @@ Windows 的「设置 → 灵动岛」、托盘开关及岛内关闭按钮共用 
    `deltaMode=LINE` 先按 40px/行折算，单次封顶 600px。用**倍数**而不是固定步长，
    是因为触控板每次事件只有几像素但触发很密，固定步长会变成「一格飞一屏」。
    取**最内层**纵向滚动容器，保持「内层吃到底也不连带滚外层」的默认语义；
-   遇到**横向可滚容器直接让路**（`lib/scroll.ts` 的 `deferToHorizontal`），否则会抢在
-   `HorizontalScroller` 前面把整页滚走，首页卡片行就永远横滚不了。
+   首页卡片行（`HorizontalScroller`）的纵向滚轮继续滚动所在页面。原生横滑与
+   Shift + 滚轮由浏览器处理，左右箭头按卡片行宽度翻页。
 3. **回到顶部**：`components/layout/ScrollTopLayer.tsx` 挂在 `<main>` 里，滚过一屏的
    60%（最多 240px）才出现，点击 `scrollTo({ top: 0, behavior: "smooth" })`。
    位置固定在**内容区**右下角 —— 播放队列是 `<main>` 的兄弟节点，面板展开时按钮
